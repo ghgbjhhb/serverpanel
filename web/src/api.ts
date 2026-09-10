@@ -22,13 +22,13 @@ api.interceptors.response.use(
 export interface LiveMetrics {
   cpu_usage: number; mem_used: number; mem_total: number;
   disks: { path: string; total: number; used: number; usage: number }[];
-  net_rx_bps: number; net_tx_bps: number; load1: number; load5: number; load15: number;
-  procs: { pid: number; user: string; name: string; cpu: number; mem: number }[];
+  net_rx_bps: number; net_tx_bps: number; net_total_rx: number; net_total_tx: number; load1: number; load5: number; load15: number;
+  procs: { pid: number; user: string; name: string; cpu: number; mem: number }[]; services?: Record<string, string>;
 }
 
 export interface Server {
   id: string; name: string; hostname: string; ipv4: string; ipv6: string;
-  os: string; arch: string; agent_version: string; status: string;
+  os: string; arch: string; agent_version: string; cpu_model: string; cpu_cores: number; mem_total: number; boot_time: number; status: string;
   last_heartbeat: string; last_metrics?: LiveMetrics;
 }
 
@@ -47,6 +47,31 @@ export function fmtBytes(b: number): string {
 }
 
 export function fmtBps(b: number): string { return fmtBytes(b) + "/s"; }
+
+export function fmtUptime(bootSec: number): string {
+  if (!bootSec) return "—";
+  let s = Math.floor(Date.now() / 1000) - bootSec;
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60);
+  return (d ? d + "天" : "") + (h ? h + "时" : "") + m + "分";
+}
+
+export function ago(s: string): string {
+  if (!s) return "—";
+  const d = Date.now() - new Date(s).getTime();
+  if (d < 0) return "—";
+  if (d < 60 * 1000) return Math.floor(d / 1000) + "秒前";
+  if (d < 3600 * 1000) return Math.floor(d / 60000) + "分钟前";
+  if (d < 86400 * 1000) return Math.floor(d / 3600000) + "小时前";
+  return Math.floor(d / 86400000) + "天前";
+}
+
+export function fmtAxis(s: string): string {
+  const d = new Date(s);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 export function fmtTime(s: string): string {
   if (!s) return "—";

@@ -83,6 +83,7 @@ func Sample() proto.MetricsPayload {
 		lastNet, lastNetAt = cur, time.Now()
 	}
 	m.Procs = TopProcs(10)
+	m.ServiceStatus = ServiceStatus()
 	return m
 }
 

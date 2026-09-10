@@ -51,6 +51,7 @@ async function load() {
   const { data } = await api.get("/servers");
   servers.value = data.items ?? [];
   const first = live.value[0];
+  if (!first && ch) { ch.setOption({ title: { text: "暂无在线节点", left: "center", top: "40%", textStyle: { color: "#9ca3af", fontSize: 14 } } }); return; }
   if (first && ch) {
     trendName.value = first.name;
     const m = await api.get(`/servers/${first.id}/metrics`, { params: { range: "24h" } });

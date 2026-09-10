@@ -25,6 +25,10 @@ type Server struct {
 	OS              string          `gorm:"size:64" json:"os"`
 	Arch            string          `gorm:"size:32" json:"arch"`
 	AgentVersion    string          `gorm:"size:32" json:"agent_version"`
+	CPUModel        string          `gorm:"size:128" json:"cpu_model"`
+	CPUCores        int             `json:"cpu_cores"`
+	MemTotal        uint64          `json:"mem_total"`
+	BootTime        uint64          `json:"boot_time"`
 	Status          string          `gorm:"size:16;default:offline" json:"status"`
 	LastMetrics     string          `gorm:"type:text" json:"-"`
 	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`

@@ -42,6 +42,7 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers", a.handleCreateServer)
 	authed.GET("/servers/:id", a.handleGetServer)
 	authed.DELETE("/servers/:id", a.handleDeleteServer)
+	authed.POST("/servers/:id/restart", a.handleRestartAgent)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
 	authed.GET("/audit-logs", a.handleListAudit)

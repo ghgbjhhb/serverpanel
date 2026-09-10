@@ -84,9 +84,11 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				"os":            rp.HostInfo.OS + " " + rp.HostInfo.Platform,
 				"arch":          rp.HostInfo.Arch,
 				"agent_version": rp.AgentVer,
-				"ipv4":          rp.HostInfo.IPv4,
-				"ipv6":          rp.HostInfo.IPv6,
-				"status":        "online",
+				"cpu_model":     rp.HostInfo.CPUModel, "cpu_cores": rp.HostInfo.CPUCores,
+				"mem_total": rp.HostInfo.MemTotal, "boot_time": rp.HostInfo.BootTime,
+				"ipv4":   rp.HostInfo.IPv4,
+				"ipv6":   rp.HostInfo.IPv6,
+				"status": "online",
 			})
 		case proto.MsgHeartbeat:
 			a.Hub.Touch(serverID)

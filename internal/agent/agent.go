@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
@@ -164,6 +165,11 @@ func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
 			}
 			_ = json.Unmarshal(env.Payload, &p)
 			_ = ApplyRealm(p.TOML)
+		case proto.CmdRestart:
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				os.Exit(0)
+			}()
 		case proto.CmdExec:
 			var p struct {
 				TraceID string `json:"trace_id"`

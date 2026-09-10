@@ -10,7 +10,7 @@
       <el-table-column prop="os" label="系统" />
       <el-table-column label="CPU"><template #default="{ row }">{{ cpuOf(row).toFixed(0) }}%</template></el-table-column>
       <el-table-column label="内存"><template #default="{ row }">{{ memPct(row).toFixed(0) }}%</template></el-table-column>
-      <el-table-column label="心跳"><template #default="{ row }"><span class="muted">{{ fmtTime(row.last_heartbeat) }}</span></template></el-table-column>
+      <el-table-column label="心跳" width="110"><template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ ago(row.last_heartbeat) }}</span></template></el-table-column>
       <el-table-column label="操作" width="260">
         <template #default="{ row }">
           <el-button size="small" @click.stop="$router.push(`/terminal/${row.id}`)">终端</el-button>
@@ -37,7 +37,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, fmtTime, memPct, type Server } from "../api";
+import { api, ago, fmtTime, memPct, type Server } from "../api";
 const servers = ref<Server[]>([]);
 const show = ref(false); const cmd = ref("");
 const showTk = ref(false); const newToken = ref("");
