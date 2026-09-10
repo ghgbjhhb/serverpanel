@@ -2,6 +2,7 @@ package master
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -10,8 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// App Master 应用：db + hub + cfg 装配处。
-// 扩展点：新模块只需 import（触发 init 注册）后自动挂路由。
+// App Master application: db + hub + cfg assembly point.
+// Extension: new modules only import + Register, main router untouched.
 type App struct {
 	Cfg Config
 	DB  *gorm.DB
@@ -22,7 +23,7 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 	return &App{Cfg: cfg, DB: db, Hub: NewHub()}
 }
 
-// Router 组装 gin engine。
+// Router assembles the gin engine.
 func (a *App) Router() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -41,20 +42,40 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/backups", a.handleListBackups)
 	authed.POST("/backups", a.handleCreateBackup)
 
-	// Agent 长连接（token 鉴权）与浏览器终端 WS。
+	// Agent long-conn (token auth) and browser terminal WS.
 	r.GET("/ws/agent", a.handleAgentWS)
 	authed.GET("/ws/terminal/:serverID", a.handleBrowserTerminal)
 
 	for _, m := range modules.All() {
 		m.RegisterRoutes(authed)
 	}
+
+	// Single-binary deploy: serve built frontend when web/dist exists.
+	if _, err := os.Stat("./web/dist/index.html"); err == nil {
+		r.Static("/assets", "./web/dist/assets")
+		r.NoRoute(func(c *gin.Context) {
+			p := c.Request.URL.Path
+			if strings.HasPrefix(p, "/api/") {
+				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+				return
+			}
+			if strings.HasPrefix(p, "/ws/") {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+			c.File("./web/dist/index.html")
+		})
+	}
 	return r
 }
 
-// requireJWT 后台 API 的 Bearer 鉴权。
+// requireJWT Bearer auth for panel APIs.
 func (a *App) requireJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
+		if h == "" {
+			h = "Bearer " + c.Query("token")
+		}
 		raw := strings.TrimPrefix(h, "Bearer ")
 		if h == "" || raw == h {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing token"})
@@ -71,7 +92,7 @@ func (a *App) requireJWT() gin.HandlerFunc {
 	}
 }
 
-// auditMiddleware 记录所有写操作 + 终端会话起止，满足“所有操作有日志”。
+// auditMiddleware logs all writes + terminal sessions.
 func (a *App) auditMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()

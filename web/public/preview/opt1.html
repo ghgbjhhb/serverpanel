@@ -1,0 +1,40 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方案1 · 深色运维风</title><style>
+*{margin:0;padding:0;box-sizing:border-box}body{background:#0b1220;color:#dbe4f3;font:14px/1.6 "PingFang SC","Microsoft YaHei",monospace;display:flex;min-height:100vh}
+.side{width:60px;background:#0d1526;border-right:1px solid #1c2942;display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:18px}
+.dot{width:34px;height:34px;border-radius:10px;background:#16213a;display:flex;align-items:center;justify-content:center;font-size:16px;cursor:pointer}.dot.on{background:#0e7490;color:#fff;box-shadow:0 0 12px #22d3ee66}
+.main{flex:1;padding:22px 26px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+.top h1{font-size:18px;font-weight:600}.search{background:#111c33;border:1px solid #22314f;border-radius:8px;padding:7px 14px;color:#7d8fb0;width:280px}
+.tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-bottom:18px}
+.tile{background:linear-gradient(180deg,#101b31,#0d1628);border:1px solid #1e2c4a;border-radius:12px;padding:14px 16px}
+.tile small{color:#7d8fb0;font-size:12px}.tile b{font-size:26px;display:block;margin-top:2px}
+.g{color:#34d399}.c{color:#22d3ee}.a{color:#fbbf24}.r{color:#f87171}
+.panel{background:#0e1729;border:1px solid #1c2942;border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.panel h3{font-size:13px;color:#8fa1c2;margin-bottom:10px;font-weight:500}
+table{width:100%;border-collapse:collapse;font-size:13px}th{color:#64748f;text-align:left;padding:8px;font-weight:500;border-bottom:1px solid #1c2942}
+td{padding:9px 8px;border-bottom:1px solid #141f36}.pill{display:inline-block;width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399;margin-right:8px}
+.pill.off{background:#f87171;box-shadow:0 0 8px #f87171}.bar{height:5px;background:#1a2540;border-radius:3px;overflow:hidden;min-width:90px}.bar i{display:block;height:100%;background:linear-gradient(90deg,#22d3ee,#34d399);border-radius:3px}
+.op{color:#22d3ee;cursor:pointer;margin-right:12px;font-size:12px}.tag{font-size:11px;border:1px solid #274067;border-radius:4px;padding:1px 7px;color:#7d8fb0;margin-left:8px}
+svg.chart{width:100%;height:120px}.foot{color:#475569;font-size:12px;text-align:center;margin-top:14px}
+</style></head><body>
+<div class="side"><div class="dot on">◈</div><div class="dot">▤</div><div class="dot">⇄</div><div class="dot">☰</div><div class="dot">⎙</div></div>
+<div class="main">
+<div class="top"><h1>集群总览 <span class="tag">13 节点</span></h1><div><span class="search">搜索 服务器 / IP …</span></div></div>
+<div class="tiles">
+<div class="tile"><small>在线</small><b class="g">12</b></div>
+<div class="tile"><small>离线</small><b class="r">1</b></div>
+<div class="tile"><small>CPU 平均</small><b class="c">34%</b></div>
+<div class="tile"><small>内存平均</small><b class="c">56%</b></div>
+<div class="tile"><small>今日流量 ↑↓</small><b>1.2T <span style="font-size:13px;color:#7d8fb0">/ 3.8T</span></b></div>
+</div>
+<div class="panel"><h3>实时吞吐 · 全集群</h3>
+<svg class="chart" viewBox="0 0 600 120" preserveAspectRatio="none"><polyline points="0,90 50,82 100,86 150,70 200,74 250,55 300,60 350,44 400,50 450,30 500,36 550,22 600,26" fill="none" stroke="#22d3ee" stroke-width="2"/><polyline points="0,105 50,100 100,102 150,95 200,97 250,90 300,92 350,85 400,87 450,80 500,82 550,76 600,78" fill="none" stroke="#34d399" stroke-width="2" opacity=".7"/></svg></div>
+<div class="panel"><h3>服务器</h3><table>
+<tr><th>状态</th><th>名称 / IP</th><th>系统</th><th>CPU</th><th>内存</th><th>流量</th><th>操作</th></tr>
+<tr><td><span class="pill"></span>在线</td><td>hk-prod-01 · 47.52.1.10</td><td>Ubuntu 22.04<span class="tag">agent 0.1.0</span></td><td><div class="bar"><i style="width:34%"></i></div></td><td><div class="bar"><i style="width:56%"></i></div></td><td>↑12M ↓88M</td><td><span class="op">终端</span><span class="op">详情</span><span class="op">转发</span></td></tr>
+<tr><td><span class="pill"></span>在线</td><td>sg-web-02 · 8.210.44.9</td><td>Debian 12<span class="tag">agent 0.1.0</span></td><td><div class="bar"><i style="width:61%"></i></div></td><td><div class="bar"><i style="width:43%"></i></div></td><td>↑30M ↓210M</td><td><span class="op">终端</span><span class="op">详情</span><span class="op">转发</span></td></tr>
+<tr><td><span class="pill off"></span><span class="r">离线</span></td><td>jp-db-01 · 47.91.20.7</td><td>Ubuntu 20.04<span class="tag">2天前在线</span></td><td><div class="bar"><i style="width:0%"></i></div></td><td><div class="bar"><i style="width:0%"></i></div></td><td>—</td><td><span class="op">详情</span><span class="op">移除</span></td></tr>
+<tr><td><span class="pill"></span>在线</td><td>us-frps-01 · 149.28.9.31</td><td>CentOS 9<span class="tag">agent 0.1.0</span></td><td><div class="bar"><i style="width:12%"></i></div></td><td><div class="bar"><i style="width:28%"></i></div></td><td>↑5M ↓19M</td><td><span class="op">终端</span><span class="op">详情</span><span class="op">转发</span></td></tr>
+</table></div>
+<div class="foot">方案 1 · 深色运维风 — 预览为静态 mock，选中后接真实数据</div>
+</div></body></html>

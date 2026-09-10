@@ -12,7 +12,7 @@ import (
 
 var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 
-// rawEnvelope 先解析外层，再按 type 分发，避免未知类型炸掉长连接。
+// rawEnvelope parsed in two passes so unknown types never break the long conn.
 type rawEnvelope struct {
 	Version  string          `json:"v"`
 	Type     string          `json:"type"`
@@ -21,7 +21,7 @@ type rawEnvelope struct {
 	Payload  json.RawMessage `json:"payload"`
 }
 
-// handleAgentWS Agent 长连接入口：query token + server_id 鉴权。
+// handleAgentWS Agent long-conn entry: query token + server_id auth.
 func (a *App) handleAgentWS(c *gin.Context) {
 	token := c.Query("token")
 	serverID := c.Query("server_id")
@@ -46,7 +46,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	ac := a.Hub.Attach(serverID, conn)
+	a.Hub.Attach(serverID, conn)
 	defer func() {
 		a.Hub.Detach(serverID, conn)
 		conn.Close()
@@ -73,8 +73,21 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		if err := json.Unmarshal(msg, &env); err != nil {
 			continue
 		}
-		_ = ac
 		switch env.Type {
+		case proto.MsgRegister:
+			var rp proto.RegisterPayload
+			if err := json.Unmarshal(env.Payload, &rp); err != nil {
+				continue
+			}
+			a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
+				"hostname":      rp.HostInfo.Hostname,
+				"os":            rp.HostInfo.OS + " " + rp.HostInfo.Platform,
+				"arch":          rp.HostInfo.Arch,
+				"agent_version": rp.AgentVer,
+				"ipv4":          rp.HostInfo.IPv4,
+				"ipv6":          rp.HostInfo.IPv6,
+				"status":        "online",
+			})
 		case proto.MsgHeartbeat:
 			a.Hub.Touch(serverID)
 			now := time.Now()
@@ -102,8 +115,9 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				Load1: m.Load1, Load5: m.Load5, Load15: m.Load15,
 				CreatedAt: time.Now(),
 			})
+			// Latest full snapshot for the detail page (procs/disks/netspeed).
+			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_metrics", string(env.Payload))
 		case proto.MsgTerminal:
-			// payload: {session, data(base64 或原文)} 直接扇出给浏览器订阅者。
 			var p struct {
 				Session string `json:"session"`
 				Data    string `json:"data"`
@@ -116,7 +130,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	}
 }
 
-// handleBrowserTerminal 浏览器终端 WS：Master 只做透传，不存 SSH 口令。
+// handleBrowserTerminal browser terminal WS: Master relays, never stores SSH creds.
 func (a *App) handleBrowserTerminal(c *gin.Context) {
 	serverID := c.Param("serverID")
 	session := c.Query("session")
@@ -129,7 +143,6 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 	}
 	defer bconn.Close()
 
-	// 通知 Agent 打开 PTY。
 	_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"})
 
 	ch, unsub := a.Hub.SubscribeTerminal(session)
@@ -142,7 +155,6 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 			if err != nil {
 				return
 			}
-			// 浏览器输入原样下发 Agent。
 			_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "input", "data": string(msg)})
 		}
 	}()

@@ -68,6 +68,7 @@ func (a *Agent) once() error {
 	defer conn.Close()
 
 	hi := HostInfo()
+	FillIPs(&hi)
 	reg, _ := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
 		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion},

@@ -1,6 +1,9 @@
 package master
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Models mirror spec section 38. Tokens/passwords stored hashed only.
 type User struct {
@@ -14,18 +17,20 @@ type User struct {
 }
 
 type Server struct {
-	ID            string     `gorm:"primaryKey;size:36" json:"id"`
-	Name          string     `gorm:"size:128" json:"name"`
-	Hostname      string     `gorm:"size:128" json:"hostname"`
-	IPv4          string     `gorm:"size:64" json:"ipv4"`
-	IPv6          string     `gorm:"size:128" json:"ipv6"`
-	OS            string     `gorm:"size:64" json:"os"`
-	Arch          string     `gorm:"size:32" json:"arch"`
-	AgentVersion  string     `gorm:"size:32" json:"agent_version"`
-	Status        string     `gorm:"size:16;default:offline" json:"status"`
-	LastHeartbeat *time.Time `json:"last_heartbeat"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID              string          `gorm:"primaryKey;size:36" json:"id"`
+	Name            string          `gorm:"size:128" json:"name"`
+	Hostname        string          `gorm:"size:128" json:"hostname"`
+	IPv4            string          `gorm:"size:64" json:"ipv4"`
+	IPv6            string          `gorm:"size:128" json:"ipv6"`
+	OS              string          `gorm:"size:64" json:"os"`
+	Arch            string          `gorm:"size:32" json:"arch"`
+	AgentVersion    string          `gorm:"size:32" json:"agent_version"`
+	Status          string          `gorm:"size:16;default:offline" json:"status"`
+	LastMetrics     string          `gorm:"type:text" json:"-"`
+	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
+	LastHeartbeat   *time.Time      `json:"last_heartbeat"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
 }
 
 type AgentToken struct {

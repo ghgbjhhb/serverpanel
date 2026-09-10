@@ -1,0 +1,34 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方案2 · 浅色现代 SaaS</title><style>
+*{margin:0;padding:0;box-sizing:border-box}body{background:#f5f6f8;color:#1f2937;font:14px/1.6 "PingFang SC","Microsoft YaHei",sans-serif;display:flex;min-height:100vh}
+.side{width:208px;background:#fff;border-right:1px solid #e8eaee;padding:18px 12px}.logo{font-weight:700;font-size:15px;padding:4px 12px 16px;color:#111827}
+.nav{display:flex;gap:10px;align-items:center;padding:9px 12px;border-radius:9px;color:#4b5563;cursor:pointer}.nav.on{background:#eef0ff;color:#4f46e5;font-weight:600}
+.main{flex:1;padding:26px 30px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+.top h1{font-size:20px;font-weight:700}.btn{background:#4f46e5;color:#fff;border:0;border-radius:9px;padding:9px 20px;font-size:14px;cursor:pointer}
+.hero{background:#fff;border:1px solid #e8eaee;border-radius:14px;padding:20px 24px;display:flex;gap:36px;align-items:center;margin-bottom:16px}
+.nums{display:flex;gap:28px}.nums small{color:#6b7280;font-size:12px}.nums b{font-size:28px;display:block}
+.donut{width:110px;height:110px}.grid{background:#fff;border:1px solid #e8eaee;border-radius:14px;padding:6px 22px}
+.row{display:flex;align-items:center;gap:14px;padding:13px 0;border-bottom:1px solid #f0f1f4}.row:last-child{border:0}
+.st{font-size:12px;border-radius:20px;padding:2px 11px}.ok{background:#e7f8ef;color:#15803d}.bad{background:#fdeaea;color:#b91c1c}
+.name{font-weight:600;min-width:150px}.ip{color:#6b7280;font-size:12px}.bar{flex:1;height:6px;background:#eef0f4;border-radius:4px;overflow:hidden;max-width:130px}.bar i{display:block;height:100%;background:#4f46e5;border-radius:4px}
+.meta{font-size:12px;color:#6b7280;min-width:120px}.go{color:#4f46e5;cursor:pointer;font-size:13px;margin-left:10px}
+h3{font-size:13px;color:#6b7280;font-weight:500;margin:16px 0 8px}.foot{color:#9ca3af;font-size:12px;text-align:center;margin:16px}
+</style></head><body>
+<div class="side"><div class="logo">◈ Panel</div>
+<div class="nav on">总览</div><div class="nav">服务器</div><div class="nav">端口转发</div><div class="nav">内网穿透</div><div class="nav">日志</div><div class="nav">备份</div></div>
+<div class="main">
+<div class="top"><h1>总览</h1><button class="btn">＋ 添加服务器</button></div>
+<div class="hero">
+<svg class="donut" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#eef0f4" stroke-width="12"/><circle cx="50" cy="50" r="40" fill="none" stroke="#4f46e5" stroke-width="12" stroke-dasharray="232 251" stroke-linecap="round" transform="rotate(-90 50 50)"/><text x="50" y="56" text-anchor="middle" font-size="20" font-weight="700" fill="#111827">92%</text></svg>
+<div class="nums"><div><small>在线 / 总数</small><b>12 / 13</b></div><div><small>CPU 平均</small><b>34%</b></div><div><small>内存平均</small><b>56%</b></div><div><small>今日流量</small><b>5.0T</b></div></div>
+</div>
+<h3>24 小时 CPU 趋势</h3>
+<div class="grid"><svg width="100%" height="110" viewBox="0 0 600 110" preserveAspectRatio="none"><path d="M0,85 60,78 120,80 180,65 240,68 300,52 360,58 420,40 480,45 540,30 600,34 L600,110 L0,110 Z" fill="#4f46e522"/><path d="M0,85 60,78 120,80 180,65 240,68 300,52 360,58 420,40 480,45 540,30 600,34" fill="none" stroke="#4f46e5" stroke-width="2"/></svg></div>
+<h3>服务器</h3>
+<div class="grid">
+<div class="row"><span class="st ok">在线</span><span class="name">hk-prod-01<div class="ip">47.52.1.10 · Ubuntu 22.04</div></span><span class="meta">CPU 34%</span><div class="bar"><i style="width:34%"></i></div><span class="meta">内存 56%</span><div class="bar"><i style="width:56%;background:#10b981"></i></div><span class="go">终端</span><span class="go">详情 ›</span></div>
+<div class="row"><span class="st ok">在线</span><span class="name">sg-web-02<div class="ip">8.210.44.9 · Debian 12</div></span><span class="meta">CPU 61%</span><div class="bar"><i style="width:61%"></i></div><span class="meta">内存 43%</span><div class="bar"><i style="width:43%;background:#10b981"></i></div><span class="go">终端</span><span class="go">详情 ›</span></div>
+<div class="row"><span class="st bad">离线</span><span class="name">jp-db-01<div class="ip">47.91.20.7 · 2天前在线</div></span><span class="meta">CPU —</span><div class="bar"><i style="width:0%"></i></div><span class="meta">内存 —</span><div class="bar"><i style="width:0%"></i></div><span class="go">详情 ›</span></div>
+</div>
+<div class="foot">方案 2 · 浅色现代 SaaS — 预览为静态 mock，选中后接真实数据</div>
+</div></body></html>

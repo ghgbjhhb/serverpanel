@@ -1,6 +1,7 @@
 package master
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -8,7 +9,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// handleLogin 用户名口令登录，返回 JWT。
+// handleLogin username/password login, returns JWT.
 func (a *App) handleLogin(c *gin.Context) {
 	var in struct {
 		Username string `json:"username"`
@@ -31,15 +32,18 @@ func (a *App) handleLogin(c *gin.Context) {
 	u.LastLogin = &now
 	a.DB.Save(&u)
 	tk, _ := SignJWT(a.Cfg.JWTSecret, u.ID, u.Username, a.Cfg.TokenTTL)
-	c.JSON(200, gin.H{"token": tk})
+	c.JSON(200, gin.H{"token": tk, "username": u.Username})
 }
 
-// handleCreateServer 添加服务器：生成 ServerID + 一次性注册 token + 一键命令。
+// handleCreateServer add server: ServerID + one-time token + install cmd.
 func (a *App) handleCreateServer(c *gin.Context) {
 	var in struct {
 		Name string `json:"name"`
 	}
 	_ = c.ShouldBindJSON(&in)
+	if in.Name == "" {
+		in.Name = "server-" + time.Now().Format("0102-1504")
+	}
 	id := uuid.NewString()
 	raw, hash, err := NewInstallToken()
 	if err != nil {
@@ -70,24 +74,34 @@ func publicBase(c *gin.Context) string {
 	return scheme + "://" + c.Request.Host
 }
 
-// handleListServers 服务器卡片列表。
+// handleListServers server cards.
 func (a *App) handleListServers(c *gin.Context) {
 	var list []Server
 	a.DB.Order("created_at desc").Find(&list)
+	for i := range list {
+		fillLive(&list[i])
+	}
 	c.JSON(200, gin.H{"items": list})
 }
 
-// handleGetServer 服务器详情。
+// handleGetServer server detail incl. latest metrics snapshot.
 func (a *App) handleGetServer(c *gin.Context) {
 	var s Server
 	if err := a.DB.Where("id = ?", c.Param("id")).First(&s).Error; err != nil {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
 	}
+	fillLive(&s)
 	c.JSON(200, s)
 }
 
-// handleQueryMetrics 历史指标（range=1h/6h/24h/7d）。
+func fillLive(s *Server) {
+	if s.LastMetrics != "" {
+		s.LastMetricsView = json.RawMessage(s.LastMetrics)
+	}
+}
+
+// handleQueryMetrics history (range=1h/6h/24h/7d).
 func (a *App) handleQueryMetrics(c *gin.Context) {
 	since := time.Now().Add(-1 * time.Hour)
 	switch c.Query("range") {
@@ -104,7 +118,7 @@ func (a *App) handleQueryMetrics(c *gin.Context) {
 	c.JSON(200, gin.H{"items": rows})
 }
 
-// handleResetToken Token 重置：旧 token 立即失效。
+// handleResetToken reset: old tokens revoked immediately.
 func (a *App) handleResetToken(c *gin.Context) {
 	now := time.Now()
 	a.DB.Model(&AgentToken{}).Where("server_id = ? AND revoked_at IS NULL", c.Param("id")).Update("revoked_at", now)
@@ -113,14 +127,14 @@ func (a *App) handleResetToken(c *gin.Context) {
 	c.JSON(200, gin.H{"token": raw})
 }
 
-// handleListAudit 审计日志。
+// handleListAudit audit logs.
 func (a *App) handleListAudit(c *gin.Context) {
 	var rows []AuditLog
 	a.DB.Order("id desc").Limit(200).Find(&rows)
 	c.JSON(200, gin.H{"items": rows})
 }
 
-// handleListBackups / handleCreateBackup 数据备份记录（一期记账 + 触发 Agent 快照命令）。
+// handleListBackups / handleCreateBackup backup records.
 func (a *App) handleListBackups(c *gin.Context) {
 	var rows []Backup
 	a.DB.Order("id desc").Find(&rows)

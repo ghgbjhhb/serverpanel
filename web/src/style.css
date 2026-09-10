@@ -1,0 +1,20 @@
+:root {
+  --bg: #f5f6f8; --surface: #fff; --border: #e8eaee;
+  --ink: #111827; --ink-2: #4b5563; --ink-3: #6b7280;
+  --brand: #4f46e5; --brand-bg: #eef0ff;
+  --ok: #15803d; --ok-bg: #e7f8ef; --bad: #b91c1c; --bad-bg: #fdeaea;
+  --warn: #b45309; --warn-bg: #fffbeb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.6 "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+.card { background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 20px 24px; }
+.card h3 { margin: 0 0 12px; font-size: 13px; color: var(--ink-3); font-weight: 500; }
+.st { font-size: 12px; border-radius: 20px; padding: 2px 11px; white-space: nowrap; }
+.st.ok { background: var(--ok-bg); color: var(--ok); }
+.st.bad { background: var(--bad-bg); color: var(--bad); }
+.muted { color: var(--ink-3); font-size: 12px; }
+.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.page-head h1 { margin: 0; font-size: 20px; font-weight: 700; }
+.mono { font-variant-numeric: tabular-nums; }
