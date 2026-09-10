@@ -7,7 +7,8 @@
       <el-table-column prop="remote_port" label="远端端口" width="100" />
       <el-table-column prop="public_url" label="公网地址" />
       <el-table-column prop="status" label="状态" width="90" />
-      <el-table-column label="操作" width="90"><template #default="{ row }"><el-button size="small" type="danger" @click="remove(row)">删除</el-button></template></el-table-column>
+      <el-table-column label="操作" width="150"><template #default="{ row }"><el-button size="small" @click="check(row)">拨测</el-button><el-button size="small" type="danger" @click="remove(row)">删除</el-button></template></el-table-column>
+      
     </el-table>
     <p class="muted">复用 frp 本体：面板管配置与一键命令，穿透协议本身不重复造轮子。</p>
   </div>
@@ -33,6 +34,10 @@ const ed = ref<any>({ type: "http", local_host: "127.0.0.1" });
 async function load() { const { data } = await api.get("/frp/proxies"); rows.value = data.items ?? []; }
 function openAdd() { ed.value = { type: "http", local_host: "127.0.0.1" }; show.value = true; }
 async function save() { await api.post("/frp/proxies", ed.value); ElMessage.success("已创建"); show.value = false; load(); }
+async function check(r: any) {
+  const { data } = await api.post(`/frp/proxies/${r.id}/check`);
+  ElMessage.success("状态: " + data.status); load();
+}
 async function remove(r: any) {
   await ElMessageBox.confirm(`删除映射 ${r.name}？`, "确认", { type: "warning" });
   await api.delete(`/frp/proxies/${r.id}`); load();

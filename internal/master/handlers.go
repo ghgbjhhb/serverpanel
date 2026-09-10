@@ -19,6 +19,10 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
+	if !loginAllow(c.ClientIP()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, retry in a minute"})
+		return
+	}
 	var u User
 	if err := a.DB.Where("username = ?", in.Username).First(&u).Error; err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
@@ -134,15 +138,4 @@ func (a *App) handleListAudit(c *gin.Context) {
 	c.JSON(200, gin.H{"items": rows})
 }
 
-// handleListBackups / handleCreateBackup backup records.
-func (a *App) handleListBackups(c *gin.Context) {
-	var rows []Backup
-	a.DB.Order("id desc").Find(&rows)
-	c.JSON(200, gin.H{"items": rows})
-}
-
-func (a *App) handleCreateBackup(c *gin.Context) {
-	b := Backup{Filename: "backup-" + time.Now().Format("20060102-150405") + ".tar.gz", Version: "v1", CreatedAt: time.Now()}
-	a.DB.Create(&b)
-	c.JSON(200, b)
-}
+// handleListBackups lists snapshots (create/download/restore in backups.go).

@@ -6,6 +6,7 @@
         <el-button @click="$router.push(`/terminal/${s.id}`)">终端</el-button>
         <el-button @click="$router.push(`/realm/${s.id}`)">转发</el-button>
         <el-button @click="$router.push(`/firewall/${s.id}`)">防火墙</el-button>
+        <el-button @click="$router.push(`/logs/${s.id}`)">日志</el-button>
       </div>
     </div>
     <div class="card"><h3>基础信息</h3>

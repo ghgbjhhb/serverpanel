@@ -117,6 +117,8 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			})
 			// Latest full snapshot for the detail page (procs/disks/netspeed).
 			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_metrics", string(env.Payload))
+		case proto.MsgExecResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgTerminal:
 			var p struct {
 				Session string `json:"session"`

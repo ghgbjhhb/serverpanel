@@ -14,6 +14,7 @@ import Firewall from "./views/Firewall.vue";
 import Frp from "./views/Frp.vue";
 import Audit from "./views/Audit.vue";
 import Backups from "./views/Backups.vue";
+import Logs from "./views/Logs.vue";
 
 const router = createRouter({
   history: createWebHistory(),
@@ -27,7 +28,8 @@ const router = createRouter({
     { path: "/firewall/:id", component: Firewall },
     { path: "/frp", component: Frp },
     { path: "/audit", component: Audit },
-    { path: "/backups", component: Backups }
+    { path: "/backups", component: Backups },
+    { path: "/logs/:id", component: Logs }
   ]
 });
 

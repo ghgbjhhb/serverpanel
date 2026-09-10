@@ -62,7 +62,7 @@ func main() {
 			log.Fatal("tls-addr set but tls-cert/tls-key missing")
 		}
 		log.Printf("master TLS listening on %s", *tlsAddr)
-		log.Fatal(router.RunTLS(*tlsAddr, *tlsCert, *tlsKey))
+		log.Fatal(serveTLS(router, *tlsAddr, *tlsCert, *tlsKey))
 	}
 	log.Printf("master listening on %s", cfg.ListenAddr)
 	log.Fatal(router.Run(cfg.ListenAddr))

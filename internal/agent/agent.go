@@ -76,8 +76,7 @@ func (a *Agent) once() error {
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
 		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion},
 	})
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := conn.WriteMessage(websocket.TextMessage, reg); err != nil {
+	if err := wsWrite(conn, websocket.TextMessage, reg); err != nil {
 		return err
 	}
 
@@ -99,8 +98,7 @@ func (a *Agent) once() error {
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	send := func(b []byte) error {
-		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return conn.WriteMessage(websocket.TextMessage, b)
+		return wsWrite(conn, websocket.TextMessage, b)
 	}
 	for {
 		select {
@@ -118,8 +116,7 @@ func (a *Agent) once() error {
 				return err
 			}
 		case <-ping.C:
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := wsWrite(conn, websocket.PingMessage, nil); err != nil {
 				return err
 			}
 		}
@@ -143,6 +140,7 @@ func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
 		if err := json.Unmarshal(msg, &env); err != nil {
 			continue
 		}
+		log.Printf("agent: downlink %s (%d bytes)", env.Type, len(msg))
 		switch env.Type {
 		case proto.CmdTerminal:
 			var p struct {

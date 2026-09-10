@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"time"
 
 	"github.com/creack/pty"
 	"github.com/example/server-panel/internal/proto"
@@ -81,8 +80,7 @@ func OpenSession(conn *websocket.Conn, serverID, session string) {
 				Version: "1", Type: proto.MsgTerminal, ServerID: serverID,
 				Payload: map[string]any{"session": session, "data": string(buf[:n])},
 			})
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := conn.WriteMessage(websocket.TextMessage, b); err != nil {
+			if err := wsWrite(conn, websocket.TextMessage, b); err != nil {
 				return
 			}
 		}

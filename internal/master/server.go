@@ -47,6 +47,12 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/audit-logs", a.handleListAudit)
 	authed.GET("/backups", a.handleListBackups)
 	authed.POST("/backups", a.handleCreateBackup)
+	authed.POST("/servers/:id/exec", a.handleExecPost)
+	authed.GET("/servers/:id/exec/:trace", a.handleExecGet)
+	authed.POST("/servers/:id/logs", a.handleLogsPost)
+	authed.GET("/backups/:id/download", a.handleDownloadBackup)
+	authed.DELETE("/backups/:id", a.handleDeleteBackup)
+	authed.POST("/backups/:id/restore", a.handleRestoreBackup)
 
 	// Agent long-conn (token auth) and browser terminal WS.
 	r.GET("/ws/agent", a.handleAgentWS)

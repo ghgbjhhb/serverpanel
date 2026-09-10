@@ -1,9 +1,10 @@
-// Package frp FRP 内网穿透模块：frps 配置下发 + frpc 一键命令 + 代理状态。
-// 复用：fatedier/frp 本体 + 官方 Server Dashboard，不自研穿透协议。
+// Package frp FRP intranet penetration: frps config push + frpc one-key command + proxy checks.
+// Reuses fatedier/frp binary + official dashboard; panel manages config only.
 package frp
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/example/server-panel/internal/modules"
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,7 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g.GET("/proxies", m.list)
 	g.POST("/proxies", m.create)
 	g.DELETE("/proxies/:id", m.remove)
+	g.POST("/proxies/:id/check", m.check)
 	g.GET("/frpc-install", m.installCmd)
 }
 
@@ -63,6 +65,7 @@ func (m *Module) create(c *gin.Context) {
 	if in.ClientID == "" {
 		in.ClientID = uuid.NewString()[:8]
 	}
+	in.Status = "unknown"
 	m.db.Create(&in)
 	c.JSON(200, in)
 }
@@ -72,7 +75,33 @@ func (m *Module) remove(c *gin.Context) {
 	c.JSON(200, gin.H{"ok": true})
 }
 
-// installCmd 生成 frpc 一键运行命令（TOML 片段由 Master 拼好）。
+// check dials the public URL (or remote port as fallback) and records up/down.
+func (m *Module) check(c *gin.Context) {
+	var p Proxy
+	if err := m.db.First(&p, c.Param("id")).Error; err != nil {
+		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	if p.PublicURL == "" {
+		c.JSON(200, gin.H{"status": "unknown", "hint": "set public_url to enable checks"})
+		return
+	}
+	up := false
+	cli := &http.Client{Timeout: 8 * time.Second}
+	resp, err := cli.Get(p.PublicURL)
+	if err == nil {
+		resp.Body.Close()
+		up = resp.StatusCode < 500
+	}
+	status := "down"
+	if up {
+		status = "up"
+	}
+	m.db.Model(&p).Update("status", status)
+	c.JSON(200, gin.H{"status": status})
+}
+
+// installCmd builds the frpc one-key command (TOML assembled by Master).
 func (m *Module) installCmd(c *gin.Context) {
 	server := c.Query("server")
 	token := c.Query("token")
