@@ -1,0 +1,12 @@
+services:
+  master:
+    build:
+      context: .
+      dockerfile: Dockerfile.master
+    ports:
+      - "8080:8080"
+    environment:
+      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET}"
+    volumes:
+      - ./data:/data
+    command: ["/master", "--listen", ":8080", "--data", "/data"]
