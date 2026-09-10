@@ -30,6 +30,11 @@ func (a *App) Router() *gin.Engine {
 	r.Use(gin.Recovery(), a.auditMiddleware())
 	r.GET("/healthz", func(c *gin.Context) { c.String(200, "ok") })
 
+	// One-key installers + agent binaries (self-hosted, no GitHub needed).
+	r.GET("/install-agent.sh", a.serveInstallAgent)
+	r.GET("/install-master.sh", a.serveInstallMaster)
+	r.Static("/dl", "./downloads")
+
 	api := r.Group("/api/v1")
 	api.POST("/login", a.handleLogin)
 	authed := api.Group("", a.requireJWT())
@@ -69,7 +74,7 @@ func (a *App) Router() *gin.Engine {
 	return r
 }
 
-// requireJWT Bearer auth for panel APIs.
+// requireJWT Bearer auth for panel APIs (query token fallback for browser WS).
 func (a *App) requireJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
