@@ -1,4 +1,4 @@
-// Command master 多服务器统一管理面板主控端。
+// Command master multi-server panel control plane.
 package main
 
 import (
@@ -17,9 +17,12 @@ import (
 
 func main() {
 	var (
-		addr    = flag.String("listen", envOr("LISTEN", ":8080"), "listen addr")
+		addr    = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
 		dataDir = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
 		secret  = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
+		tlsAddr = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
+		tlsCert = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
+		tlsKey  = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
 	)
 	flag.Parse()
 	if *secret == "" {
@@ -36,7 +39,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// 注册可插拔模块：新增模块只加下面一行（开闭原则）。
+	// Register pluggable modules: one line per new module.
 	modules.Reset()
 	modules.Register(firewall.New(db))
 	modules.Register(realm.New(db))
@@ -45,7 +48,7 @@ func main() {
 	app := master.NewApp(cfg, db)
 	ensureAdmin(app)
 
-	// 模块下发通道：DB 变更 -> Agent。
+	// Module push channels: DB change -> Agent.
 	firewall.Sender = func(serverID string, rules []firewall.Rule) error {
 		return app.Hub.Send(serverID, proto.CmdApplyFW, map[string]any{"rules": rules})
 	}
@@ -53,11 +56,19 @@ func main() {
 		return app.Hub.Send(serverID, proto.CmdApplyRealm, map[string]any{"toml": realm.RenderTOML(rules)})
 	}
 
+	router := app.Router()
+	if *tlsAddr != "" {
+		if *tlsCert == "" || *tlsKey == "" {
+			log.Fatal("tls-addr set but tls-cert/tls-key missing")
+		}
+		log.Printf("master TLS listening on %s", *tlsAddr)
+		log.Fatal(router.RunTLS(*tlsAddr, *tlsCert, *tlsKey))
+	}
 	log.Printf("master listening on %s", cfg.ListenAddr)
-	log.Fatal(app.Router().Run(cfg.ListenAddr))
+	log.Fatal(router.Run(cfg.ListenAddr))
 }
 
-// ensureAdmin 首次启动创建 admin（密码打印一次，bcrypt 入库）。
+// ensureAdmin creates admin on first boot (password printed once, bcrypt stored).
 func ensureAdmin(app *master.App) {
 	var n int64
 	app.DB.Model(&master.User{}).Count(&n)
