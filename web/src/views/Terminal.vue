@@ -22,8 +22,6 @@ onMounted(() => {
   fit.fit();
   const session = "web-" + Date.now();
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const tk = localStorage.getItem("token");
-  void tk;
   ws = new WebSocket(`${proto}://${location.host}/api/v1/ws/terminal/${route.params.id}?session=${session}&token=${localStorage.getItem("token")}`);
   ws.onmessage = (e) => term?.write(e.data);
   term.onData((d) => ws?.send(d));

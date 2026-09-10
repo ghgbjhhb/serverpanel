@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/url"
 	"time"
@@ -10,7 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Config Agent 配置（install-agent.sh 落盘）。
+// Config Agent config (written by install-agent.sh).
 type Config struct {
 	Master   string
 	Token    string
@@ -18,7 +19,9 @@ type Config struct {
 	Interval time.Duration
 }
 
-// Agent 长连接客户端：注册 -> 心跳/指标循环 -> 接收下行命令。
+var errConnLost = errors.New("connection lost")
+
+// Agent persistent client: register -> heartbeat/metrics loop -> commands.
 type Agent struct {
 	cfg Config
 }
@@ -30,7 +33,7 @@ func New(cfg Config) *Agent {
 	return &Agent{cfg: cfg}
 }
 
-// Run 带退避重连的主循环。
+// Run main loop with backoff reconnect.
 func (a *Agent) Run() {
 	backoff := 3 * time.Second
 	for {
@@ -78,39 +81,59 @@ func (a *Agent) once() error {
 		return err
 	}
 
-	// 下行命令读取循环。
-	go a.readLoop(conn)
+	// Liveness: ping/pong + read deadline, so a dead Master is detected
+	// even when idle (previously once() could block forever on half-open conn).
+	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return nil
+	})
+
+	dead := make(chan struct{})
+	go a.readLoop(conn, dead)
 
 	tick := time.NewTicker(a.cfg.Interval)
 	defer tick.Stop()
 	hb := time.NewTicker(30 * time.Second)
 	defer hb.Stop()
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+	send := func(b []byte) error {
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, b)
+	}
 	for {
 		select {
+		case <-dead:
+			return errConnLost
 		case <-tick.C:
 			m := Sample()
 			b, _ := json.Marshal(proto.Envelope{Version: "1", Type: proto.MsgMetrics, ServerID: a.cfg.ServerID, Payload: m})
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := conn.WriteMessage(websocket.TextMessage, b); err != nil {
+			if err := send(b); err != nil {
 				return err
 			}
 		case <-hb.C:
 			b, _ := json.Marshal(proto.Envelope{Version: "1", Type: proto.MsgHeartbeat, ServerID: a.cfg.ServerID})
+			if err := send(b); err != nil {
+				return err
+			}
+		case <-ping.C:
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := conn.WriteMessage(websocket.TextMessage, b); err != nil {
+			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-// rawIn 下行外层。
+// rawIn downlink envelope.
 type rawIn struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
-func (a *Agent) readLoop(conn *websocket.Conn) {
+func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
+	defer close(dead)
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {

@@ -11,8 +11,8 @@
       <div><small>在线 / 总数</small><b>{{ online }} / {{ total }}</b></div>
       <div><small>CPU 平均</small><b>{{ avgCpu.toFixed(0) }}%</b></div>
       <div><small>内存平均</small><b>{{ avgMem.toFixed(0) }}%</b></div>
-      <div><small>今日流量 ↑</small><b>{{ fmtBytes(dayUp) }}</b></div>
-      <div><small>今日流量 ↓</small><b>{{ fmtBytes(dayDown) }}</b></div>
+      <div><small>实时上行</small><b>{{ fmtBps(upBps) }}</b></div>
+      <div><small>实时下行</small><b>{{ fmtBps(downBps) }}</b></div>
     </div>
   </div>
   <h3 class="sech">24 小时 CPU 趋势（{{ trendName }}）</h3>
@@ -32,7 +32,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import * as echarts from "echarts";
-import { api, fmtBytes, memPct, type Server } from "../api";
+import { api, fmtBps, memPct, type Server } from "../api";
 const servers = ref<Server[]>([]);
 const chart = ref<HTMLDivElement>();
 let ch: echarts.ECharts | null = null;
@@ -44,8 +44,8 @@ const live = computed(() => servers.value.filter((s) => s.status === "online" &&
 function cpuOf(s: Server) { return s.last_metrics?.cpu_usage ?? 0; }
 const avgCpu = computed(() => live.value.length ? live.value.reduce((a, s) => a + cpuOf(s), 0) / live.value.length : 0);
 const avgMem = computed(() => live.value.length ? live.value.reduce((a, s) => a + memPct(s), 0) / live.value.length : 0);
-const dayUp = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_tx_bps ?? 0), 0) * 8);
-const dayDown = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_rx_bps ?? 0), 0) * 8);
+const upBps = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_tx_bps ?? 0), 0));
+const downBps = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_rx_bps ?? 0), 0));
 const trendName = ref("—");
 async function load() {
   const { data } = await api.get("/servers");

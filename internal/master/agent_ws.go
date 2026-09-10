@@ -142,6 +142,8 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 		return
 	}
 	defer bconn.Close()
+	a.logTerminal(c, serverID, session, "terminal open")
+	defer a.logTerminal(c, serverID, session, "terminal close")
 
 	_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"})
 
