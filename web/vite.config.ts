@@ -1,12 +1,15 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
+// Dev proxy must match the local Master port (demo :18081, default :8080).
+const MASTER = process.env.MASTER_URL || "http://127.0.0.1:18081";
+
 export default defineConfig({
   plugins: [vue()],
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:8080",
-      "/ws": { target: "ws://127.0.0.1:8080", ws: true }
+      "/api": MASTER,
+      "/ws": { target: MASTER.replace(/^http/, "ws"), ws: true }
     }
   }
 });
