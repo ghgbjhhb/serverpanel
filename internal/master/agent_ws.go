@@ -164,10 +164,12 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				msg = msg[:250]
 			}
 			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg)
-		case proto.MsgExecResult:
-			a.Hub.Resolve(env.TraceID, env.Payload)
-		case proto.MsgDockerViewResult:
-			a.Hub.Resolve(env.TraceID, env.Payload)
+			case proto.MsgExecResult:
+				a.Hub.Resolve(env.TraceID, env.Payload)
+			case proto.MsgDockerViewResult:
+				a.Hub.Resolve(env.TraceID, env.Payload)
+			case proto.MsgFileOpResult:
+				a.Hub.Resolve(env.TraceID, env.Payload)
 			case proto.MsgTerminal:
 				var p struct {
 					Session string `json:"session"`
