@@ -9,11 +9,15 @@ import (
 )
 
 // pushAgentConfig re-applies firewall/realm/frp after Agent (re)connects.
+// frp 仅在面板已配置 frps 地址时随注册重推：未配置时推出去的只是
+// 127.0.0.1:7000 默认段，没装 frpc 的机器会凭空产生"下发失败"红标。
 func (a *App) pushAgentConfig(serverID string) {
 	firewall.PushAll(a.DB, serverID)
 	realm.PushAll(a.DB, serverID)
 	cfg := a.loadSettings()
-	frp.PushAll(a.DB, serverID, cfg.FrpsAddr, cfg.FrpsToken)
+	if cfg.FrpsAddr != "" {
+		frp.PushAll(a.DB, serverID, cfg.FrpsAddr, cfg.FrpsToken)
+	}
 }
 
 func (a *App) schedulePush(serverID string) {

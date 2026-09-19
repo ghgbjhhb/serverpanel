@@ -51,7 +51,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | tokens.go | AgentToken 列表/吊销（踢连接）/轮换（事务 + 不断连） |
 | ratelimit.go | 滑动窗口限流：登录按 IP/账号、API 全局按 IP |
 | settings.go | 全局阈值、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
-| ops_settings.go | 维护模块：自动备份、Webhook/Telegram 通知、证书/磁盘巡检 |
+| ops_settings.go | 维护模块：自动备份、异地推送（rclone copy 到远端/第二块盘，字符集白名单 + rclone 前置检查 + 推送状态回显）、Webhook/Telegram 通知、证书/磁盘巡检 |
 | backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
 | janitor.go | 10 分钟巡检：指标/审计保留期清理、卡死 online 修复、离线告警 |
 | traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计 |
@@ -138,7 +138,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 ## 6. 测试覆盖现状
 
-已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/**logs_capability**；agent 的 upgrade/docker_view/collect/realm_error/main/**logs**（命令构建+白名单校验）；modules 的 firewall/frp/realm（含 sync）。
+已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/**logs_capability/offsite**；agent 的 upgrade/docker_view/collect/realm_error/main/**logs**（命令构建+白名单校验）；modules 的 firewall/frp/realm（含 sync）。
 
 缺口：hub.go / agent_ws.go / rendezvous.go（并发核心）、exec_api.go、backups.go 恢复流程、janitor.go、alerts.go、agent 侧 firewall.go/frp.go/pty.go/exec.go、前端无任何单测。
 
