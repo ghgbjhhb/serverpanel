@@ -120,10 +120,17 @@ type AlertEvent struct {
 	ResolvedAt *time.Time `json:"resolved_at"`
 }
 
+// AlertStreak 告警去抖计数持久化（key = serverID|kind）：Master 重启后
+// 去抖窗口不归零，持续超限的指标不会因重启白等 N 个周期才告警。
+type AlertStreak struct {
+	Key string `gorm:"primaryKey;size:160"`
+	N   int
+}
+
 // AllModels is the single place to add new module models.
 func AllModels() []any {
 	return []any{
 		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
-		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{},
+		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{}, &AlertStreak{},
 	}
 }

@@ -24,10 +24,12 @@ func sscanfInt(s string, out *int) (int, error) {
 
 // alertStreaks 告警去抖计数：key = serverID|kind。
 // 正数 = 连续超限次数（触发用），负数 = 连续恢复次数（解除用）。
-// 内存态：进程重启归零，代价只是重启后前 N 个周期不告警，可接受。
+// 持久化：bump 标脏，metricsLoop 每 30s 落库，NewApp 启动时加载——
+// 重启后去抖窗口不归零，持续超限的指标不会白等 N 个周期才告警。
 type alertStreaks struct {
-	mu sync.Mutex
-	m  map[string]int
+	mu    sync.Mutex
+	m     map[string]int
+	dirty map[string]bool
 }
 
 func (s *alertStreaks) bump(key string, breach bool) int {
@@ -35,6 +37,9 @@ func (s *alertStreaks) bump(key string, breach bool) int {
 	defer s.mu.Unlock()
 	if s.m == nil {
 		s.m = map[string]int{}
+	}
+	if s.dirty == nil {
+		s.dirty = map[string]bool{}
 	}
 	if breach {
 		if s.m[key] > 0 {
@@ -49,7 +54,31 @@ func (s *alertStreaks) bump(key string, breach bool) int {
 			s.m[key] = -1
 		}
 	}
+	s.dirty[key] = true
 	return s.m[key]
+}
+
+func (s *alertStreaks) set(key string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string]int{}
+	}
+	s.m[key] = n
+}
+
+func (s *alertStreaks) dirtySnapshot() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.dirty) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(s.dirty))
+	for k := range s.dirty {
+		out[k] = s.m[k]
+	}
+	s.dirty = map[string]bool{}
+	return out
 }
 
 func (s *alertStreaks) load() map[string]int {
@@ -60,6 +89,27 @@ func (s *alertStreaks) load() map[string]int {
 		out[k] = v
 	}
 	return out
+}
+
+// loadStreaks 启动时从 DB 恢复去抖计数（NewApp 调用一次）。
+func (a *App) loadStreaks() {
+	var rows []AlertStreak
+	if err := a.DB.Find(&rows).Error; err != nil {
+		return
+	}
+	for _, r := range rows {
+		a.alertStreaks.set(r.Key, r.N)
+	}
+}
+
+// flushStreaks 把脏计数落库（metricsLoop 每 30s 调用；失败只记日志）。
+func (a *App) flushStreaks() {
+	for k, v := range a.alertStreaks.dirtySnapshot() {
+		if err := a.DB.Save(&AlertStreak{Key: k, N: v}).Error; err != nil {
+			logHub("streak persist fail: " + err.Error())
+			return
+		}
+	}
 }
 
 func (a *App) evalMetricsAlerts(serverID string, m proto.MetricsPayload) {

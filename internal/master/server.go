@@ -65,6 +65,7 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 		q = 4096
 	}
 	app.metricsCh = make(chan metricsJob, q)
+	app.loadStreaks()
 	go app.metricsLoop()
 	return app
 }
@@ -90,30 +91,45 @@ func (a *App) enqueueMetrics(job metricsJob) {
 
 // metricsLoop 后台串行落库 + 告警评估。
 // 落库两写（明细 + 快照）包进单事务：SQLite 下两次 commit 合一次 fsync。
+// 每 30s 顺带把去抖计数脏项落库（重启不去抖窗口）。
 func (a *App) metricsLoop() {
-	for job := range a.metricsCh {
-		a.Hub.SetLive(job.serverID, job.raw)
-		err := a.DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&ServerMetric{
-				ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
-				MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
-				NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
-				Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
-				CreatedAt: job.at,
-			}).Error; err != nil {
-				return err
+	flush := time.NewTicker(30 * time.Second)
+	defer flush.Stop()
+	for {
+		select {
+		case job, ok := <-a.metricsCh:
+			if !ok {
+				return
 			}
-			return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
-		})
-		if err != nil {
-			metricsWriteFail.Add(1)
-			logHub("metric persist fail: " + err.Error())
+			a.processMetricsJob(job)
+		case <-flush.C:
+			a.flushStreaks()
 		}
-		if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
-			logHub("traffic record failed: " + err.Error())
-		}
-		a.evalMetricsAlerts(job.serverID, job.m)
 	}
+}
+
+func (a *App) processMetricsJob(job metricsJob) {
+	a.Hub.SetLive(job.serverID, job.raw)
+	err := a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&ServerMetric{
+			ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
+			MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
+			NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
+			Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
+			CreatedAt: job.at,
+		}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
+	})
+	if err != nil {
+		metricsWriteFail.Add(1)
+		logHub("metric persist fail: " + err.Error())
+	}
+	if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
+		logHub("traffic record failed: " + err.Error())
+	}
+	a.evalMetricsAlerts(job.serverID, job.m)
 }
 
 func memUsageOf(m proto.MetricsPayload) float64 {
@@ -178,6 +194,14 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/backups/:id/download", a.handleDownloadBackup)
 	authed.DELETE("/backups/:id", a.handleDeleteBackup)
 	authed.POST("/backups/:id/restore", a.handleRestoreBackup)
+
+	// 文件管理（Agent 0.5.0+）：浏览/读/写/建目录/改名/删除，写操作自动审计。
+	authed.GET("/servers/:id/files", a.handleFileList)
+	authed.GET("/servers/:id/files/content", a.handleFileRead)
+	authed.PUT("/servers/:id/files/content", a.handleFileWrite)
+	authed.POST("/servers/:id/files/mkdir", a.handleFileMkdir)
+	authed.POST("/servers/:id/files/rename", a.handleFileRename)
+	authed.DELETE("/servers/:id/files", a.handleFileDelete)
 
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)
@@ -411,6 +435,10 @@ func auditDetail(c *gin.Context) string {
 	switch {
 	case strings.HasSuffix(path, "/exec") && c.Request.Method == "POST":
 		return "exec len=" + itoa(int(c.Request.ContentLength))
+	case strings.Contains(path, "/files") && c.Request.Method == "GET":
+		return "file read"
+	case strings.Contains(path, "/files"):
+		return "file op: " + c.Request.Method
 	case strings.HasSuffix(path, "/logs") && c.Request.Method == "POST":
 		return "logs query"
 	case strings.Contains(path, "/firewall/"):

@@ -152,12 +152,14 @@ func (a *Agent) once() error {
 
 type rawIn struct {
 	Type    string          `json:"type"`
+	TraceID string          `json:"trace_id"`
 	Payload json.RawMessage `json:"payload"`
 }
 
 func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 	defer close(dead)
-	w.c.SetReadLimit(1 << 20)
+	// 4MB：write 操作携带 base64 后的文件内容（2MB 原文 ≈ 2.7MB 编码）。
+	w.c.SetReadLimit(4 << 20)
 	for {
 		_, msg, err := w.c.ReadMessage()
 		if err != nil {
@@ -264,6 +266,10 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 			}
 			_ = json.Unmarshal(env.Payload, &p)
 			SetCertDomains(p.Domains)
+		case proto.CmdFileOp:
+			var p proto.FileOpPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			go HandleFileOp(w, a.cfg.ServerID, env.TraceID, p)
 		}
 	}
 }

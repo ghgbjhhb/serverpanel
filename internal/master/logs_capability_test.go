@@ -2,22 +2,24 @@ package master
 
 import "testing"
 
-func TestAgentSupportsLogStream(t *testing.T) {
+func TestAgentVersionAtLeast(t *testing.T) {
 	cases := []struct {
-		ver  string
-		want bool
+		ver, min string
+		want     bool
 	}{
-		{"0.2.0", false},
-		{"0.3.0", true},
-		{"0.3.1", true},
-		{"1.0.0", true},
-		{"", false},
-		{"dev", false},
-		{"garbage", false},
+		{"0.2.0", "0.3.0", false},
+		{"0.3.0", "0.3.0", true},
+		{"0.3.1", "0.3.0", true},
+		{"1.0.0", "0.3.0", true},
+		{"0.4.0", "0.5.0", false},
+		{"0.5.0", "0.5.0", true},
+		{"", "0.3.0", false},
+		{"dev", "0.3.0", false},
+		{"garbage", "0.3.0", false},
 	}
 	for _, c := range cases {
-		if got := agentSupportsLogStream(c.ver); got != c.want {
-			t.Fatalf("agentSupportsLogStream(%q) = %v, want %v", c.ver, got, c.want)
+		if got := agentVersionAtLeast(c.ver, c.min); got != c.want {
+			t.Fatalf("agentVersionAtLeast(%q, %q) = %v, want %v", c.ver, c.min, got, c.want)
 		}
 	}
 }

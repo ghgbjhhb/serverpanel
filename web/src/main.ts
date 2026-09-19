@@ -18,6 +18,7 @@ const Frp = () => import("./views/Frp.vue");
 const Audit = () => import("./views/Audit.vue");
 const Backups = () => import("./views/Backups.vue");
 const Logs = () => import("./views/Logs.vue");
+const Files = () => import("./views/Files.vue");
 const Alerts = () => import("./views/Alerts.vue");
 const Settings = () => import("./views/Settings.vue");
 const ServerShell = () => import("./views/ServerShell.vue");
@@ -42,6 +43,7 @@ const router = createRouter({
         { path: "firewall", component: Firewall },
         { path: "realm", component: Realm },
         { path: "logs", component: Logs },
+        { path: "files", component: Files },
         { path: "manage", component: ServerManage }
       ]
     },

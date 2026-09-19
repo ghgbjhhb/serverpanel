@@ -53,6 +53,7 @@ const tabs = computed(() => {
     { label: "防火墙", to: base + "/firewall" },
     { label: "端口转发", to: base + "/realm" },
     { label: "日志", to: base + "/logs" },
+    { label: "文件", to: base + "/files" },
     { label: "管理", to: base + "/manage" }
   ];
 });

@@ -15,7 +15,7 @@ export interface Server {
   mem_total: number; boot_time: number; status: string;
   group?: string; note?: string; last_apply?: string;
   last_heartbeat: string; last_metrics?: LiveMetrics;
-  capabilities?: { log_stream?: boolean };
+  capabilities?: { log_stream?: boolean; files?: boolean };
 }
 
 export interface MetricRow {

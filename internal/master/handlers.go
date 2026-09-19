@@ -62,13 +62,42 @@ func (a *App) handleLogin(c *gin.Context) {
 	a.sessionResponse(c, &u, gin.H{"username": u.Username})
 }
 
-// agentSupportsLogStream 0.3.0 起 Agent 支持流式日志；旧版本前端走 exec 一次性回退。
-func agentSupportsLogStream(ver string) bool {
-	var maj, min int
-	if _, err := fmt.Sscanf(strings.TrimSpace(ver), "%d.%d", &maj, &min); err != nil {
+// agentVersionAtLeast 比较 major.minor 是否 ≥ 最低要求（dev/无法解析一律 false）。
+func agentVersionAtLeast(ver, min string) bool {
+	var vmaj, vmin, mmaj, mmin int
+	if _, err := fmt.Sscanf(strings.TrimSpace(ver), "%d.%d", &vmaj, &vmin); err != nil {
 		return false
 	}
-	return maj > 0 || (maj == 0 && min >= 3)
+	if _, err := fmt.Sscanf(strings.TrimSpace(min), "%d.%d", &mmaj, &mmin); err != nil {
+		return false
+	}
+	return vmaj > mmaj || (vmaj == mmaj && vmin >= mmin)
+}
+
+// serverCapabilities 按 Agent 版本推导能力标记（返回给前端门控 UI/接口）。
+func serverCapabilities(ver string) map[string]bool {
+	return map[string]bool{
+		"log_stream": agentVersionAtLeast(ver, "0.3.0"),
+		"files":      agentVersionAtLeast(ver, "0.5.0"),
+	}
+}
+
+// hasCapability 服务端能力校验（旧 Agent 直接 400 并提示升级）。
+func (a *App) hasCapability(serverID, cap string) bool {
+	var s Server
+	if err := a.DB.Select("agent_version").Where("id = ?", serverID).First(&s).Error; err != nil {
+		return false
+	}
+	return serverCapabilities(s.AgentVersion)[cap]
+}
+
+// capabilityOf 返回服务器存在性与能力集。
+func (a *App) capabilityOf(serverID string) (map[string]bool, bool) {
+	var s Server
+	if err := a.DB.Select("agent_version").Where("id = ?", serverID).First(&s).Error; err != nil {
+		return nil, false
+	}
+	return serverCapabilities(s.AgentVersion), true
 }
 
 // handleCreateServer add server: ServerID + one-time token + install cmd.
@@ -193,7 +222,7 @@ func (a *App) fillLive(s *Server, full bool) {
 	} else if s.Status == "online" {
 		s.Status = "offline"
 	}
-	s.Capabilities = map[string]bool{"log_stream": agentSupportsLogStream(s.AgentVersion)}
+	s.Capabilities = serverCapabilities(s.AgentVersion)
 	raw, ok := a.Hub.GetLive(s.ID)
 	if !ok && s.LastMetrics != "" {
 		raw = json.RawMessage(s.LastMetrics)

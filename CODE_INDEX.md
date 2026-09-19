@@ -60,6 +60,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | agent_admin.go | Agent 重启/升级（对 release 二进制算 sha256 随命令下发） |
 | scripts_serve.go | /install-*.sh 模板渲染、/dl/:name 白名单下载 |
 | docker_view_api.go | 容器只读快照（rendezvous 20s 等待） |
+| fileops_api.go | 文件管理 API（0.5.0+）：list/read/write/mkdir/rename/delete，经 CmdFileOp + trace 回传；Agent 侧纯 os 调用无 shell、写走临时文件原子替换、单文件 2MB 上限；旧 Agent 400 提示升级 |
 | terminal_audit.go | 终端会话开/关审计 |
 | store.go | SQLite DSN（WAL + busy_timeout + NORMAL）、遗留 rules 表迁移 |
 | models.go | User/Server/AgentToken/ServerMetric/AuditLog/Backup/Settings/AlertEvent |
@@ -101,10 +102,10 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 - 帧格式 `Envelope{v, type, server_id, trace_id, payload}`，未知 type 忽略（前向兼容）。
 - Agent→Master：register / heartbeat / metrics / exec_result / log_chunk / terminal / apply_result / docker_view_result。
-- Master→Agent：exec / terminal / apply_firewall / apply_realm / apply_frp / fetch_logs / restart_agent / upgrade_agent / docker_view。
+- Master→Agent：exec / terminal / apply_firewall / apply_realm / apply_frp / fetch_logs / restart_agent / upgrade_agent / docker_view / apply_services / apply_certs / file_op。
 - 流式日志（0.3.0）：CmdFetchLogs 携带 FetchLogsPayload{session, op:start/stop, source:journal/file, service, path, lines, follow}；
   Agent 以 MsgLogChunk{LogChunkPayload{session, data, done, err}} 回传，Master 按 session fanout 到浏览器。
-- 能力协商：Server.capabilities.log_stream = agent_version ≥ 0.3.0；旧 Agent 前端自动回退 POST /servers/:id/logs 一次性拉取。
+- 能力协商：capabilities.log_stream ≥ 0.3.0、files ≥ 0.5.0；旧 Agent 前端自动回退 POST /servers/:id/logs 一次性拉取。
 - 下发回执：SendTrace 注册 pending 槽（上限 1024，满 429）→ 轮询 Wait(3s) → 10min TTL 后台回收。
 
 ## 4. Agent（internal/agent）
@@ -120,6 +121,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | frp.go | frpc.toml 落盘 → frpc verify → restart，失败恢复 .bak | |
 | docker_view.go | docker ps/inspect/stats 只读快照：ID 校验、输出限长、15s 总超时、TryLock 防并发 | 不回传 env/mounts |
 | upgrade.go | 事务化自升级：sha256 + ELF 校验、磁盘锁、systemd rollback timer 看门狗、健康标记 | 仅 Linux+root+https |
+| fileops.go | 文件管理执行：list/read/write/mkdir/rename/delete，绝对路径 Clean 校验、原子写、2MB 限长、删除仅限文件/空目录 | 0.5.0 |
 | services.go | systemctl is-active 批量探测：清单由 Master 下发（CmdApplyServices），空则用内置默认，60s 缓存 | 0.4.0 |
 | certs.go | 站点证书到期探测：TLS 拨号读 NotAfter（域名或 域名:端口），5s/域、60s 批次封顶、5min 缓存；清单经 CmdApplyCerts 下发 | 0.4.0 |
 | logs.go | 流式日志采集：journal（-u 单元白名单）/ file（/var/log 白名单+Lstat 防符号链接）、follow（journalctl -f / tail -F，stdbuf 行缓冲）、并发 4、follow 10min/50MB、backlog 2MB 上限 | proto 0.3.0 |
@@ -139,7 +141,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 ## 6. 测试覆盖现状
 
-已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/logs_capability/offsite/**alerts_debounce**；agent 的 upgrade/docker_view/collect/realm_error/main/logs；modules 的 firewall/frp/realm（含 sync）/**watchlist**。
+已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/logs_capability/offsite/alerts_debounce/**fileops**；agent 的 upgrade/docker_view/collect/realm_error/main/logs；modules 的 firewall/frp/realm（含 sync）/**watchlist**。
 
 缺口：hub.go / agent_ws.go / rendezvous.go（并发核心）、exec_api.go、backups.go 恢复流程、janitor.go、alerts.go、agent 侧 firewall.go/frp.go/pty.go/exec.go、前端无任何单测。
 

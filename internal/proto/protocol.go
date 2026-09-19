@@ -2,9 +2,11 @@
 // Reuse: Nezha-style agent-report + master-dispatch, gopsutil collection on Agent side.
 package proto
 
+import "time"
+
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.4.0"
+	AgentVersion    = "0.5.0"
 )
 
 // Agent -> Master message types.
@@ -18,6 +20,8 @@ const (
 	MsgApplyResult = "apply_result"
 	// MsgDockerViewResult carries the read-only container snapshot reply.
 	MsgDockerViewResult = "docker_view_result"
+	// MsgFileOpResult 文件管理操作回执（0.5.0+，经 trace rendezvous）。
+	MsgFileOpResult = "file_op_result"
 )
 
 // Master -> Agent command types.
@@ -37,7 +41,39 @@ const (
 	CmdApplyServices = "apply_services"
 	// CmdApplyCerts 下发该机要探测到期时间的站点证书域名清单（0.4.0+）。
 	CmdApplyCerts = "apply_certs"
+	// CmdFileOp 文件管理操作（0.5.0+）：list/read/write/mkdir/rename/delete，
+	// 经 trace rendezvous 回传，单文件内容上限 2MB（base64 传输）。
+	CmdFileOp = "file_op"
 )
+
+// FileOpPayload 文件管理操作请求（Master -> Agent）。Path/Path2 均须绝对路径。
+type FileOpPayload struct {
+	Op         string `json:"op"` // list | read | write | mkdir | rename | delete
+	Path       string `json:"path"`
+	Path2      string `json:"path2,omitempty"`          // rename 目标
+	ContentB64 string `json:"content_b64,omitempty"`    // write：base64 文件内容
+}
+
+// FileEntry 目录项。
+type FileEntry struct {
+	Name    string    `json:"name"`
+	Size    int64     `json:"size"`
+	Dir     bool      `json:"dir"`
+	Mode    string    `json:"mode"`
+	ModTime time.Time `json:"mod_time"`
+}
+
+// FileOpResultPayload 文件操作回执（Agent -> Master，经 trace）。
+type FileOpResultPayload struct {
+	Status     string      `json:"status"` // ok | fail
+	Error      string      `json:"error,omitempty"`
+	Entries    []FileEntry `json:"entries,omitempty"`
+	ContentB64 string      `json:"content_b64,omitempty"`
+	Size       int64       `json:"size,omitempty"`
+	Mode       string      `json:"mode,omitempty"`
+	ModTime    *time.Time  `json:"mod_time,omitempty"`
+	Truncated  bool        `json:"truncated,omitempty"`
+}
 
 // FetchLogsPayload 启动/停止一路日志流。0.3.0 起 Agent 支持：
 // journal 源（可选 service 单元白名单）或 file 源（/var/log 白名单），
