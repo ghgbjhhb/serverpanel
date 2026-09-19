@@ -230,17 +230,29 @@ func TestChangePassword(t *testing.T) {
 }
 
 func TestAlertCPUThreshold(t *testing.T) {
+	// 去抖语义（Settings.AlertStreak 默认 2）：连续 2 次超限才 fire，
+	// 连续 2 次恢复才 resolve；单次毛刺不应产生告警。
 	app := testApp(t)
 	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 99, MemTotal: 100, MemUsed: 10})
 	var n int64
 	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
+	if n != 0 {
+		t.Fatalf("single breach must not fire (debounce), got %d", n)
+	}
+	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 99, MemTotal: 100, MemUsed: 10})
+	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
 	if n != 1 {
-		t.Fatalf("want 1 firing got %d", n)
+		t.Fatalf("two breaches should fire, got %d", n)
+	}
+	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 10, MemTotal: 100, MemUsed: 10})
+	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
+	if n != 0+1 {
+		t.Fatalf("single recovery must not resolve (debounce), got %d firing", n)
 	}
 	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 10, MemTotal: 100, MemUsed: 10})
 	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
 	if n != 0 {
-		t.Fatalf("want resolved got %d firing", n)
+		t.Fatalf("two recoveries should resolve, got %d firing", n)
 	}
 }
 

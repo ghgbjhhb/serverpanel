@@ -284,6 +284,8 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 }
 
 // agentGone drops this conn; only marks DB offline if no replacement attached.
+// 离线告警延迟 OfflineAfter 再判：给闪断一个自愈窗口——跨国链路抖断 30s 内
+// 就会重连，立即 fire 只会制造告警噪音（历史痛点：2 天 33 条）。
 func (a *App) agentGone(serverID string, c *websocket.Conn) {
 	a.Hub.Detach(serverID, c)
 	a.Hub.NotifyLogsOffline(serverID)
@@ -291,7 +293,16 @@ func (a *App) agentGone(serverID string, c *websocket.Conn) {
 		return
 	}
 	a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{"status": "offline"})
-	a.fireAlert(serverID, "offline", "Agent 离线", 0)
+	offline := a.Cfg.OfflineAfter
+	if offline <= 0 {
+		offline = 60 * time.Second
+	}
+	time.AfterFunc(offline, func() {
+		if _, ok := a.Hub.Get(serverID); ok {
+			return // 已自愈重连，不发告警
+		}
+		a.fireAlert(serverID, "offline", "Agent 离线", 0)
+	})
 }
 
 // logsPathAllow 流式日志文件白名单：/var/log 前缀 + 禁穿越 + 文件名字符集。

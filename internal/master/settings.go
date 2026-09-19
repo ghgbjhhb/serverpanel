@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -48,6 +49,16 @@ func normalizeSettings(s *Settings) {
 	if s.OfflineSec <= 0 {
 		s.OfflineSec = 60
 	}
+	if s.AlertStreak <= 0 {
+		s.AlertStreak = 2
+	}
+	if s.CertWarnDays <= 0 {
+		s.CertWarnDays = 30
+	}
+	// 过期的静默窗口视为无静默，避免缓存里残留历史时间。
+	if s.MuteUntil != nil && !s.MuteUntil.After(time.Now()) {
+		s.MuteUntil = nil
+	}
 }
 
 func (a *App) handleGetSettings(c *gin.Context) {
@@ -81,6 +92,25 @@ func (a *App) handlePutSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "offline_sec must be 10-3600"})
 		return
 	}
+	if in.AlertStreak < 1 || in.AlertStreak > 10 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "alert_streak must be 1-10"})
+		return
+	}
+	if in.CertWarnDays < 1 || in.CertWarnDays > 365 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cert_warn_days must be 1-365"})
+		return
+	}
+	// 静默窗口：空/过去时间即取消静默；未来时间直接生效（上限 30 天防手滑）。
+	if in.MuteUntil != nil {
+		if in.MuteUntil.After(time.Now()) {
+			if time.Until(*in.MuteUntil) > 30*24*time.Hour {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "mute window must be within 30 days"})
+				return
+			}
+		} else {
+			in.MuteUntil = nil
+		}
+	}
 	if in.WebhookURL != "" {
 		if err := validateWebhookURL(in.WebhookURL); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "webhook_url: " + err.Error()})
@@ -94,6 +124,7 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	}
 	cur.CPUWarn, cur.MemWarn, cur.DiskWarn = in.CPUWarn, in.MemWarn, in.DiskWarn
 	cur.OfflineSec = in.OfflineSec
+	cur.AlertStreak, cur.CertWarnDays, cur.MuteUntil = in.AlertStreak, in.CertWarnDays, in.MuteUntil
 	cur.WebhookURL, cur.FrpsAddr = in.WebhookURL, in.FrpsAddr
 	// token 脱敏回显：空或含星号视为未修改，避免覆盖成掩码。
 	if in.FrpsToken != "" && !strings.Contains(in.FrpsToken, "*") {

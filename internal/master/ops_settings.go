@@ -260,7 +260,7 @@ func (a *App) CheckMaintenance(tlsCertPath string) {
 	}
 	s := a.maintenanceStatus(tlsCertPath)
 	if s.DiskPercent != nil {
-		a.threshold("master_disk", "master", *s.DiskPercent, cfg.MasterDiskWarn, "Master 数据磁盘 %.0f%% ≥ %.0f%%")
+		a.threshold("master_disk", "master", *s.DiskPercent, cfg.MasterDiskWarn, "Master 数据磁盘 %.0f%% ≥ %.0f%%", 1)
 	}
 	if tlsCertPath != "" {
 		if s.CertState != "valid" || s.CertDays <= cfg.CertWarnDays {

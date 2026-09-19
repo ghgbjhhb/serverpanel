@@ -4,7 +4,7 @@ package proto
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.3.0"
+	AgentVersion    = "0.4.0"
 )
 
 // Agent -> Master message types.
@@ -32,6 +32,11 @@ const (
 	CmdUpgrade    = "upgrade_agent"
 	// CmdDockerView asks the Agent for a read-only container snapshot.
 	CmdDockerView = "docker_view"
+	// CmdApplyServices 下发该机要盯的 systemd 服务清单（0.4.0+）；
+	// 空清单表示恢复内置默认列表。
+	CmdApplyServices = "apply_services"
+	// CmdApplyCerts 下发该机要探测到期时间的站点证书域名清单（0.4.0+）。
+	CmdApplyCerts = "apply_certs"
 )
 
 // FetchLogsPayload 启动/停止一路日志流。0.3.0 起 Agent 支持：
@@ -105,7 +110,9 @@ type MetricsPayload struct {
 	NetTotalTx    uint64            `json:"net_total_tx"`
 	Procs         []ProcStat        `json:"procs,omitempty"`
 	ServiceStatus map[string]string `json:"services,omitempty"`
-	Timestamp     int64             `json:"ts"`
+	// CertExpiry 站点证书剩余天数（domain -> days；-1 表示探测失败），0.4.0+。
+	CertExpiry map[string]int `json:"cert_expiry,omitempty"`
+	Timestamp  int64          `json:"ts"`
 }
 
 // DiskStat per mountpoint.

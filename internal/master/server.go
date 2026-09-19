@@ -33,6 +33,8 @@ type App struct {
 	// settingsCache 阈值设置缓存：metricsLoop 每条指标都要读阈值，
 	// 缓存后只有 PUT /settings 时失效重建，省掉每 15s/台 的重复查询。
 	settingsCache atomic.Pointer[Settings]
+	// alertStreaks 告警去抖计数（内存态，见 alerts.go）。
+	alertStreaks alertStreaks
 	// metricsCh metrics 异步落库队列：WS 读循环只做内存更新，
 	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
 	metricsCh chan metricsJob

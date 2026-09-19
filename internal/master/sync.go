@@ -6,9 +6,10 @@ import (
 	"github.com/example/server-panel/internal/modules/firewall"
 	"github.com/example/server-panel/internal/modules/frp"
 	"github.com/example/server-panel/internal/modules/realm"
+	"github.com/example/server-panel/internal/modules/watchlist"
 )
 
-// pushAgentConfig re-applies firewall/realm/frp after Agent (re)connects.
+// pushAgentConfig re-applies firewall/realm/frp/watchlist after Agent (re)connects.
 // frp 仅在面板已配置 frps 地址时随注册重推：未配置时推出去的只是
 // 127.0.0.1:7000 默认段，没装 frpc 的机器会凭空产生"下发失败"红标。
 func (a *App) pushAgentConfig(serverID string) {
@@ -18,6 +19,7 @@ func (a *App) pushAgentConfig(serverID string) {
 	if cfg.FrpsAddr != "" {
 		frp.PushAll(a.DB, serverID, cfg.FrpsAddr, cfg.FrpsToken)
 	}
+	watchlist.PushAll(a.DB, serverID)
 }
 
 func (a *App) schedulePush(serverID string) {

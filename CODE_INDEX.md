@@ -28,7 +28,7 @@ cmd/agent/           main.go 入口（token 支持 env/file，--upgrade-watchdog
 internal/proto/      协议层：Envelope/消息常量/指标结构、disk.go 磁盘口径、public_ip.go 公网 IP 判定
 internal/master/     控制面（见 §3）
 internal/agent/      受控端（见 §4）
-internal/modules/    可插拔业务模块：firewall / realm / frp + module.go 注册接口
+internal/modules/    可插拔业务模块：firewall / realm / frp / watchlist（服务+证书监控清单）+ module.go 注册接口
 web/                 Vue3 前端（见 §5）
 deploy/              GitHub 版安装脚本（对应 release 下载）
 internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-*.sh 下发）
@@ -55,7 +55,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
 | janitor.go | 10 分钟巡检：指标/审计保留期清理、卡死 online 修复、离线告警 |
 | traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计 |
-| alerts.go | 阈值告警（firing/acked/resolved 去重）、webhook/Telegram 推送（3 次退避） |
+| alerts.go | 阈值告警：去抖（连续 N 次超限才 fire/恢复，alertStreaks 内存计数）、维护静默窗口（MuteUntil）、站点证书到期告警（cert_expiry 最差域名判定）、webhook/Telegram 推送（3 次退避） |
 | exec_api.go | exec 下发（confirm 门 + 8000 字限 + 审计记 hash）、日志快捷通道（白名单拼脚本，旧 Agent 回退通道保留） |
 | agent_admin.go | Agent 重启/升级（对 release 二进制算 sha256 随命令下发） |
 | scripts_serve.go | /install-*.sh 模板渲染、/dl/:name 白名单下载 |
@@ -95,7 +95,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | GET /ws/agent（无 JWT，token 认证） | Agent 长连接 |
 | GET /api/v1/ws/terminal/:serverID（JWT query） | 浏览器终端 WS |
 | GET /api/v1/ws/logs/:serverID（JWT query） | 浏览器实时日志 WS（0.3.0+ Agent 流式中继） |
-| 模块路由 | /servers/:id/firewall/*、/servers/:id/realm/*、/frp/* |
+| 模块路由 | /servers/:id/firewall/*、/servers/:id/realm/*、/frp/*、GET·PUT /servers/:id/watchlist（服务+证书清单，PUT 即下发） |
 
 ### 3.3 WS 协议（internal/proto）
 
@@ -120,7 +120,8 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | frp.go | frpc.toml 落盘 → frpc verify → restart，失败恢复 .bak | |
 | docker_view.go | docker ps/inspect/stats 只读快照：ID 校验、输出限长、15s 总超时、TryLock 防并发 | 不回传 env/mounts |
 | upgrade.go | 事务化自升级：sha256 + ELF 校验、磁盘锁、systemd rollback timer 看门狗、健康标记 | 仅 Linux+root+https |
-| services.go | systemctl is-active 批量探测（10 个常用单元，60s 缓存） | |
+| services.go | systemctl is-active 批量探测：清单由 Master 下发（CmdApplyServices），空则用内置默认，60s 缓存 | 0.4.0 |
+| certs.go | 站点证书到期探测：TLS 拨号读 NotAfter，5s/域、60s 批次封顶、5min 缓存；清单经 CmdApplyCerts 下发 | 0.4.0 |
 | logs.go | 流式日志采集：journal（-u 单元白名单）/ file（/var/log 白名单+Lstat 防符号链接）、follow（journalctl -f / tail -F，stdbuf 行缓冲）、并发 4、follow 10min/50MB、backlog 2MB 上限 | proto 0.3.0 |
 | hostip.go | 公网网卡地址采集（私网/保留段过滤） | |
 | wsutil.go | 单连接写串行化锁 | |
@@ -138,7 +139,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 ## 6. 测试覆盖现状
 
-已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/**logs_capability/offsite**；agent 的 upgrade/docker_view/collect/realm_error/main/**logs**（命令构建+白名单校验）；modules 的 firewall/frp/realm（含 sync）。
+已有：master 的 handlers/mfa/tokens/traffic/ops_settings/security/logs_capability/offsite/**alerts_debounce**；agent 的 upgrade/docker_view/collect/realm_error/main/logs；modules 的 firewall/frp/realm（含 sync）/**watchlist**。
 
 缺口：hub.go / agent_ws.go / rendezvous.go（并发核心）、exec_api.go、backups.go 恢复流程、janitor.go、alerts.go、agent 侧 firewall.go/frp.go/pty.go/exec.go、前端无任何单测。
 

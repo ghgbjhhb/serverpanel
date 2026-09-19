@@ -252,6 +252,18 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 				})
 				_ = w.write(websocket.TextMessage, b)
 			}()
+		case proto.CmdApplyServices:
+			var p struct {
+				Services []string `json:"services"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			SetWatchlist(p.Services)
+		case proto.CmdApplyCerts:
+			var p struct {
+				Domains []string `json:"domains"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			SetCertDomains(p.Domains)
 		}
 	}
 }

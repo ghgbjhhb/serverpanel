@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
@@ -21,6 +22,46 @@ func sscanfInt(s string, out *int) (int, error) {
 	return n, err
 }
 
+// alertStreaks 告警去抖计数：key = serverID|kind。
+// 正数 = 连续超限次数（触发用），负数 = 连续恢复次数（解除用）。
+// 内存态：进程重启归零，代价只是重启后前 N 个周期不告警，可接受。
+type alertStreaks struct {
+	mu sync.Mutex
+	m  map[string]int
+}
+
+func (s *alertStreaks) bump(key string, breach bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string]int{}
+	}
+	if breach {
+		if s.m[key] > 0 {
+			s.m[key]++
+		} else {
+			s.m[key] = 1
+		}
+	} else {
+		if s.m[key] < 0 {
+			s.m[key]--
+		} else {
+			s.m[key] = -1
+		}
+	}
+	return s.m[key]
+}
+
+func (s *alertStreaks) load() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int, len(s.m))
+	for k, v := range s.m {
+		out[k] = v
+	}
+	return out
+}
+
 func (a *App) evalMetricsAlerts(serverID string, m proto.MetricsPayload) {
 	cfg := a.loadSettings()
 	a.resolveAlert(serverID, "offline")
@@ -31,26 +72,62 @@ func (a *App) evalMetricsAlerts(serverID string, m proto.MetricsPayload) {
 	}
 	disk := proto.DiskUsage(m.Disks, false)
 
-	a.threshold("cpu", serverID, m.CPUUsage, cfg.CPUWarn, "CPU %.0f%% ≥ %.0f%%")
-	a.threshold("mem", serverID, mem, cfg.MemWarn, "内存 %.0f%% ≥ %.0f%%")
-	a.threshold("disk", serverID, disk, cfg.DiskWarn, "磁盘 %.0f%% ≥ %.0f%%")
+	n := cfg.AlertStreak
+	a.threshold("cpu", serverID, m.CPUUsage, cfg.CPUWarn, "CPU %.0f%% ≥ %.0f%%", n)
+	a.threshold("mem", serverID, mem, cfg.MemWarn, "内存 %.0f%% ≥ %.0f%%", n)
+	a.threshold("disk", serverID, disk, cfg.DiskWarn, "磁盘 %.0f%% ≥ %.0f%%", n)
+	a.certThreshold(serverID, m.CertExpiry, cfg.CertWarnDays)
 }
 
-func (a *App) threshold(kind, serverID string, value, warn float64, msgFmt string) {
+// threshold 带去抖：连续 n 次超限才 fire，连续 n 次低于阈值-5% 才 resolve，
+// 防单点抖动/瞬时毛刺刷告警（历史痛点：远端机器闪断 2 天刷了 33 条）。
+func (a *App) threshold(kind, serverID string, value, warn float64, msgFmt string, n int) {
 	if warn <= 0 {
 		return
 	}
+	key := serverID + "|" + kind
 	if value >= warn {
-		a.fireAlert(serverID, kind, fmt.Sprintf(msgFmt, value, warn), value)
+		if a.alertStreaks.bump(key, true) >= n {
+			a.fireAlert(serverID, kind, fmt.Sprintf(msgFmt, value, warn), value)
+		}
 		return
 	}
 	if value < warn-5 {
-		a.resolveAlert(serverID, kind)
+		if a.alertStreaks.bump(key, false) <= -n {
+			a.resolveAlert(serverID, kind)
+		}
 	}
+}
+
+// certThreshold 站点证书到期：取剩余天数最少的域名判定，全部健康才解除。
+// expiry nil 表示 Agent 未上报（旧版本），不动告警状态。
+func (a *App) certThreshold(serverID string, expiry map[string]int, warnDays int) {
+	if expiry == nil || warnDays <= 0 {
+		return
+	}
+	worst, worstDomain := -1, ""
+	for d, days := range expiry {
+		if worstDomain == "" || days < worst || (worst < 0 && days >= 0) {
+			worst, worstDomain = days, d
+		}
+	}
+	if worstDomain == "" {
+		return
+	}
+	if worst >= 0 && worst <= warnDays {
+		a.fireAlert(serverID, "cert", "站点证书 "+worstDomain+" 剩余 "+strconv.Itoa(worst)+" 天到期", float64(worst))
+		return
+	}
+	a.resolveAlert(serverID, "cert")
 }
 
 func (a *App) fireAlert(serverID, kind, msg string, value float64) {
 	if serverID == "" {
+		return
+	}
+	// 维护静默窗口内不触发新告警（恢复判定不受影响）；
+	// 静默是"已知要做运维"的显式动作，避免重启/换线期间被轰炸。
+	if cfg := a.loadSettings(); cfg.MuteUntil != nil && time.Now().Before(*cfg.MuteUntil) {
 		return
 	}
 	var ev AlertEvent

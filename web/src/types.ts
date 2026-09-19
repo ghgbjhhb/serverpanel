@@ -6,6 +6,7 @@ export interface LiveMetrics {
   load1: number; load5: number; load15: number;
   procs: { pid: number; user: string; name: string; cpu: number; mem: number }[];
   services?: Record<string, string>;
+  cert_expiry?: Record<string, number>;
 }
 
 export interface Server {
@@ -56,5 +57,6 @@ export type FrpProxyDraft = Omit<FrpProxy, "name"> & { name?: string };
 
 export interface SettingsState {
   cpu_warn: number; mem_warn: number; disk_warn: number; offline_sec?: number;
+  alert_streak?: number; cert_warn_days?: number; mute_until?: string | null;
   webhook_url: string; frps_addr: string; frps_token: string;
 }

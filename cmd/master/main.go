@@ -13,6 +13,7 @@ import (
 	"github.com/example/server-panel/internal/modules/firewall"
 	"github.com/example/server-panel/internal/modules/frp"
 	"github.com/example/server-panel/internal/modules/realm"
+	"github.com/example/server-panel/internal/modules/watchlist"
 	"github.com/example/server-panel/internal/proto"
 )
 
@@ -70,6 +71,7 @@ func main() {
 	modules.Register(firewall.New(db))
 	modules.Register(realm.New(db))
 	modules.Register(frp.New(db))
+	modules.Register(watchlist.New(db))
 
 	app := master.NewApp(cfg, db)
 	if err := app.InitMaintenance(*tlsCert); err != nil {
@@ -91,6 +93,12 @@ func main() {
 	frp.AddrPort = func() (string, string) {
 		s := app.LoadSettings()
 		return s.FrpsAddr, s.FrpsToken
+	}
+	watchlist.PushServices = func(serverID string, services []string) error {
+		return app.Hub.Send(serverID, proto.CmdApplyServices, map[string]any{"services": services})
+	}
+	watchlist.PushCerts = func(serverID string, domains []string) error {
+		return app.Hub.Send(serverID, proto.CmdApplyCerts, map[string]any{"domains": domains})
 	}
 
 	router := app.Router()

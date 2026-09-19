@@ -10,6 +10,12 @@
       </el-radio-group>
     </template>
   </PageHead>
+  <el-alert v-if="mutedUntil" type="warning" :closable="false" show-icon style="margin-bottom:14px">
+    <template #title>
+      维护静默中（至 {{ fmtTime(mutedUntil) }}）：期间不触发新告警，恢复判定不受影响。
+      <el-button size="small" style="margin-left:12px" @click="setMute(null)">立即解除静默</el-button>
+    </template>
+  </el-alert>
   <div class="card">
     <el-table :data="rows" v-loading="loading">
       <el-table-column label="级别" width="90">
@@ -42,9 +48,20 @@
       <el-form-item label="CPU %"><el-input-number v-model="cfg.cpu_warn" :min="1" :max="100" /></el-form-item>
       <el-form-item label="内存 %"><el-input-number v-model="cfg.mem_warn" :min="1" :max="100" /></el-form-item>
       <el-form-item label="磁盘 %"><el-input-number v-model="cfg.disk_warn" :min="1" :max="100" /></el-form-item>
-      <el-form-item><el-button type="primary" :loading="cfgBusy" @click="saveCfg">保存规则</el-button></el-form-item>
+      <el-form-item label="去抖次数">
+        <el-input-number v-model="cfg.alert_streak" :min="1" :max="10" />
+        <span class="muted" style="margin-left:8px">连续 N 次超限才告警、连续 N 次恢复才解除</span>
+      </el-form-item>
+      <el-form-item label="证书阈值">
+        <el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" />
+        <span class="muted" style="margin-left:8px">站点证书剩余天数低于此值告警</span>
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" :loading="cfgBusy" @click="saveCfg">保存规则</el-button>
+        <el-button :disabled="!!mutedUntil" @click="setMute(hoursFromNow(2))">静默 2 小时</el-button>
+      </el-form-item>
     </el-form>
-    <p class="muted">保存后对全部机器生效；回落 5 个点自动恢复。</p>
+    <p class="muted">保存后对全部机器生效；回落 5 个点自动恢复。做运维（重启/换线）前点「静默 2 小时」可避免告警轰炸。</p>
   </div>
 </template>
 <script setup lang="ts">
@@ -69,7 +86,7 @@ const page = ref(1);
 const size = ref(100);
 const total = ref(0);
 let timer = 0;
-const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书" };
+const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书" };
 function kindName(k: string) {
   return kinds[k] || k;
 }
@@ -94,12 +111,21 @@ async function ack(row: AlertItem) {
   catch (e: unknown) { ElMessage.error(errMsg(e, "确认失败")); }
 }
 // 告警规则（全局阈值）：从设置页搬来，看和配在同一处。
-const cfg = ref({ cpu_warn: 90, mem_warn: 90, disk_warn: 90 });
+const cfg = ref({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, alert_streak: 2, cert_warn_days: 30 });
 const cfgBusy = ref(false);
+const mutedUntil = ref<string | null>(null);
+function hoursFromNow(h: number): string {
+  return new Date(Date.now() + h * 3600000).toISOString();
+}
 async function loadCfg() {
   try {
     const { data } = await api.get("/settings");
-    cfg.value = { cpu_warn: data.cpu_warn, mem_warn: data.mem_warn, disk_warn: data.disk_warn };
+    cfg.value = {
+      cpu_warn: data.cpu_warn, mem_warn: data.mem_warn, disk_warn: data.disk_warn,
+      alert_streak: data.alert_streak ?? 2, cert_warn_days: data.cert_warn_days ?? 30,
+    };
+    // 过期静默后端会归一化为 null，这里原样展示。
+    mutedUntil.value = data.mute_until ?? null;
   } catch { /* ignore */ }
 }
 async function saveCfg() {
@@ -108,8 +134,22 @@ async function saveCfg() {
     const { data } = await api.get("/settings");
     await api.put("/settings", { ...data, ...cfg.value });
     ElMessage.success("规则已保存");
+    loadCfg();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "保存失败"));
+  } finally {
+    cfgBusy.value = false;
+  }
+}
+async function setMute(until: string | null) {
+  cfgBusy.value = true;
+  try {
+    const { data } = await api.get("/settings");
+    await api.put("/settings", { ...data, mute_until: until });
+    ElMessage.success(until ? "已开启 2 小时维护静默" : "已解除静默");
+    loadCfg();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "操作失败"));
   } finally {
     cfgBusy.value = false;
   }

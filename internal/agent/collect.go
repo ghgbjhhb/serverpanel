@@ -99,6 +99,7 @@ func Sample() proto.MetricsPayload {
 	}
 	m.Procs = TopProcs(10)
 	m.ServiceStatus = ServiceStatus()
+	m.CertExpiry = CertExpirySnapshot()
 	return m
 }
 

@@ -26,6 +26,8 @@ func (a *App) janitorOnce() {
 	if a.Cfg.AuditKeep > 0 {
 		a.DB.Where("created_at < ?", now.Add(-a.Cfg.AuditKeep)).Delete(&AuditLog{})
 	}
+	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
+	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
 	var online []Server
 	a.DB.Select("id", "last_heartbeat").Where("status = ?", "online").Find(&online)
 	cutoff := a.Cfg.OfflineAfter

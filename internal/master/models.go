@@ -98,9 +98,15 @@ type Settings struct {
 	MemWarn    float64 `json:"mem_warn"`
 	DiskWarn   float64 `json:"disk_warn"`
 	OfflineSec int     `json:"offline_sec"`
-	WebhookURL string  `gorm:"size:512" json:"webhook_url"`
-	FrpsAddr   string  `gorm:"size:255" json:"frps_addr"`
-	FrpsToken  string  `gorm:"size:255" json:"frps_token"`
+	// AlertStreak 告警去抖：连续 N 次采样超限才触发、连续 N 次恢复才解除（1-10，默认 2）。
+	AlertStreak int `json:"alert_streak"`
+	// CertWarnDays 站点证书到期告警阈值（天，默认 30；0.4.0+）。
+	CertWarnDays int `json:"cert_warn_days"`
+	// MuteUntil 维护静默窗口：此前不触发新告警（恢复判定不受影响）。
+	MuteUntil  *time.Time `json:"mute_until"`
+	WebhookURL string     `gorm:"size:512" json:"webhook_url"`
+	FrpsAddr   string     `gorm:"size:255" json:"frps_addr"`
+	FrpsToken  string     `gorm:"size:255" json:"frps_token"`
 }
 
 type AlertEvent struct {
