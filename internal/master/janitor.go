@@ -1,6 +1,9 @@
 package master
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // StartJanitor prunes metrics/audit and repairs stuck online flags.
 // Call from process main; tests invoke janitorOnce directly.
@@ -28,6 +31,24 @@ func (a *App) janitorOnce() {
 	}
 	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
 	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
+	// 去抖计数：已删服务器的键不再有恢复机会，直接清掉（master 键保留）。
+	var ids []string
+	a.DB.Model(&Server{}).Pluck("id", &ids)
+	live := map[string]bool{"master": true}
+	for _, id := range ids {
+		live[id] = true
+	}
+	var streaks []AlertStreak
+	a.DB.Find(&streaks)
+	for _, st := range streaks {
+		sid := st.Key
+		if i := strings.LastIndex(sid, "|"); i > 0 {
+			sid = sid[:i]
+		}
+		if !live[sid] {
+			a.DB.Delete(&AlertStreak{}, "key = ?", st.Key)
+		}
+	}
 	var online []Server
 	a.DB.Select("id", "last_heartbeat").Where("status = ?", "online").Find(&online)
 	cutoff := a.Cfg.OfflineAfter

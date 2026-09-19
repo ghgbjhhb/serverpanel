@@ -113,6 +113,8 @@ type AlertEvent struct {
 	ID         uint       `gorm:"primaryKey" json:"id"`
 	ServerID   string     `gorm:"index;size:36" json:"server_id"`
 	Kind       string     `gorm:"size:16;index" json:"kind"`
+	// Sub 同类告警的子键（服务告警=服务名），实现同名多实例独立去重/恢复。
+	Sub        string     `gorm:"size:128" json:"-"`
 	Message    string     `gorm:"size:255" json:"message"`
 	Value      float64    `json:"value"`
 	Status     string     `gorm:"size:16;index" json:"status"`

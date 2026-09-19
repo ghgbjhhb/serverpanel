@@ -55,7 +55,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
 | janitor.go | 10 分钟巡检：指标/审计保留期清理、卡死 online 修复、离线告警 |
 | traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计 |
-| alerts.go | 阈值告警：去抖（连续 N 次超限才 fire/恢复，alertStreaks 内存计数）、维护静默窗口（MuteUntil）、站点证书到期告警（cert_expiry 最差域名判定）、webhook/Telegram 推送（3 次退避） |
+| alerts.go | 阈值告警：去抖（连续 N 次超限才 fire/恢复，alertStreaks 计数已持久化至 alert_streaks 表，30s 落库/启动恢复）、维护静默窗口（MuteUntil）、站点证书到期告警、服务停止告警（AlertEvent.Sub=服务名，同名多实例独立去重）、webhook/Telegram 推送 |
 | exec_api.go | exec 下发（confirm 门 + 8000 字限 + 审计记 hash）、日志快捷通道（白名单拼脚本，旧 Agent 回退通道保留） |
 | agent_admin.go | Agent 重启/升级（对 release 二进制算 sha256 随命令下发） |
 | scripts_serve.go | /install-*.sh 模板渲染、/dl/:name 白名单下载 |

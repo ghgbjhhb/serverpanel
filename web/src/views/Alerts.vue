@@ -86,7 +86,7 @@ const page = ref(1);
 const size = ref(100);
 const total = ref(0);
 let timer = 0;
-const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书" };
+const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书", service: "服务" };
 function kindName(k: string) {
   return kinds[k] || k;
 }

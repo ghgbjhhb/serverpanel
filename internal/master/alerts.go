@@ -127,6 +127,30 @@ func (a *App) evalMetricsAlerts(serverID string, m proto.MetricsPayload) {
 	a.threshold("mem", serverID, mem, cfg.MemWarn, "内存 %.0f%% ≥ %.0f%%", n)
 	a.threshold("disk", serverID, disk, cfg.DiskWarn, "磁盘 %.0f%% ≥ %.0f%%", n)
 	a.certThreshold(serverID, m.CertExpiry, cfg.CertWarnDays)
+	a.serviceThresholds(serverID, m.ServiceStatus, n)
+}
+
+// serviceThresholds 清单内 systemd 服务停止/失败告警（去抖同全局阈值）。
+// unknown 视为未上报不判定；仅 active 触发恢复。
+func (a *App) serviceThresholds(serverID string, services map[string]string, n int) {
+	if len(services) == 0 {
+		return
+	}
+	for name, state := range services {
+		if state == "unknown" {
+			continue
+		}
+		key := serverID + "|service|" + name
+		if state == "inactive" || state == "failed" {
+			if a.alertStreaks.bump(key, true) >= n {
+				a.fireAlertSub(serverID, "service", name, "服务 "+name+" 状态 "+state, 0)
+			}
+			continue
+		}
+		if a.alertStreaks.bump(key, false) <= -n {
+			a.resolveAlertSub(serverID, "service", name)
+		}
+	}
 }
 
 // threshold 带去抖：连续 n 次超限才 fire，连续 n 次低于阈值-5% 才 resolve，
@@ -172,6 +196,11 @@ func (a *App) certThreshold(serverID string, expiry map[string]int, warnDays int
 }
 
 func (a *App) fireAlert(serverID, kind, msg string, value float64) {
+	a.fireAlertSub(serverID, kind, "", msg, value)
+}
+
+// fireAlertSub 带 sub 维度（服务告警=服务名）：同类多实例各自独立去重。
+func (a *App) fireAlertSub(serverID, kind, sub, msg string, value float64) {
 	if serverID == "" {
 		return
 	}
@@ -181,18 +210,22 @@ func (a *App) fireAlert(serverID, kind, msg string, value float64) {
 		return
 	}
 	var ev AlertEvent
-	if err := a.DB.Where("server_id = ? AND kind = ? AND status IN ?", serverID, kind, []string{"firing", "acked"}).First(&ev).Error; err == nil {
+	if err := a.DB.Where("server_id = ? AND kind = ? AND sub = ? AND status IN ?", serverID, kind, sub, []string{"firing", "acked"}).First(&ev).Error; err == nil {
 		return
 	}
-	ev = AlertEvent{ServerID: serverID, Kind: kind, Message: msg, Value: value, Status: "firing", CreatedAt: time.Now()}
+	ev = AlertEvent{ServerID: serverID, Kind: kind, Sub: sub, Message: msg, Value: value, Status: "firing", CreatedAt: time.Now()}
 	if err := a.DB.Create(&ev).Error; err == nil {
 		go a.webhook(ev)
 	}
 }
 
 func (a *App) resolveAlert(serverID, kind string) {
+	a.resolveAlertSub(serverID, kind, "")
+}
+
+func (a *App) resolveAlertSub(serverID, kind, sub string) {
 	var events []AlertEvent
-	if a.DB.Where("server_id = ? AND kind = ? AND status IN ?", serverID, kind, []string{"firing", "acked"}).Find(&events).Error != nil {
+	if a.DB.Where("server_id = ? AND kind = ? AND sub = ? AND status IN ?", serverID, kind, sub, []string{"firing", "acked"}).Find(&events).Error != nil {
 		return
 	}
 	for _, original := range events {
