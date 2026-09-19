@@ -151,6 +151,21 @@ func (a *App) serviceThresholds(serverID string, services map[string]string, n i
 			a.resolveAlertSub(serverID, "service", name)
 		}
 	}
+	// 自愈路径：不再上报的服务（清单移除/改名）自动恢复其告警，
+	// 否则移除监控项后告警会永远挂着。
+	var firing []AlertEvent
+	if a.DB.Where("server_id = ? AND kind = ? AND status = ?", serverID, "service", "firing").Find(&firing).Error != nil {
+		return
+	}
+	for _, ev := range firing {
+		if _, ok := services[ev.Sub]; !ok {
+			now := time.Now()
+			res := a.DB.Model(&AlertEvent{}).Where("id = ? AND status = ?", ev.ID, "firing").Updates(map[string]any{"status": "resolved", "resolved_at": now})
+			if res.Error == nil && res.RowsAffected > 0 {
+				a.alertStreaks.set(serverID+"|service|"+ev.Sub, 0)
+			}
+		}
+	}
 }
 
 // threshold 带去抖：连续 n 次超限才 fire，连续 n 次低于阈值-5% 才 resolve，

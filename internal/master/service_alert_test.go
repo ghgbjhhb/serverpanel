@@ -39,6 +39,18 @@ func TestServiceAlertSubIsolation(t *testing.T) {
 	assertFiring(t, app, "service", "gost", 0)
 }
 
+func TestServiceAlertSelfHealOnRemoval(t *testing.T) {
+	app := testApp(t)
+	m := proto.MetricsPayload{ServiceStatus: map[string]string{"x-ui": "failed"}}
+	for i := 0; i < 2; i++ {
+		app.evalMetricsAlerts("s9", m)
+	}
+	assertFiring(t, app, "service", "x-ui", 1)
+	// 服务从上报中消失（清单移除）：自动 resolved
+	app.evalMetricsAlerts("s9", proto.MetricsPayload{ServiceStatus: map[string]string{"gost": "active"}})
+	assertFiring(t, app, "service", "x-ui", 0)
+}
+
 func assertFiring(t *testing.T, app *App, kind, sub string, want int64) {
 	t.Helper()
 	var n int64
