@@ -5,9 +5,11 @@
 package watchlist
 
 import (
-	"regexp"
-	"strings"
+	"net"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/example/server-panel/internal/modules"
 	"github.com/gin-gonic/gin"
@@ -64,8 +66,17 @@ func validName(kind, name string) bool {
 	if kind == KindService {
 		return serviceNameRe.MatchString(name)
 	}
-	// cert：纯域名（支持 *.example.com 通配形式，按字面探测 443）
-	return hostnameRe.MatchString(strings.TrimPrefix(name, "*."))
+	// cert：纯域名或 域名:端口（非 443 的自定义端口，如 panel.example.com:10443），
+	// 支持 *.example.com 通配形式
+	host := strings.TrimPrefix(name, "*.")
+	if h, p, err := net.SplitHostPort(host); err == nil && h != "" {
+		port, perr := strconv.Atoi(p)
+		if perr != nil || port < 1 || port > 65535 {
+			return false
+		}
+		host = h
+	}
+	return hostnameRe.MatchString(host)
 }
 
 func normalizeList(kind string, in []string) []string {

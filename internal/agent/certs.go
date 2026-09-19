@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,21 +22,21 @@ const (
 )
 
 var (
-	certsMu       sync.Mutex
-	certDomains   []string
-	certCache     map[string]int
-	certCacheAt   time.Time
-	certProbing   atomic.Bool
+	certsMu     sync.Mutex
+	certDomains []string
+	certCache   map[string]int
+	certCacheAt time.Time
+	certProbing atomic.Bool
 )
 
-// SetCertDomains 规范化并替换探测清单；空清单清空探测（不再上报）。
+// SetCertDomains 规范化并替换探测清单（域名或 域名:端口）；空清单清空探测。
 func SetCertDomains(domains []string) {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(domains))
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimSuffix(d, ".")
-		if d == "" || len(d) > 253 || seen[d] {
+		if d == "" || len(d) > 253 || seen[d] || !validCertTarget(d) {
 			continue
 		}
 		seen[d] = true
@@ -51,6 +52,19 @@ func SetCertDomains(domains []string) {
 	if len(out) > 0 {
 		go probeCerts()
 	}
+}
+
+// validCertTarget 域名或 域名:端口（端口 1-65535）。
+func validCertTarget(d string) bool {
+	host := d
+	if h, p, err := net.SplitHostPort(d); err == nil && h != "" {
+		port, perr := strconv.Atoi(p)
+		if perr != nil || port < 1 || port > 65535 {
+			return false
+		}
+		host = h
+	}
+	return host != "" && !strings.ContainsAny(host, "/ :")
 }
 
 // CertExpirySnapshot 返回缓存副本；过期则异步刷新（先返回旧值，不阻塞采集）。
@@ -99,12 +113,13 @@ func probeCerts() {
 	certsMu.Unlock()
 }
 
-// probeCertDays 返回证书剩余整天数；任何失败返回 -1。
-func probeCertDays(domain string) int {
-	if h, _, err := net.SplitHostPort(domain); err == nil && h != "" {
-		return -1 // 不接受 host:port 形式
+// probeCertDays 返回证书剩余整天数；任何失败返回 -1。target 为域名或 域名:端口。
+func probeCertDays(target string) int {
+	host, port := target, "443"
+	if h, p, err := net.SplitHostPort(target); err == nil && h != "" {
+		host, port = h, p
 	}
-	conn, err := net.DialTimeout("tcp", domain+":443", certDialTimeout)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), certDialTimeout)
 	if err != nil {
 		return -1
 	}
@@ -112,7 +127,7 @@ func probeCertDays(domain string) int {
 	if err := conn.SetDeadline(time.Now().Add(certDialTimeout)); err != nil {
 		return -1
 	}
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: domain, InsecureSkipVerify: false})
+	tlsConn := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: false})
 	if err := tlsConn.Handshake(); err != nil {
 		return -1
 	}

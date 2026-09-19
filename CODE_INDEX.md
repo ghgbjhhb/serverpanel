@@ -121,7 +121,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | docker_view.go | docker ps/inspect/stats 只读快照：ID 校验、输出限长、15s 总超时、TryLock 防并发 | 不回传 env/mounts |
 | upgrade.go | 事务化自升级：sha256 + ELF 校验、磁盘锁、systemd rollback timer 看门狗、健康标记 | 仅 Linux+root+https |
 | services.go | systemctl is-active 批量探测：清单由 Master 下发（CmdApplyServices），空则用内置默认，60s 缓存 | 0.4.0 |
-| certs.go | 站点证书到期探测：TLS 拨号读 NotAfter，5s/域、60s 批次封顶、5min 缓存；清单经 CmdApplyCerts 下发 | 0.4.0 |
+| certs.go | 站点证书到期探测：TLS 拨号读 NotAfter（域名或 域名:端口），5s/域、60s 批次封顶、5min 缓存；清单经 CmdApplyCerts 下发 | 0.4.0 |
 | logs.go | 流式日志采集：journal（-u 单元白名单）/ file（/var/log 白名单+Lstat 防符号链接）、follow（journalctl -f / tail -F，stdbuf 行缓冲）、并发 4、follow 10min/50MB、backlog 2MB 上限 | proto 0.3.0 |
 | hostip.go | 公网网卡地址采集（私网/保留段过滤） | |
 | wsutil.go | 单连接写串行化锁 | |

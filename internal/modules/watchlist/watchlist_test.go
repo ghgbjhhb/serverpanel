@@ -1,6 +1,9 @@
 package watchlist
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeList(t *testing.T) {
 	services := normalizeList(KindService, []string{
@@ -32,7 +35,13 @@ func TestValidName(t *testing.T) {
 	if !validName(KindCert, "panel.example.com") || !validName(KindCert, "*.example.com") {
 		t.Fatal("valid domains rejected")
 	}
-	if validName(KindCert, "http://x.com") || validName(KindCert, "x.com:443") {
-		t.Fatal("cert with scheme/port must be rejected")
+	if validName(KindCert, "http://x.com") || validName(KindCert, strings.Repeat("a", 250)) {
+		t.Fatal("cert with scheme/oversize must be rejected")
+	}
+	if !validName(KindCert, "panel.example.com:10443") {
+		t.Fatal("cert with valid port rejected")
+	}
+	if validName(KindCert, "x.com:99999") || validName(KindCert, "x.com:0") {
+		t.Fatal("cert with bad port must be rejected")
 	}
 }
