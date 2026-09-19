@@ -12,6 +12,13 @@ type User struct {
 	PasswordHash string     `gorm:"size:255" json:"-"`
 	Status       string     `gorm:"size:16;default:active" json:"status"`
 	LastLogin    *time.Time `json:"last_login"`
+	MustChange   bool       `json:"must_change"`
+	TokenVersion uint       `gorm:"not null;default:0" json:"-"`
+	MFAEnabled   bool       `gorm:"not null;default:false" json:"mfa_enabled"`
+	MFASecret    string     `json:"-"`
+	MFAPending   string     `json:"-"`
+	MFAPendingAt *time.Time `json:"-"`
+	MFALastStep  int64      `gorm:"not null;default:0" json:"-"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
@@ -30,11 +37,16 @@ type Server struct {
 	MemTotal        uint64          `json:"mem_total"`
 	BootTime        uint64          `json:"boot_time"`
 	Status          string          `gorm:"size:16;default:offline" json:"status"`
+	Group           string          `gorm:"column:group_name;size:64" json:"group"`
+	Note            string          `gorm:"size:255" json:"note"`
+	LastApply       string          `gorm:"size:255" json:"last_apply"`
 	LastMetrics     string          `gorm:"type:text" json:"-"`
 	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
-	LastHeartbeat   *time.Time      `json:"last_heartbeat"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	// Capabilities 运行时能力标记（不入库）：前端据此选择流式或回退通道。
+	Capabilities   map[string]bool `gorm:"-" json:"capabilities,omitempty"`
+	LastHeartbeat  *time.Time      `json:"last_heartbeat"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
 type AgentToken struct {
@@ -48,7 +60,7 @@ type AgentToken struct {
 
 type ServerMetric struct {
 	ID          uint      `gorm:"primaryKey" json:"id"`
-	ServerID    string    `gorm:"index;size:36" json:"server_id"`
+	ServerID    string    `gorm:"size:36;index:idx_metrics_sid_ts,priority:1" json:"server_id"`
 	CPUUsage    float64   `json:"cpu_usage"`
 	MemoryUsage float64   `json:"memory_usage"`
 	DiskUsage   float64   `json:"disk_usage"`
@@ -57,69 +69,7 @@ type ServerMetric struct {
 	Load1       float64   `json:"load1"`
 	Load5       float64   `json:"load5"`
 	Load15      float64   `json:"load15"`
-	CreatedAt   time.Time `gorm:"index" json:"created_at"`
-}
-
-type FirewallRule struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	ServerID  string    `gorm:"index;size:36" json:"server_id"`
-	Protocol  string    `gorm:"size:16" json:"protocol"`
-	PortStart int       `json:"port_start"`
-	PortEnd   int       `json:"port_end"`
-	Source    string    `gorm:"size:64" json:"source"`
-	Action    string    `gorm:"size:16" json:"action"`
-	Comment   string    `gorm:"size:255" json:"comment"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-type RealmRule struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	ServerID   string    `gorm:"index;size:36" json:"server_id"`
-	Name       string    `gorm:"size:128" json:"name"`
-	Protocol   string    `gorm:"size:16" json:"protocol"`
-	ListenAddr string    `gorm:"size:128" json:"listen_addr"`
-	RemoteAddr string    `gorm:"size:128" json:"remote_addr"`
-	Enabled    bool      `json:"enabled"`
-	Status     string    `gorm:"size:32" json:"status"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
-}
-
-type FRPServer struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	ServerID  string    `gorm:"index;size:36" json:"server_id"`
-	Name      string    `gorm:"size:128" json:"name"`
-	Domain    string    `gorm:"size:255" json:"domain"`
-	Port      int       `json:"port"`
-	TokenHash string    `gorm:"size:128" json:"-"`
-	Status    string    `gorm:"size:32" json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-type FRPClient struct {
-	ID            uint       `gorm:"primaryKey" json:"id"`
-	Name          string     `gorm:"size:128" json:"name"`
-	TokenHash     string     `gorm:"size:128" json:"-"`
-	ServerID      string     `gorm:"size:36" json:"server_id"`
-	ClientID      string     `gorm:"size:64" json:"client_id"`
-	Status        string     `gorm:"size:32" json:"status"`
-	LastHeartbeat *time.Time `json:"last_heartbeat"`
-	CreatedAt     time.Time  `json:"created_at"`
-}
-
-type FRPProxy struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	ClientID   string    `gorm:"index;size:64" json:"client_id"`
-	Name       string    `gorm:"size:128" json:"name"`
-	Type       string    `gorm:"size:16" json:"type"`
-	LocalHost  string    `gorm:"size:128" json:"local_host"`
-	LocalPort  int       `json:"local_port"`
-	RemotePort int       `json:"remote_port"`
-	Subdomain  string    `gorm:"size:128" json:"subdomain"`
-	PublicURL  string    `gorm:"size:255" json:"public_url"`
-	Status     string    `gorm:"size:32" json:"status"`
-	CreatedAt  time.Time `json:"created_at"`
+	CreatedAt   time.Time `gorm:"index:idx_metrics_sid_ts,priority:2;index" json:"created_at"`
 }
 
 type AuditLog struct {
@@ -142,11 +92,32 @@ type Backup struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type Settings struct {
+	ID         uint    `gorm:"primaryKey" json:"id"`
+	CPUWarn    float64 `json:"cpu_warn"`
+	MemWarn    float64 `json:"mem_warn"`
+	DiskWarn   float64 `json:"disk_warn"`
+	OfflineSec int     `json:"offline_sec"`
+	WebhookURL string  `gorm:"size:512" json:"webhook_url"`
+	FrpsAddr   string  `gorm:"size:255" json:"frps_addr"`
+	FrpsToken  string  `gorm:"size:255" json:"frps_token"`
+}
+
+type AlertEvent struct {
+	ID         uint       `gorm:"primaryKey" json:"id"`
+	ServerID   string     `gorm:"index;size:36" json:"server_id"`
+	Kind       string     `gorm:"size:16;index" json:"kind"`
+	Message    string     `gorm:"size:255" json:"message"`
+	Value      float64    `json:"value"`
+	Status     string     `gorm:"size:16;index" json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+}
+
 // AllModels is the single place to add new module models.
 func AllModels() []any {
 	return []any{
-		&User{}, &Server{}, &AgentToken{}, &ServerMetric{},
-		&FirewallRule{}, &RealmRule{}, &FRPServer{}, &FRPClient{},
-		&FRPProxy{}, &AuditLog{}, &Backup{},
+		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
+		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{},
 	}
 }

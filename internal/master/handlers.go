@@ -2,11 +2,16 @@ package master
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // handleLogin username/password login, returns JWT.
@@ -14,12 +19,17 @@ func (a *App) handleLogin(c *gin.Context) {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		OTP string `json:"otp"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
 	if !loginAllow(c.ClientIP()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, retry in a minute"})
+		return
+	}
+	if a.limiters != nil && !a.limiters.loginUser.allow("user:"+in.Username) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, retry in a minute"})
 		return
 	}
@@ -32,17 +42,41 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}
-	now := time.Now()
-	u.LastLogin = &now
-	a.DB.Save(&u)
-	tk, _ := SignJWT(a.Cfg.JWTSecret, u.ID, u.Username, a.Cfg.TokenTTL)
-	c.JSON(200, gin.H{"token": tk, "username": u.Username})
+	if u.MFAEnabled && in.OTP == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "verification code required", "mfa_required": true})
+		return
+	}
+	err := a.DB.Transaction(func(tx *gorm.DB) error {
+		if u.MFAEnabled {
+			if err := consumeMFA(tx, &u, in.OTP, true); err != nil { return err }
+		}
+		result := tx.Model(&User{}).Where("id = ? AND token_version = ? AND status = ?", u.ID, u.TokenVersion, "active").Update("last_login", time.Now())
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return errMFAInvalid }
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials or verification code"})
+		return
+	}
+	a.sessionResponse(c, &u, gin.H{"username": u.Username})
+}
+
+// agentSupportsLogStream 0.3.0 起 Agent 支持流式日志；旧版本前端走 exec 一次性回退。
+func agentSupportsLogStream(ver string) bool {
+	var maj, min int
+	if _, err := fmt.Sscanf(strings.TrimSpace(ver), "%d.%d", &maj, &min); err != nil {
+		return false
+	}
+	return maj > 0 || (maj == 0 && min >= 3)
 }
 
 // handleCreateServer add server: ServerID + one-time token + install cmd.
 func (a *App) handleCreateServer(c *gin.Context) {
 	var in struct {
-		Name string `json:"name"`
+		Name  string `json:"name"`
+		Group string `json:"group"`
+		Note  string `json:"note"`
 	}
 	_ = c.ShouldBindJSON(&in)
 	if in.Name == "" {
@@ -54,26 +88,44 @@ func (a *App) handleCreateServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "token fail"})
 		return
 	}
-	srv := Server{ID: id, Name: in.Name, Status: "offline"}
+	srv := Server{ID: id, Name: in.Name, Group: in.Group, Note: in.Note, Status: "offline"}
 	if err := a.DB.Create(&srv).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
 	}
-	a.DB.Create(&AgentToken{ServerID: id, TokenHash: hash, CreatedAt: time.Now()})
+	exp := time.Now().Add(365 * 24 * time.Hour)
+	if err := a.DB.Create(&AgentToken{ServerID: id, TokenHash: hash, ExpiresAt: &exp, CreatedAt: time.Now()}).Error; err != nil {
+		_ = a.DB.Delete(&Server{}, "id = ?", id)
+		c.JSON(500, gin.H{"error": "token persist failed; retry"})
+		return
+	}
+	// install_cmd 含一次性 token：只返回一次，审计仅记 hash（见 auditMiddleware）。
+	base := publicBase(c)
 	c.JSON(200, gin.H{
 		"server":      srv,
 		"token":       raw,
-		"install_cmd": "curl -fsSL " + publicBase(c) + "/install-agent.sh | bash -s -- --token " + raw + " --server-id " + id + " --master " + publicBase(c),
+		"install_cmd": "curl -fsSL " + shellQuote(base+"/install-agent.sh") + " | bash -s -- --token " + shellQuote(raw) + " --server-id " + shellQuote(id) + " --master " + shellQuote(base),
 	})
 }
 
 func publicBase(c *gin.Context) string {
+	// PublicBase 优先使用显式配置，避免信任 Host/X-Forwarded-Proto 头
+	// 被投毒后拼出恶意升级/下载 URL（Host 头默认不可信）。
+	if base := c.GetString("public_base"); base != "" {
+		return base
+	}
+	// 只有中间件已判定直连 IP 为可信反代（trusted_proxy 标记）才采信
+	// X-Forwarded-Proto，否则按直连 TLS 状态判定，防止 scheme 被伪造。
 	scheme := "https"
-	if c.Request.TLS == nil && c.GetHeader("X-Forwarded-Proto") == "" {
+	if c.Request.TLS == nil {
 		scheme = "http"
 	}
-	if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
-		scheme = p
+	if v, ok := c.Get("trusted_proxy"); ok {
+		if trusted, _ := v.(bool); trusted {
+			if p := c.GetHeader("X-Forwarded-Proto"); p != "" {
+				scheme = p
+			}
+		}
 	}
 	return scheme + "://" + c.Request.Host
 }
@@ -81,11 +133,21 @@ func publicBase(c *gin.Context) string {
 // handleListServers server cards.
 func (a *App) handleListServers(c *gin.Context) {
 	var list []Server
-	a.DB.Order("created_at desc").Find(&list)
-	for i := range list {
-		fillLive(&list[i])
+	q := a.DB.Omit("LastMetrics").Order("created_at desc")
+	if g := c.Query("group"); g != "" {
+		q = q.Where("group_name = ?", g)
 	}
-	c.JSON(200, gin.H{"items": list})
+	q.Find(&list)
+	out := make([]Server, 0, len(list))
+	want := c.Query("status")
+	for i := range list {
+		a.fillLive(&list[i], false)
+		if want != "" && list[i].Status != want {
+			continue
+		}
+		out = append(out, list[i])
+	}
+	c.JSON(200, gin.H{"items": out})
 }
 
 // handleGetServer server detail incl. latest metrics snapshot.
@@ -95,14 +157,86 @@ func (a *App) handleGetServer(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
 	}
-	fillLive(&s)
+	a.fillLive(&s, true)
 	c.JSON(200, s)
 }
 
-func fillLive(s *Server) {
-	if s.LastMetrics != "" {
-		s.LastMetricsView = json.RawMessage(s.LastMetrics)
+func (a *App) handlePatchServer(c *gin.Context) {
+	var in struct {
+		Name  string `json:"name"`
+		Group string `json:"group"`
+		Note  string `json:"note"`
 	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	up := map[string]any{"group_name": in.Group, "note": in.Note}
+	if in.Name != "" {
+		up["name"] = in.Name
+	}
+	a.DB.Model(&Server{}).Where("id = ?", c.Param("id")).Updates(up)
+	var s Server
+	if err := a.DB.Where("id = ?", c.Param("id")).First(&s).Error; err != nil {
+		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	a.fillLive(&s, true)
+	c.JSON(200, s)
+}
+
+func (a *App) fillLive(s *Server, full bool) {
+	if ac, ok := a.Hub.Get(s.ID); ok {
+		s.Status = "online"
+		t := ac.LastSeen()
+		s.LastHeartbeat = &t
+	} else if s.Status == "online" {
+		s.Status = "offline"
+	}
+	s.Capabilities = map[string]bool{"log_stream": agentSupportsLogStream(s.AgentVersion)}
+	raw, ok := a.Hub.GetLive(s.ID)
+	if !ok && s.LastMetrics != "" {
+		raw = json.RawMessage(s.LastMetrics)
+		ok = true
+	}
+	if !ok {
+		return
+	}
+	if full {
+		s.LastMetricsView = raw
+		return
+	}
+	s.LastMetricsView = slimMetrics(raw)
+}
+
+func slimMetrics(raw json.RawMessage) json.RawMessage {
+	var m proto.MetricsPayload
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return raw
+	}
+	m.Procs = nil
+	m.ServiceStatus = nil
+	m.Disks = nil
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+const metricsChartPoints = 360
+
+func downsampleMetrics(rows []ServerMetric, max int) []ServerMetric {
+	n := len(rows)
+	if max <= 1 || n <= max {
+		return rows
+	}
+	out := make([]ServerMetric, 0, max)
+	for i := 0; i < max; i++ {
+		idx := i * (n - 1) / (max - 1)
+		out = append(out, rows[idx])
+	}
+	return out
 }
 
 // handleQueryMetrics history (range=1h/6h/24h/7d).
@@ -119,23 +253,48 @@ func (a *App) handleQueryMetrics(c *gin.Context) {
 	var rows []ServerMetric
 	a.DB.Where("server_id = ? AND created_at >= ?", c.Param("id"), since).
 		Order("created_at asc").Limit(2000).Find(&rows)
-	c.JSON(200, gin.H{"items": rows})
+	c.JSON(200, gin.H{"items": downsampleMetrics(rows, metricsChartPoints)})
 }
 
-// handleResetToken reset: old tokens revoked immediately.
+// handleResetToken keeps the legacy route but requires explicit confirmation.
 func (a *App) handleResetToken(c *gin.Context) {
-	now := time.Now()
-	a.DB.Model(&AgentToken{}).Where("server_id = ? AND revoked_at IS NULL", c.Param("id")).Update("revoked_at", now)
-	raw, hash, _ := NewInstallToken()
-	a.DB.Create(&AgentToken{ServerID: c.Param("id"), TokenHash: hash, CreatedAt: now})
-	c.JSON(200, gin.H{"token": raw})
+	a.handleRotateToken(c)
 }
 
 // handleListAudit audit logs.
 func (a *App) handleListAudit(c *gin.Context) {
+	page, size := auditPage(c)
+	q := a.DB.Order("id desc").Limit(size).Offset((page - 1) * size)
+	countQ := a.DB.Model(&AuditLog{})
+	if sid := c.Query("server_id"); sid != "" {
+		q = q.Where("server_id = ?", sid)
+		countQ = countQ.Where("server_id = ?", sid)
+	}
+	if act := c.Query("action"); act != "" {
+		q = q.Where("action = ?", act)
+		countQ = countQ.Where("action = ?", act)
+	}
 	var rows []AuditLog
-	a.DB.Order("id desc").Limit(200).Find(&rows)
-	c.JSON(200, gin.H{"items": rows})
+	q.Find(&rows)
+	var total int64
+	countQ.Count(&total)
+	c.JSON(200, gin.H{"items": rows, "page": page, "size": size, "total": total})
+}
+
+// auditPage 分页参数：默认 1/100，上限 500。
+func auditPage(c *gin.Context) (page, size int) {
+	page, size = 1, 100
+	if p := c.Query("page"); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 10000 {
+			page = n
+		}
+	}
+	if s := c.Query("size"); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 500 {
+			size = n
+		}
+	}
+	return page, size
 }
 
 // handleListBackups lists snapshots (create/download/restore in backups.go).

@@ -43,17 +43,23 @@ func CheckToken(raw, hash string) bool {
 
 // Claims JWT 内容。
 type Claims struct {
-	UID  uint   `json:"uid"`
-	Name string `json:"name"`
+	UID          uint   `json:"uid"`
+	Name         string `json:"name"`
+	TokenVersion uint   `json:"token_version"`
 	jwt.RegisteredClaims
 }
 
 // SignJWT 签发后台登录 JWT。
-func SignJWT(secret string, uid uint, name string, ttl time.Duration) (string, error) {
+func SignJWT(secret string, uid uint, name string, ttl time.Duration, version ...uint) (string, error) {
+	var tokenVersion uint
+	if len(version) > 0 {
+		tokenVersion = version[0]
+	}
 	now := time.Now()
 	tk := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
-		UID:  uid,
-		Name: name,
+		UID:          uid,
+		TokenVersion: tokenVersion,
+		Name:         name,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),

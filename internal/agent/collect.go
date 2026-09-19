@@ -5,6 +5,7 @@ package agent
 
 import (
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
@@ -32,6 +33,9 @@ func HostInfo() proto.HostInfo {
 		h.CPUModel = ci[0].ModelName
 		h.CPUCores = int(ci[0].Cores)
 	}
+	if n, err := cpu.Counts(true); err == nil {
+		h.CPUCores = n
+	}
 	if vm, err := mem.VirtualMemory(); err == nil {
 		h.MemTotal = vm.Total
 	}
@@ -41,13 +45,17 @@ func HostInfo() proto.HostInfo {
 	return h
 }
 
-var lastNet net.IOCountersStat
-var lastNetAt time.Time
+var (
+	netMu     sync.Mutex
+	lastNet   net.IOCountersStat
+	lastNetAt time.Time
+)
 
-// Sample 采集一次动态指标（阻塞约 1s 取 CPU 瞬时值）。
+// Sample 采集一次动态指标（cpu.Percent(0) 相对上次调用，不阻塞 1s）。
+// 线程安全：net 基线受 netMu 保护，gopsutil 调用本身无共享状态。
 func Sample() proto.MetricsPayload {
 	m := proto.MetricsPayload{Timestamp: time.Now().Unix()}
-	if pct, err := cpu.Percent(time.Second, false); err == nil && len(pct) > 0 {
+	if pct, err := cpu.Percent(0, false); err == nil && len(pct) > 0 {
 		m.CPUUsage = pct[0]
 	}
 	if avg, err := load.Avg(); err == nil {
@@ -61,6 +69,9 @@ func Sample() proto.MetricsPayload {
 	}
 	if parts, err := disk.Partitions(false); err == nil {
 		for _, p := range parts {
+			if proto.PseudoFS(p.Fstype) || (p.Fstype == "overlay" && p.Mountpoint != "/") {
+				continue
+			}
 			if u, err := disk.Usage(p.Mountpoint); err == nil {
 				m.Disks = append(m.Disks, proto.DiskStat{
 					Path: p.Mountpoint, FSType: p.Fstype,
@@ -73,14 +84,18 @@ func Sample() proto.MetricsPayload {
 	if ios, err := net.IOCounters(false); err == nil && len(ios) > 0 {
 		cur := ios[0]
 		m.NetTotalRx, m.NetTotalTx = cur.BytesRecv, cur.BytesSent
+		netMu.Lock()
 		if !lastNetAt.IsZero() {
 			dt := time.Since(lastNetAt).Seconds()
-			if dt > 0 {
+			// 计数器重置（重启/网卡重建）时 cur < last：直接丢弃该区间速率，
+			// 否则 uint64 相减绕回会算出极大 Bps 误报。
+			if dt > 0 && cur.BytesRecv >= lastNet.BytesRecv && cur.BytesSent >= lastNet.BytesSent {
 				m.NetRxBps = uint64(float64(cur.BytesRecv-lastNet.BytesRecv) / dt)
 				m.NetTxBps = uint64(float64(cur.BytesSent-lastNet.BytesSent) / dt)
 			}
 		}
 		lastNet, lastNetAt = cur, time.Now()
+		netMu.Unlock()
 	}
 	m.Procs = TopProcs(10)
 	m.ServiceStatus = ServiceStatus()
@@ -88,37 +103,42 @@ func Sample() proto.MetricsPayload {
 }
 
 // TopProcs 取 CPU 前 N 进程（截断防止 WS 包过大）。
+// 两次采样取差值：首次 CPUPercent 无意义，兼容旧行为做单次采样排序。
 func TopProcs(n int) []proto.ProcStat {
-	pids, err := process.Pids()
+	procs, err := process.Processes()
 	if err != nil {
 		return nil
 	}
 	type item struct {
-		p proto.ProcStat
+		proc *process.Process
+		cpu  float64
+		mem  float32
 	}
-	var items []item
-	for _, pid := range pids {
-		p, err := process.NewProcess(pid)
-		if err != nil {
-			continue
-		}
-		name, _ := p.Name()
-		user, _ := p.Username()
+	items := make([]item, 0, len(procs))
+	for _, p := range procs {
 		cpct, _ := p.CPUPercent()
 		mpct, _ := p.MemoryPercent()
-		cmd, _ := p.Cmdline()
-		items = append(items, item{proto.ProcStat{
-			PID: pid, User: user, Name: name, Cmd: cmd,
-			CPU: cpct, Mem: mpct,
-		}})
+		items = append(items, item{proc: p, cpu: cpct, mem: mpct})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].p.CPU > items[j].p.CPU })
+	sort.Slice(items, func(i, j int) bool { return items[i].cpu > items[j].cpu })
 	if len(items) > n {
 		items = items[:n]
 	}
 	out := make([]proto.ProcStat, 0, len(items))
 	for _, it := range items {
-		out = append(out, it.p)
+		name, _ := it.proc.Name()
+		user, _ := it.proc.Username()
+		cmd, _ := it.proc.Cmdline()
+		if len(cmd) > 256 {
+			cmd = cmd[:256] + "…"
+		}
+		if len(name) > 128 {
+			name = name[:128]
+		}
+		out = append(out, proto.ProcStat{
+			PID: it.proc.Pid, User: user, Name: name, Cmd: cmd,
+			CPU: it.cpu, Mem: it.mem,
+		})
 	}
 	return out
 }

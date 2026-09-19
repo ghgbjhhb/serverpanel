@@ -4,6 +4,7 @@
 package firewall
 
 import (
+	"net"
 	"net/http"
 
 	"github.com/example/server-panel/internal/modules"
@@ -23,6 +24,8 @@ type Rule struct {
 	Enabled   bool   `json:"enabled"`
 }
 
+func (Rule) TableName() string { return "firewall_rules" }
+
 type Module struct{ db *gorm.DB }
 
 func New(db *gorm.DB) modules.Module {
@@ -36,7 +39,9 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/servers/:id/firewall")
 	g.GET("/rules", m.list)
 	g.POST("/rules", m.create)
+	g.PUT("/rules/:ruleID", m.update)
 	g.DELETE("/rules/:ruleID", m.remove)
+	g.POST("/reload", m.reload)
 }
 
 // Sender 由 Master 注入：把规则快照下发给 Agent（避免模块反向依赖 Master）。
@@ -54,7 +59,10 @@ func (m *Module) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
+	// DTO 白名单：ID/ServerID 由服务端生成，客户端指定无效。
+	in.ID = 0
 	in.ServerID = c.Param("id")
+	in.Enabled = true
 	if in.Source == "" {
 		in.Source = "0.0.0.0/0"
 	}
@@ -70,22 +78,79 @@ func (m *Module) create(c *gin.Context) {
 	c.JSON(200, in)
 }
 
+func (m *Module) update(c *gin.Context) {
+	var r Rule
+	if err := m.db.Where("id = ? AND server_id = ?", c.Param("ruleID"), c.Param("id")).First(&r).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	var in Rule
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	r.Protocol, r.PortStart, r.PortEnd = in.Protocol, in.PortStart, in.PortEnd
+	r.Source, r.Action, r.Comment, r.Enabled = in.Source, in.Action, in.Comment, in.Enabled
+	if r.Source == "" {
+		r.Source = "0.0.0.0/0"
+	}
+	if len(r.Comment) > 255 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "comment too long"})
+		return
+	}
+	if err := Validate(&r); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := m.db.Save(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db fail"})
+		return
+	}
+	m.push(c.Param("id"))
+	c.JSON(200, r)
+}
+
 func (m *Module) remove(c *gin.Context) {
 	m.db.Where("id = ? AND server_id = ?", c.Param("ruleID"), c.Param("id")).Delete(&Rule{})
 	m.push(c.Param("id"))
 	c.JSON(200, gin.H{"ok": true})
 }
 
+func (m *Module) reload(c *gin.Context) {
+	m.push(c.Param("id"))
+	c.JSON(200, gin.H{"ok": true})
+}
+
 func (m *Module) push(serverID string) {
-	if Sender == nil {
+	PushAll(m.db, serverID)
+}
+
+// PushAll sends the current rule snapshot to the Agent.
+func PushAll(db *gorm.DB, serverID string) {
+	if Sender == nil || db == nil {
 		return
 	}
 	var rules []Rule
-	m.db.Where("server_id = ?", serverID).Find(&rules)
+	db.Where("server_id = ?", serverID).Find(&rules)
 	_ = Sender(serverID, rules)
 }
 
-// Validate 端口/协议基础校验（高风险操作二次确认由前端负责）。
+// checkSource 校验来源：空/any/全放行 或 合法 IP/CIDR。
+func checkSource(s string) error {
+	switch s {
+	case "", "any", "0.0.0.0/0", "::/0":
+		return nil
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return nil
+	}
+	if _, _, err := net.ParseCIDR(s); err == nil {
+		return nil
+	}
+	return errBadSource
+}
+
+// Validate 端口/协议/来源基础校验（高风险操作二次确认由前端负责）。
 func Validate(r *Rule) error {
 	if r.PortStart < 1 || r.PortStart > 65535 || r.PortEnd < 1 || r.PortEnd > 65535 {
 		return errBadPort
@@ -102,6 +167,9 @@ func Validate(r *Rule) error {
 	case "allow", "deny":
 	default:
 		return errBadAction
+	}
+	if err := checkSource(r.Source); err != nil {
+		return err
 	}
 	return nil
 }

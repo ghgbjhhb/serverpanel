@@ -1,97 +1,341 @@
 package master
 
 import (
-	"bytes"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
-// backupDir stores sqlite snapshots.
-func (a *App) backupDir() string {
-	d := filepath.Join(a.Cfg.DataDir, "backups")
-	_ = os.MkdirAll(d, 0755)
-	return d
+// All snapshot creation/deletion/staging and automatic retention share this lock.
+var backupMu sync.Mutex
+
+const autoBackupVersion = "maintenance-auto-v1"
+const pendingRestoreName = ".panel-restore.pending"
+
+func (a *App) backupDir() string { return filepath.Join(a.Cfg.DataDir, "backups") }
+func (a *App) dbPath() string    { return filepath.Join(a.Cfg.DataDir, "panel.db") }
+
+// Preserve Windows drive letters without turning them into a URL authority.
+// Escape filename query/fragment characters before adding SQLite options.
+func sqliteFileURL(path string) url.URL {
+	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+	return url.URL{Scheme: "file", Opaque: escaped}
 }
 
-func (a *App) dbPath() string { return filepath.Join(a.Cfg.DataDir, "panel.db") }
-
-// handleCreateBackup snapshots panel.db via VACUUM INTO (online-safe).
-func (a *App) handleCreateBackup(c *gin.Context) {
-	name := "backup-" + time.Now().Format("20060102-150405") + ".db"
-	dst := filepath.Join(a.backupDir(), name)
+func (a *App) createSnapshotLocked(automatic bool) (Backup, error) {
+	b := Backup{Version: "v1", CreatedAt: time.Now()}
+	prefix := "backup-"
+	if automatic {
+		prefix, b.Version = "maintenance-auto-", autoBackupVersion
+	}
+	b.Filename = prefix + time.Now().Format("20060102-150405") + "-" + uuid.NewString() + ".db"
+	if err := os.MkdirAll(a.backupDir(), 0700); err != nil {
+		return b, err
+	}
+	dst := filepath.Join(a.backupDir(), b.Filename)
 	if err := a.DB.Exec("VACUUM INTO ?", dst).Error; err != nil {
-		c.JSON(500, gin.H{"error": "snapshot fail"})
+		_ = os.Remove(dst)
+		return b, err
+	}
+	if err := os.Chmod(dst, 0600); err != nil {
+		_ = os.Remove(dst)
+		return b, err
+	}
+	st, err := os.Stat(dst)
+	if err != nil {
+		_ = os.Remove(dst)
+		return b, err
+	}
+	b.Size = st.Size()
+	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&b).Error; err != nil {
+			return err
+		}
+		if automatic {
+			return tx.Create(&MaintenanceBackup{BackupID: b.ID, Filename: b.Filename, CreatedAt: b.CreatedAt}).Error
+		}
+		return nil
+	})
+	if err != nil {
+		_ = os.Remove(dst)
+	}
+	return b, err
+}
+func (a *App) handleCreateBackup(c *gin.Context) {
+	// 并发串行化：VACUUM 期间第二个创建直接 429，避免大库自带 DoS。
+	if !backupMu.TryLock() {
+		c.JSON(429, gin.H{"error": "backup in progress; retry later"})
 		return
 	}
-	st, _ := os.Stat(dst)
-	b := Backup{Filename: name, Version: "v1", Size: st.Size(), CreatedAt: time.Now()}
-	a.DB.Create(&b)
+	defer backupMu.Unlock()
+	b, err := a.createSnapshotLocked(false)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "snapshot failed"})
+		return
+	}
 	c.JSON(200, b)
 }
 
-// handleDownloadBackup downloads a snapshot.
-func (a *App) handleDownloadBackup(c *gin.Context) {
+func (a *App) findBackup(c *gin.Context) (Backup, bool) {
 	var b Backup
-	if err := a.DB.First(&b, c.Param("id")).Error; err != nil {
-		c.JSON(404, gin.H{"error": "not found"})
-		return
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(400, gin.H{"error": "invalid backup id"})
+		return b, false
 	}
-	c.FileAttachment(safeJoin(a.backupDir(), b.Filename), b.Filename)
+	if err := a.DB.First(&b, id).Error; err != nil {
+		c.JSON(404, gin.H{"error": "backup not found"})
+		return b, false
+	}
+	return b, true
 }
 
-// handleDeleteBackup removes snapshot row + file.
-func (a *App) handleDeleteBackup(c *gin.Context) {
-	var b Backup
-	if err := a.DB.First(&b, c.Param("id")).Error; err != nil {
-		c.JSON(404, gin.H{"error": "not found"})
+// snapshotPath rejects traversal and symlinks, including old/tampered metadata.
+func snapshotPath(dir, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || filepath.IsAbs(name) {
+		return "", errors.New("invalid snapshot path")
+	}
+	p := filepath.Join(dir, name)
+	st, err := os.Lstat(p)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("snapshot is not a regular file")
+	}
+	return p, nil
+}
+func (a *App) handleDownloadBackup(c *gin.Context) {
+	// 下载不持全局锁：先短锁解析出文件路径，流式发送时只保护文件存在性，
+	// 避免大文件下载阻塞快照创建/删除。
+	backupMu.Lock()
+	b, ok := a.findBackup(c)
+	var p string
+	var perr error
+	if ok {
+		p, perr = snapshotPath(a.backupDir(), b.Filename)
+	}
+	name := b.Filename
+	backupMu.Unlock()
+	if !ok {
 		return
 	}
-	_ = os.Remove(safeJoin(a.backupDir(), b.Filename))
-	a.DB.Delete(&b)
+	if perr != nil {
+		c.JSON(404, gin.H{"error": "snapshot file unavailable"})
+		return
+	}
+	c.FileAttachment(p, name)
+}
+func (a *App) deleteSnapshotLocked(b Backup) error {
+	p, err := snapshotPath(a.backupDir(), b.Filename)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		if err = os.Remove(p); err != nil {
+			return err
+		}
+	}
+	return a.DB.Transaction(func(tx *gorm.DB) error {
+		if _, ok := maintenanceApps.Load(a); ok {
+			if err := tx.Delete(&MaintenanceBackup{}, "backup_id = ?", b.ID).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Delete(&b).Error
+	})
+}
+func (a *App) handleDeleteBackup(c *gin.Context) {
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	b, ok := a.findBackup(c)
+	if !ok {
+		return
+	}
+	if err := a.deleteSnapshotLocked(b); err != nil {
+		c.JSON(500, gin.H{"error": "delete failed; metadata retained for retry"})
+		return
+	}
 	c.JSON(200, gin.H{"ok": true})
 }
 
-// handleRestoreBackup replaces panel.db with a snapshot and exits;
-// systemd restarts the process on the restored DB. Header-validated.
-func (a *App) handleRestoreBackup(c *gin.Context) {
-	var b Backup
-	if err := a.DB.First(&b, c.Param("id")).Error; err != nil {
-		c.JSON(404, gin.H{"error": "not found"})
-		return
-	}
-	raw, err := os.ReadFile(safeJoin(a.backupDir(), b.Filename))
-	if err != nil || !bytes.HasPrefix(raw, []byte("SQLite format 3\x00")) {
-		c.JSON(400, gin.H{"error": "bad snapshot"})
-		return
-	}
-	sqlDB, err := a.DB.DB()
+// validateSnapshot checks the entire SQLite file and panel schema, not just a header.
+func validateSnapshot(path string) error {
+	u := sqliteFileURL(path)
+	db, err := sql.Open("sqlite", u.String()+"?mode=ro&immutable=1")
 	if err != nil {
-		c.JSON(500, gin.H{"error": "db fail"})
-		return
+		return err
 	}
-	_ = sqlDB.Close()
-	if err := os.WriteFile(a.dbPath(), raw, 0644); err != nil {
-		c.JSON(500, gin.H{"error": "restore fail"})
-		return
+	defer db.Close()
+	var result string
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&result); err != nil {
+		return fmt.Errorf("snapshot integrity check: %w", err)
 	}
-	go func() { time.Sleep(time.Second); os.Exit(0) }()
-	c.JSON(200, gin.H{"ok": true, "restarting": true})
+	if result != "ok" {
+		return errors.New("snapshot integrity check failed")
+	}
+	for _, q := range []string{"SELECT id, username, password_hash FROM users LIMIT 0", "SELECT id FROM settings LIMIT 0", "SELECT id, filename FROM backups LIMIT 0"} {
+		rows, err := db.Query(q)
+		if err != nil {
+			return errors.New("snapshot panel schema missing")
+		}
+		rows.Close()
+	}
+	return nil
 }
 
-// safeJoin keeps paths inside dir (no traversal).
+func stageRestore(src, dataDir string) error {
+	pending := filepath.Join(dataDir, pendingRestoreName)
+	if _, err := os.Lstat(pending); err == nil {
+		return errors.New("restore already pending")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(dataDir, ".restore-stage-*")
+	if err != nil {
+		return err
+	}
+	tmp := out.Name()
+	defer os.Remove(tmp)
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
+	closeErr := out.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := validateSnapshot(tmp); err != nil {
+		return err
+	}
+	return atomicReplaceFile(tmp, pending)
+}
+
+// ApplyPendingRestore MUST run before OpenDB and before any worker/server starts.
+// On failure startup must stop. The old DB is never overwritten by a partial copy.
+func ApplyPendingRestore(dataDir string) error {
+	pending := filepath.Join(dataDir, pendingRestoreName)
+	if _, err := os.Lstat(pending); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err := snapshotPath(dataDir, pendingRestoreName); err != nil {
+		return err
+	}
+	if err := validateSnapshot(pending); err != nil {
+		return err
+	}
+	target := filepath.Join(dataDir, "panel.db")
+	// Flush previous WAL before removing sidecars; no live process may own this DB.
+	if _, err := os.Stat(target); err == nil {
+		u := sqliteFileURL(target)
+		db, err := sql.Open("sqlite", u.String()+"?mode=rw")
+		if err != nil {
+			return err
+		}
+		var busy, logPages, checkpointed int
+		err = db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+		closeErr := db.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if busy != 0 {
+			return errors.New("database busy; cannot restore")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Remove(target + suffix); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove stale database sidecar: %w", err)
+		}
+	}
+	return atomicReplaceFile(pending, target)
+}
+
+// Restore is staged while DB stays live. Actual replacement happens before next OpenDB.
+func (a *App) handleRestoreBackup(c *gin.Context) {
+	var in struct {
+		Confirm bool `json:"confirm"`
+	}
+	if c.Request.ContentLength > 0 {
+		_ = c.ShouldBindJSON(&in)
+	}
+	if !in.Confirm && c.Query("confirm") != "true" {
+		c.JSON(400, gin.H{"error": "explicit confirmation required", "code": "confirmation_required"})
+		return
+	}
+	if _, ok := maintenanceApps.Load(a); !ok {
+		c.JSON(503, gin.H{"error": "safe restore startup integration is not initialized"})
+		return
+	}
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	b, ok := a.findBackup(c)
+	if !ok {
+		return
+	}
+	src, err := snapshotPath(a.backupDir(), b.Filename)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "snapshot file unavailable"})
+		return
+	}
+	if err := validateSnapshot(src); err != nil {
+		c.JSON(400, gin.H{"error": "invalid or corrupt panel snapshot"})
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(a.Cfg.DataDir, pendingRestoreName)); !os.IsNotExist(err) {
+		c.JSON(409, gin.H{"error": "a restore is already pending or staging unavailable"})
+		return
+	}
+	safety, err := a.createSnapshotLocked(false)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "pre-restore safety snapshot failed"})
+		return
+	}
+	if err := stageRestore(src, a.Cfg.DataDir); err != nil {
+		c.JSON(500, gin.H{"error": "restore staging failed; current database unchanged"})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "restarting": true, "safety_backup": safety.Filename})
+	go func() { time.Sleep(time.Second); os.Exit(0) }()
+}
+
+// safeJoin retained for existing callers; file operations use snapshotPath instead.
 func safeJoin(dir, name string) string {
-	if filepath.Base(name) != name {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
 		return filepath.Join(dir, "invalid")
 	}
 	return filepath.Join(dir, name)
 }
-
-// handleListBackups lists snapshots.
 func (a *App) handleListBackups(c *gin.Context) {
 	var rows []Backup
-	a.DB.Order("id desc").Find(&rows)
+	if err := a.DB.Order("id desc").Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": "list snapshots failed"})
+		return
+	}
 	c.JSON(200, gin.H{"items": rows})
 }

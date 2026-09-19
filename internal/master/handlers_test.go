@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/example/server-panel/internal/modules"
 	"github.com/example/server-panel/internal/modules/firewall"
 	"github.com/example/server-panel/internal/modules/frp"
 	"github.com/example/server-panel/internal/modules/realm"
+	"github.com/example/server-panel/internal/proto"
+	"github.com/gorilla/websocket"
 )
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	db, err := OpenDB("file::memory:?cache=shared")
+	dsn := "file:mem_" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	db, err := OpenDB(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,5 +109,167 @@ func TestUnauthorized(t *testing.T) {
 	app.Router().ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expect 401 got %d", w.Code)
+	}
+}
+
+func TestRuleTableNames(t *testing.T) {
+	if (firewall.Rule{}).TableName() != "firewall_rules" {
+		t.Fatalf("firewall table %s", (firewall.Rule{}).TableName())
+	}
+	if (realm.Rule{}).TableName() != "realm_rules" {
+		t.Fatalf("realm table %s", (realm.Rule{}).TableName())
+	}
+}
+
+func TestAgentGoneReconnectKeepsOnline(t *testing.T) {
+	app := testApp(t)
+	sid := "s-1"
+	app.DB.Create(&Server{ID: sid, Name: "n", Status: "online"})
+	c1, c2 := &websocket.Conn{}, &websocket.Conn{}
+	app.Hub.mu.Lock()
+	app.Hub.agents[sid] = &AgentConn{ServerID: sid, Conn: c2, lastSeen: time.Now()}
+	app.Hub.mu.Unlock()
+	app.agentGone(sid, c1)
+	var s Server
+	app.DB.First(&s, "id = ?", sid)
+	if s.Status != "online" {
+		t.Fatalf("replaced conn marked offline: %s", s.Status)
+	}
+	app.agentGone(sid, c2)
+	app.DB.First(&s, "id = ?", sid)
+	if s.Status != "offline" {
+		t.Fatalf("last conn still %s", s.Status)
+	}
+}
+
+func TestDownsampleMetrics(t *testing.T) {
+	rows := make([]ServerMetric, 1000)
+	out := downsampleMetrics(rows, 100)
+	if len(out) != 100 {
+		t.Fatalf("len %d", len(out))
+	}
+	if len(downsampleMetrics(rows[:10], 100)) != 10 {
+		t.Fatal("short slice should pass through")
+	}
+}
+
+func TestJanitorPrunesMetrics(t *testing.T) {
+	app := testApp(t)
+	app.Cfg.MetricKeep = time.Hour
+	app.DB.Create(&ServerMetric{ServerID: "x", CreatedAt: time.Now().Add(-2 * time.Hour)})
+	app.DB.Create(&ServerMetric{ServerID: "x", CreatedAt: time.Now()})
+	app.janitorOnce()
+	var n int64
+	app.DB.Model(&ServerMetric{}).Count(&n)
+	if n != 1 {
+		t.Fatalf("got %d want 1", n)
+	}
+}
+
+func TestListServersSlimMetrics(t *testing.T) {
+	app := testApp(t)
+	tk := login(t, app)
+	app.DB.Create(&Server{ID: "abc", Name: "n", Status: "offline"})
+	app.Hub.SetLive("abc", []byte(`{"cpu_usage":1.5,"procs":[{"pid":1,"name":"x"}],"services":{"sshd":"active"}}`))
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/servers", nil)
+	req.Header.Set("Authorization", "Bearer "+tk)
+	app.Router().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("code %d body %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if strings.Contains(body, `"procs"`) {
+		t.Fatal("list leaked procs")
+	}
+	if !strings.Contains(body, `"cpu_usage"`) {
+		t.Fatal("missing cpu_usage")
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/servers/abc", nil)
+	req.Header.Set("Authorization", "Bearer "+tk)
+	app.Router().ServeHTTP(w, req)
+	if !strings.Contains(w.Body.String(), `"procs"`) {
+		t.Fatal("detail missing procs")
+	}
+}
+
+func TestCheckWSOrigin(t *testing.T) {
+	r := httptest.NewRequest("GET", "/ws/agent", nil)
+	if !checkWSOrigin(r) {
+		t.Fatal("empty origin should allow")
+	}
+	r.Header.Set("Origin", "http://evil.example")
+	r.Host = "panel.local"
+	if checkWSOrigin(r) {
+		t.Fatal("cross origin should deny")
+	}
+	r.Header.Set("Origin", "http://panel.local")
+	if !checkWSOrigin(r) {
+		t.Fatal("same host should allow")
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	app := testApp(t)
+	tk := login(t, app)
+	body, _ := json.Marshal(map[string]string{"old": "admin123", "new": "newpass12"})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/password", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tk)
+	app.Router().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("code %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/login", bytes.NewReader([]byte(`{"username":"admin","password":"newpass12"}`)))
+	app.Router().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("relogin %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAlertCPUThreshold(t *testing.T) {
+	app := testApp(t)
+	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 99, MemTotal: 100, MemUsed: 10})
+	var n int64
+	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
+	if n != 1 {
+		t.Fatalf("want 1 firing got %d", n)
+	}
+	app.evalMetricsAlerts("s1", proto.MetricsPayload{CPUUsage: 10, MemTotal: 100, MemUsed: 10})
+	app.DB.Model(&AlertEvent{}).Where("kind = ? AND status = ?", "cpu", "firing").Count(&n)
+	if n != 0 {
+		t.Fatalf("want resolved got %d firing", n)
+	}
+}
+
+func TestFrpRenderTOML(t *testing.T) {
+	toml := frp.RenderTOML("10.0.0.1:7000", "tok", []frp.Proxy{
+		{Name: "web", Type: "tcp", LocalHost: "127.0.0.1", LocalPort: 80, RemotePort: 8080},
+	})
+	for _, want := range []string{"10.0.0.1", "7000", "tok", "[[proxies]]", "localPort = 80"} {
+		if !bytes.Contains([]byte(toml), []byte(want)) {
+			t.Fatalf("missing %q in %s", want, toml)
+		}
+	}
+}
+
+func TestPatchServer(t *testing.T) {
+	app := testApp(t)
+	tk := login(t, app)
+	app.DB.Create(&Server{ID: "p1", Name: "old", Status: "offline"})
+	body, _ := json.Marshal(map[string]string{"name": "new", "group": "prod", "note": "x"})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("PATCH", "/api/v1/servers/p1", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tk)
+	app.Router().ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("code %d %s", w.Code, w.Body.String())
+	}
+	var s Server
+	app.DB.First(&s, "id = ?", "p1")
+	if s.Name != "new" || s.Group != "prod" {
+		t.Fatalf("got %+v", s)
 	}
 }

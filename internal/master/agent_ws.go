@@ -2,15 +2,34 @@ package master
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
-var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+func checkWSOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if o == "" {
+		return true // Agent dialer has no Origin
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+var upgrader = websocket.Upgrader{CheckOrigin: checkWSOrigin}
 
 // rawEnvelope parsed in two passes so unknown types never break the long conn.
 type rawEnvelope struct {
@@ -24,6 +43,9 @@ type rawEnvelope struct {
 // handleAgentWS Agent long-conn entry: query token + server_id auth.
 func (a *App) handleAgentWS(c *gin.Context) {
 	token := c.Query("token")
+	if token == "" {
+		token = c.GetHeader("X-Agent-Token")
+	}
 	serverID := c.Query("server_id")
 	if token == "" || serverID == "" {
 		c.AbortWithStatus(http.StatusUnauthorized)
@@ -33,6 +55,9 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	a.DB.Where("server_id = ? AND revoked_at IS NULL", serverID).Find(&toks)
 	ok := false
 	for _, t := range toks {
+		if t.ExpiresAt != nil && time.Now().After(*t.ExpiresAt) {
+			continue
+		}
 		if CheckToken(token, t.TokenHash) {
 			ok = true
 			break
@@ -48,9 +73,8 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	}
 	a.Hub.Attach(serverID, conn)
 	defer func() {
-		a.Hub.Detach(serverID, conn)
+		a.agentGone(serverID, conn)
 		conn.Close()
-		a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{"status": "offline"})
 	}()
 
 	now := time.Now()
@@ -59,16 +83,29 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	})
 
 	conn.SetReadLimit(4 << 20)
-	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-	conn.SetPongHandler(func(string) error {
+	extend := func() {
 		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
-		return nil
+	}
+	extend()
+	conn.SetPongHandler(func(string) error { extend(); return nil })
+	conn.SetPingHandler(func(appData string) error {
+		extend()
+		a.Hub.Touch(serverID)
+		ac, ok := a.Hub.Get(serverID)
+		if !ok {
+			return nil
+		}
+		ac.mu.Lock()
+		defer ac.mu.Unlock()
+		return ac.Conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
 	})
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		extend()
+		a.Hub.Touch(serverID)
 		var env rawEnvelope
 		if err := json.Unmarshal(msg, &env); err != nil {
 			continue
@@ -79,67 +116,105 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if err := json.Unmarshal(env.Payload, &rp); err != nil {
 				continue
 			}
+			peer, _, _ := net.SplitHostPort(c.Request.RemoteAddr)
+			v4, v6 := proto.HostPublicIPs(rp.HostInfo.IPv4, rp.HostInfo.IPv6, peer)
+			// 服务端收敛长度/字符集，避免被控 Agent 撑爆列/污染展示。
+			hostname := truncateRunes(rp.HostInfo.Hostname, 128)
+			cpuModel := truncateRunes(rp.HostInfo.CPUModel, 256)
+			osName := truncateRunes(rp.HostInfo.OS+" "+rp.HostInfo.Platform, 128)
+			arch := truncateRunes(rp.HostInfo.Arch, 32)
 			a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
-				"hostname":      rp.HostInfo.Hostname,
-				"os":            rp.HostInfo.OS + " " + rp.HostInfo.Platform,
-				"arch":          rp.HostInfo.Arch,
-				"agent_version": rp.AgentVer,
-				"cpu_model":     rp.HostInfo.CPUModel, "cpu_cores": rp.HostInfo.CPUCores,
+				"hostname":      hostname,
+				"os":            osName,
+				"arch":          arch,
+				"agent_version": truncateRunes(rp.AgentVer, 64),
+				"cpu_model":     cpuModel, "cpu_cores": rp.HostInfo.CPUCores,
 				"mem_total": rp.HostInfo.MemTotal, "boot_time": rp.HostInfo.BootTime,
-				"ipv4":   rp.HostInfo.IPv4,
-				"ipv6":   rp.HostInfo.IPv6,
+				"ipv4":   v4,
+				"ipv6":   v6,
 				"status": "online",
 			})
+			a.schedulePush(serverID)
 		case proto.MsgHeartbeat:
 			a.Hub.Touch(serverID)
-			now := time.Now()
-			a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
-				"status": "online", "last_heartbeat": &now,
-			})
+			a.resolveAlert(serverID, "offline")
 		case proto.MsgMetrics:
 			var m proto.MetricsPayload
 			if err := json.Unmarshal(env.Payload, &m); err != nil {
 				continue
 			}
 			a.Hub.Touch(serverID)
-			memUsage := 0.0
-			if m.MemTotal > 0 {
-				memUsage = float64(m.MemUsed) / float64(m.MemTotal) * 100
-			}
-			diskUsage := 0.0
-			if len(m.Disks) > 0 {
-				diskUsage = m.Disks[0].Usage
-			}
-			a.DB.Create(&ServerMetric{
-				ServerID: serverID, CPUUsage: m.CPUUsage,
-				MemoryUsage: memUsage, DiskUsage: diskUsage,
-				NetworkRx: m.NetTotalRx, NetworkTx: m.NetTotalTx,
-				Load1: m.Load1, Load5: m.Load5, Load15: m.Load15,
-				CreatedAt: time.Now(),
-			})
-			// Latest full snapshot for the detail page (procs/disks/netspeed).
-			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_metrics", string(env.Payload))
-		case proto.MsgExecResult:
-			a.Hub.Resolve(env.TraceID, env.Payload)
-		case proto.MsgTerminal:
+			// 读循环只做内存更新：落库 + 告警走后台队列，避免 DB 阻塞长连接。
+			a.Hub.SetLive(serverID, env.Payload)
+			a.enqueueMetrics(metricsJob{serverID: serverID, raw: env.Payload, m: m, at: time.Now()})
+		case proto.MsgApplyResult:
 			var p struct {
-				Session string `json:"session"`
-				Data    string `json:"data"`
+				Kind    string `json:"kind"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
 			}
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
 				continue
 			}
-			a.Hub.PublishTerminal(p.Session, []byte(p.Data))
+			msg := p.Kind + " " + p.Status
+			if p.Message != "" {
+				msg += ": " + p.Message
+			}
+			if len(msg) > 250 {
+				msg = msg[:250]
+			}
+			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg)
+		case proto.MsgExecResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgDockerViewResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+			case proto.MsgTerminal:
+				var p struct {
+					Session string `json:"session"`
+					Data    string `json:"data"`
+				}
+				if err := json.Unmarshal(env.Payload, &p); err != nil {
+					continue
+				}
+				a.Hub.PublishTerminal(p.Session, []byte(p.Data))
+			case proto.MsgLogChunk:
+				// 整包透传给订阅者（data/done/err 结构由浏览器解析）。
+				var p proto.LogChunkPayload
+				if err := json.Unmarshal(env.Payload, &p); err != nil || p.Session == "" {
+					continue
+				}
+				a.Hub.PublishLogs(p.Session, env.Payload)
 		}
 	}
 }
 
 // handleBrowserTerminal browser terminal WS: Master relays, never stores SSH creds.
+var termSessionPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
 func (a *App) handleBrowserTerminal(c *gin.Context) {
 	serverID := c.Param("serverID")
+	var s Server
+	if err := a.DB.Where("id = ?", serverID).First(&s).Error; err != nil {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	session := c.Query("session")
 	if session == "" {
-		session = serverID + "-default"
+		// 每条浏览器连接默认唯一会话：共享 session=共享 PTY，一端关闭会杀掉
+		// 对端的 shell；默认值绝不复用，显式传相同 session 才是协作共享语义。
+		session = serverID + "-" + uuid.NewString()[:8]
+	}
+	if !termSessionPattern.MatchString(session) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	// 会话归属绑定：session 必须以 serverID 为前缀，防止跨机订阅/注入他人会话。
+	if !strings.HasPrefix(session, serverID+"-") {
+		session = serverID + "-" + session
+		if len(session) > 128 || !termSessionPattern.MatchString(session) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
 	}
 	bconn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -152,22 +227,230 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 	_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"})
 
 	ch, unsub := a.Hub.SubscribeTerminal(session)
-	defer unsub()
-	defer func() { _ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "close"}) }()
+	defer func() {
+		unsub()
+		// 只有最后一个订阅者退出才向 Agent 发 close：多端共用显式会话时
+		// 单端关闭不应杀掉他人正在用的 PTY。
+		if a.Hub.TerminalSubCount(session) == 0 {
+			_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "close"})
+		}
+	}()
 
+	// 读写双向联动退出：任一方向结束即关闭对端，避免读协程泄漏。
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	closeDone := func() { doneOnce.Do(func() { close(done) }) }
+	defer closeDone()
 	go func() {
+		defer closeDone()
 		for {
 			_, msg, err := bconn.ReadMessage()
 			if err != nil {
 				return
 			}
+			var ctrl struct {
+				Op   string `json:"op"`
+				Data string `json:"data"`
+				Cols int    `json:"cols"`
+				Rows int    `json:"rows"`
+			}
+			if json.Unmarshal(msg, &ctrl) == nil && ctrl.Op != "" {
+				p := map[string]any{"session": session, "op": ctrl.Op}
+				switch ctrl.Op {
+				case "input":
+					p["data"] = ctrl.Data
+				case "resize":
+					p["cols"], p["rows"] = ctrl.Cols, ctrl.Rows
+				default:
+					continue
+				}
+				_ = a.Hub.Send(serverID, proto.CmdTerminal, p)
+				continue
+			}
 			_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "input", "data": string(msg)})
 		}
 	}()
 	for data := range ch {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		_ = bconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if err := bconn.WriteMessage(websocket.TextMessage, data); err != nil {
 			return
 		}
 	}
+}
+
+// agentGone drops this conn; only marks DB offline if no replacement attached.
+func (a *App) agentGone(serverID string, c *websocket.Conn) {
+	a.Hub.Detach(serverID, c)
+	a.Hub.NotifyLogsOffline(serverID)
+	if _, ok := a.Hub.Get(serverID); ok {
+		return
+	}
+	a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{"status": "offline"})
+	a.fireAlert(serverID, "offline", "Agent 离线", 0)
+}
+
+// logsPathAllow 流式日志文件白名单：/var/log 前缀 + 禁穿越 + 文件名字符集。
+// 不要求 .log/.txt 后缀——/var/log/syslog、messages 是主流来源，
+// 旧 exec 通道的后缀强制是日志页"不完整"的根因之一，这里对齐 Agent 侧语义。
+func logsPathAllow(p string) bool {
+	if p == "" || len(p) > 256 || strings.Contains(p, "..") {
+		return false
+	}
+	if !strings.HasPrefix(p, "/var/log/") || p == "/var/log/" {
+		return false
+	}
+	base := p[strings.LastIndex(p, "/")+1:]
+	return base != "" && logServiceAllow.MatchString(base)
+}
+
+// validateLogsStart Master 侧启动参数校验（Agent 侧会再验一次）：
+// 服务名复用 exec 日志快捷通道的 logServiceAllow，文件走 logsPathAllow。
+func validateLogsStart(source, service, path string) error {
+	switch source {
+	case "journal":
+		if service != "" && !logServiceAllow.MatchString(service) {
+			return errors.New("invalid service name")
+		}
+	case "file":
+		if !logsPathAllow(path) {
+			return errors.New("path must be a file under /var/log/")
+		}
+	default:
+		return errors.New("source must be journal or file")
+	}
+	return nil
+}
+
+// handleBrowserLogsWS 浏览器实时日志 WS：Master 中继 Agent 流式日志（proto 0.3.0+）。
+// 浏览器发 {op:"start", source, service, path, lines, follow} / {op:"stop"}，
+// 收到的是 Agent LogChunkPayload 原样 JSON（{session,data,done,err}）。
+func (a *App) handleBrowserLogsWS(c *gin.Context) {
+	serverID := c.Param("serverID")
+	var s Server
+	if err := a.DB.Where("id = ?", serverID).First(&s).Error; err != nil {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	session := c.Query("session")
+	if session == "" {
+		session = serverID + "-" + uuid.NewString()[:8]
+	}
+	if !termSessionPattern.MatchString(session) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	// 会话归属绑定：session 必须以 serverID 为前缀，防跨机订阅/注入。
+	if !strings.HasPrefix(session, serverID+"-") {
+		session = serverID + "-" + session
+		if len(session) > 128 || !termSessionPattern.MatchString(session) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+	}
+	bconn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		return
+	}
+	defer bconn.Close()
+	a.logTerminal(c, serverID, session, "logs open")
+	defer a.logTerminal(c, serverID, session, "logs close")
+
+	ch, unsub := a.Hub.SubscribeLogs(session)
+	defer func() {
+		unsub()
+		// 最后一个订阅者退出才让 Agent 停流；多端共用显式会话同理。
+		if a.Hub.LogSubCount(session) == 0 {
+			_ = a.Hub.Send(serverID, proto.CmdFetchLogs, map[string]any{"session": session, "op": "stop"})
+		}
+	}()
+
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	closeDone := func() { doneOnce.Do(func() { close(done) }) }
+	defer closeDone()
+
+	// 校验错误不能从读协程直写 bconn（gorilla 单写者约束），
+	// 统一走 errCh 由主循环写。
+	errCh := make(chan []byte, 8)
+	pushErr := func(errMsg string) {
+		if b, err := json.Marshal(proto.LogChunkPayload{Session: session, Done: true, Err: errMsg}); err == nil {
+			select {
+			case errCh <- b:
+			default:
+			}
+		}
+	}
+	go func() {
+		defer closeDone()
+		for {
+			_, msg, err := bconn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var in struct {
+				Op      string `json:"op"`
+				Source  string `json:"source"`
+				Service string `json:"service"`
+				Path    string `json:"path"`
+				Lines   int    `json:"lines"`
+				Follow  bool   `json:"follow"`
+			}
+			if json.Unmarshal(msg, &in) != nil {
+				continue
+			}
+			switch in.Op {
+			case "stop":
+				_ = a.Hub.Send(serverID, proto.CmdFetchLogs, map[string]any{"session": session, "op": "stop"})
+			case "start":
+				if in.Lines <= 0 || in.Lines > 5000 {
+					in.Lines = 500
+				}
+				if err := validateLogsStart(in.Source, in.Service, in.Path); err != nil {
+					pushErr(err.Error())
+					continue
+				}
+				if err := a.Hub.Send(serverID, proto.CmdFetchLogs, map[string]any{
+					"session": session, "op": "start", "source": in.Source,
+					"service": in.Service, "path": in.Path, "lines": in.Lines, "follow": in.Follow,
+				}); err == errOffline {
+					pushErr("agent offline")
+				}
+			}
+		}
+	}()
+	write := func(data []byte) bool {
+		_ = bconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return bconn.WriteMessage(websocket.TextMessage, data) == nil
+	}
+	for {
+		select {
+		case <-done:
+			return
+		case data := <-ch:
+			if !write(data) {
+				return
+			}
+		case data := <-errCh:
+			if !write(data) {
+				return
+			}
+		}
+	}
+}
+
+// truncateRunes 按 rune 截断，避免超长/恶意字符串撑爆列。
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }

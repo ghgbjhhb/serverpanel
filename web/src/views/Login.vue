@@ -5,39 +5,67 @@
       <p class="muted">多服务器统一管理面板</p>
       <el-input v-model="username" placeholder="用户名" style="margin:14px 0" @keyup.enter="go" />
       <el-input v-model="password" type="password" placeholder="密码" show-password @keyup.enter="go" />
+      <!-- 只在服务端确认该账户开启了 2FA（mfa_required）后才出现验证码框，
+           未开启 2FA 的账户登录页保持干净，避免误以为被强制 2FA。 -->
+      <template v-if="otpRequired">
+        <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" style="margin-top:12px" @keyup.enter="go">
+          <template #prefix><ShieldCheck style="width:14px;height:14px;align-self:center" /></template>
+        </el-input>
+        <p class="muted" style="font-size:12px">此账户已开启两步验证：输入验证器动态码（每个码只能用一次）。</p>
+      </template>
       <el-button type="primary" :loading="loading" @click="go" style="width:100%;margin-top:16px">登录</el-button>
       <p v-if="err" class="err">{{ err }}</p>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import { ShieldCheck } from "lucide-vue-next";
 import { api } from "../api";
 const router = useRouter();
 const username = ref("admin");
 const password = ref("");
+const otp = ref("");
 const loading = ref(false);
 const err = ref("");
+const otpRequired = ref(false);
+onMounted(() => {
+  if (sessionStorage.getItem("auth_expired")) {
+    err.value = "登录已过期，请重新登录";
+    sessionStorage.removeItem("auth_expired");
+  }
+});
 async function go() {
+  if (!username.value.trim() || !password.value) { err.value = "请输入用户名和密码"; return; }
   loading.value = true; err.value = "";
   try {
-    const { data } = await api.post("/login", { username: username.value, password: password.value });
+    const { data } = await api.post("/login", { username: username.value.trim(), password: password.value, otp: otp.value.trim() });
     localStorage.setItem("token", data.token);
     localStorage.setItem("username", data.username || username.value);
+    if (data.must_change) localStorage.setItem("must_change", "1");
+    else localStorage.removeItem("must_change");
     ElMessage.success("登录成功");
-    router.push("/");
-  } catch {
-    err.value = "用户名或密码错误";
+    router.push(data.must_change ? "/settings" : "/");
+  } catch (e: any) {
+    if (e.response?.status === 429) {
+      err.value = "尝试过多，请一分钟后重试";
+    } else if (e.response?.data?.mfa_required) {
+      // 密码正确但账户开了 2FA：此刻才亮出验证码框。
+      otpRequired.value = true;
+      err.value = "此账户已开启 2FA，请输入动态码或未使用的恢复码";
+    } else {
+      err.value = "用户名、密码或验证码错误（动态码不可重复使用）";
+    }
   } finally {
     loading.value = false;
   }
 }
 </script>
 <style scoped>
-.wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #eef0ff, #f5f6f8); }
-.box { background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 36px 40px; width: 360px; box-shadow: 0 12px 40px #4f46e514; }
+.wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--brand-bg), var(--bg)); }
+.box { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 36px 40px; width: 360px; box-shadow: 0 12px 40px #4f46e514; }
 .box h1 { margin: 0; font-size: 22px; }
 .err { color: var(--bad); font-size: 13px; }
 </style>

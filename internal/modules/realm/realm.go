@@ -4,7 +4,12 @@
 package realm
 
 import (
+	"fmt"
+	"net"
 	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/example/server-panel/internal/modules"
 	"github.com/gin-gonic/gin"
@@ -22,10 +27,18 @@ type Rule struct {
 	Status     string `gorm:"size:32" json:"status"`
 }
 
+func (Rule) TableName() string { return "realm_rules" }
+
+type ManagedServer struct {
+	ServerID string `gorm:"primaryKey;size:36"`
+}
+
+func (ManagedServer) TableName() string { return "realm_managed_servers" }
+
 type Module struct{ db *gorm.DB }
 
 func New(db *gorm.DB) modules.Module {
-	_ = db.AutoMigrate(&Rule{})
+	_ = db.AutoMigrate(&Rule{}, &ManagedServer{})
 	return &Module{db: db}
 }
 
@@ -54,11 +67,21 @@ func (m *Module) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "listen_addr/remote_addr required"})
 		return
 	}
+	// ID/ServerID/Status 由服务端生成，客户端指定无效。
+	in.ID = 0
 	in.ServerID = c.Param("id")
+	in.Status = ""
 	if in.Protocol == "" {
 		in.Protocol = "tcp"
 	}
-	m.db.Create(&in)
+	if err := ValidateRule(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := m.db.Create(&in).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db fail"})
+		return
+	}
 	m.push(c.Param("id"))
 	c.JSON(200, in)
 }
@@ -75,7 +98,14 @@ func (m *Module) update(c *gin.Context) {
 		return
 	}
 	r.Name, r.Protocol, r.ListenAddr, r.RemoteAddr, r.Enabled = in.Name, in.Protocol, in.ListenAddr, in.RemoteAddr, in.Enabled
-	m.db.Save(&r)
+	if err := ValidateRule(&r); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := m.db.Save(&r).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db fail"})
+		return
+	}
 	m.push(c.Param("id"))
 	c.JSON(200, r)
 }
@@ -87,22 +117,99 @@ func (m *Module) remove(c *gin.Context) {
 }
 
 func (m *Module) push(serverID string) {
-	if Sender == nil {
+	if err := m.db.FirstOrCreate(&ManagedServer{ServerID: serverID}).Error; err != nil {
+		return
+	}
+	PushAll(m.db, serverID)
+}
+
+// PushAll sends enabled realm rules to the Agent.
+func PushAll(db *gorm.DB, serverID string) {
+	if Sender == nil || db == nil {
 		return
 	}
 	var rules []Rule
-	m.db.Where("server_id = ? AND enabled = ?", serverID, true).Find(&rules)
-	_ = Sender(serverID, rules)
+	if err := db.Where("server_id = ?", serverID).Find(&rules).Error; err != nil {
+		return
+	}
+	if len(rules) == 0 {
+		var n int64
+		if db.Model(&ManagedServer{}).Where("server_id = ?", serverID).Count(&n).Error != nil || n == 0 {
+			return
+		}
+	} else {
+		if db.FirstOrCreate(&ManagedServer{ServerID: serverID}).Error != nil {
+			return
+		}
+	}
+	enabled := make([]Rule, 0, len(rules))
+	for _, r := range rules {
+		if r.Enabled {
+			enabled = append(enabled, r)
+		}
+	}
+	_ = Sender(serverID, enabled)
 }
 
 // RenderTOML 生成 realm.toml（Agent 侧落盘前会做 realm -c check）。
+// 地址统一走 %q 转义，非法地址在入库时已被 ValidateRule 拦截。
 func RenderTOML(rules []Rule) string {
+	if len(rules) == 0 {
+		return "endpoints = []\n"
+	}
 	out := "[log]\nlevel = \"warn\"\noutput = \"/var/log/realm.log\"\n\n[network]\nno_tcp = false\nuse_udp = true\n\n"
 	for _, r := range rules {
 		out += "[[endpoints]]\n"
-		out += "listen = \"" + r.ListenAddr + "\"\n"
-		out += "remote = \"" + r.RemoteAddr + "\"\n"
-		out += "extra = { protocol = \"" + r.Protocol + "\" }\n\n"
+		out += fmt.Sprintf("listen = %q\n", r.ListenAddr)
+		out += fmt.Sprintf("remote = %q\n", r.RemoteAddr)
+		out += fmt.Sprintf("extra = { protocol = %q }\n\n", r.Protocol)
 	}
 	return out
+}
+
+// ValidateRule 校验转发规则：协议白名单 + 监听/目标 host:port 格式。
+func ValidateRule(r *Rule) error {
+	switch r.Protocol {
+	case "", "tcp", "udp":
+		if r.Protocol == "" {
+			r.Protocol = "tcp"
+		}
+	default:
+		return fmt.Errorf("protocol must be tcp/udp")
+	}
+	if err := checkAddr(r.ListenAddr); err != nil {
+		return fmt.Errorf("bad listen_addr: %w", err)
+	}
+	if err := checkAddr(r.RemoteAddr); err != nil {
+		return fmt.Errorf("bad remote_addr: %w", err)
+	}
+	if len(r.Name) > 64 || !realmNameRe.MatchString(r.Name) {
+		return fmt.Errorf("bad name (^[\\w.\\- ]{0,64}$)")
+	}
+	return nil
+}
+
+var realmNameRe = regexp.MustCompile(`^[\w.\- ]{0,64}$`)
+var realmHostRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+
+func checkAddr(addr string) error {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || strings.ContainsAny(addr, "\"\n\r") {
+		return fmt.Errorf("empty or quoted")
+	}
+	h, p, err := net.SplitHostPort(addr)
+	if err != nil || h == "" || p == "" {
+		return fmt.Errorf("want host:port")
+	}
+	// 严格端口解析：Sscanf 会接受 "80evil" 类尾巴，必须用 Atoi。
+	port, err := strconv.Atoi(strings.TrimSpace(p))
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("bad port")
+	}
+	if ip := net.ParseIP(h); ip == nil {
+		if len(h) > 253 || !realmHostRe.MatchString(h) {
+			return fmt.Errorf("bad host")
+		}
+	}
+	return nil
 }

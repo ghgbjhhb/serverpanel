@@ -4,7 +4,7 @@ package proto
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.1.0"
+	AgentVersion    = "0.3.0"
 )
 
 // Agent -> Master message types.
@@ -15,6 +15,9 @@ const (
 	MsgExecResult = "exec_result"
 	MsgLogChunk   = "log_chunk"
 	MsgTerminal   = "terminal"
+	MsgApplyResult = "apply_result"
+	// MsgDockerViewResult carries the read-only container snapshot reply.
+	MsgDockerViewResult = "docker_view_result"
 )
 
 // Master -> Agent command types.
@@ -23,9 +26,35 @@ const (
 	CmdTerminal   = "terminal"
 	CmdApplyFW    = "apply_firewall"
 	CmdApplyRealm = "apply_realm"
+	CmdApplyFRP   = "apply_frp"
 	CmdFetchLogs  = "fetch_logs"
 	CmdRestart    = "restart_agent"
+	CmdUpgrade    = "upgrade_agent"
+	// CmdDockerView asks the Agent for a read-only container snapshot.
+	CmdDockerView = "docker_view"
 )
+
+// FetchLogsPayload 启动/停止一路日志流。0.3.0 起 Agent 支持：
+// journal 源（可选 service 单元白名单）或 file 源（/var/log 白名单），
+// follow=true 时持续跟随（journalctl -f / tail -F），false 只拉 backlog。
+type FetchLogsPayload struct {
+	Session string `json:"session"`
+	Op      string `json:"op"` // start | stop
+	Source  string `json:"source,omitempty"` // journal | file
+	Service string `json:"service,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Lines   int    `json:"lines,omitempty"`
+	Follow  bool   `json:"follow,omitempty"`
+}
+
+// LogChunkPayload Agent -> Master 的一块日志；Done=true 表示本会话结束，
+// Err 非空表示启动失败/超限终止的原因（对浏览器直显）。
+type LogChunkPayload struct {
+	Session string `json:"session"`
+	Data    string `json:"data,omitempty"`
+	Done    bool   `json:"done,omitempty"`
+	Err     string `json:"err,omitempty"`
+}
 
 // Envelope is the common frame; unknown types are ignored for forward compat.
 type Envelope struct {

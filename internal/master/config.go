@@ -7,10 +7,33 @@ type Config struct {
 	ListenAddr   string
 	DataDir      string
 	JWTSecret    string
+	PublicBase   string
+	// TrustedProxies 允许提供 X-Forwarded-* 头的反代 CIDR/白名单；
+	// 为空则不信任任何代理头，ClientIP 退化为直连地址（防伪造限流/审计）。
+	TrustedProxies []string
+	// CORSOrigins 允许跨域的前端源（如 https://panel.example.com），
+	// 为空则不开启 CORS（默认同源部署不受影响）。
+	CORSOrigins  []string
+	// BuildVersion 构建注入的版本号（git describe），/version 对外暴露。
+	BuildVersion string
 	TokenTTL     time.Duration
 	AuditKeep    time.Duration
 	MetricKeep   time.Duration
 	OfflineAfter time.Duration
+	// PendingMax rendezvous 回执槽上限，超限拒绝新下发并 429。
+	PendingMax int
+	// PendingTTL 回执槽保留时长。
+	PendingTTL time.Duration
+	// PendingReap 回执槽后台回收间隔。
+	PendingReap time.Duration
+	// MetricsQueue metrics 异步落库队列长度，满则丢弃最旧。
+	MetricsQueue int
+	// LoginIPLimit 登录按 IP 限流（次/分钟）。
+	LoginIPLimit int
+	// LoginUserLimit 登录按账号限流（次/分钟）。
+	LoginUserLimit int
+	// APILimit 面板 API 按 IP 限流（次/分钟）。
+	APILimit int
 }
 
 func DefaultConfig() Config {
@@ -21,5 +44,12 @@ func DefaultConfig() Config {
 		AuditKeep:    90 * 24 * time.Hour,
 		MetricKeep:   7 * 24 * time.Hour,
 		OfflineAfter: 60 * time.Second,
+		PendingMax:   1024,
+		PendingTTL:   10 * time.Minute,
+		PendingReap:  time.Minute,
+		MetricsQueue: 4096,
+		LoginIPLimit: 10,
+		LoginUserLimit: 20,
+		APILimit:     600,
 	}
 }

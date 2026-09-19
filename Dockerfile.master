@@ -3,9 +3,28 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /master ./cmd/master
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /master ./cmd/master
+
+# 前端构建：单二进制托管 web/dist，无产物则前端路由 404，故镜像内必带。
+FROM node:20-bookworm-slim AS webbuild
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
 
 FROM debian:bookworm-slim
+RUN useradd -r -u 10001 -d /data -s /usr/sbin/nologin panel \
+  && mkdir -p /data && chown panel:panel /data \
+  && apt-get update && apt-get install -y --no-install-recommends wget ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /master /master
+COPY --from=webbuild /web/dist /web/dist
+USER panel
+VOLUME ["/data"]
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+LABEL org.opencontainers.image.title="server-panel-master"
 ENTRYPOINT ["/master"]

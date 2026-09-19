@@ -1,0 +1,185 @@
+package master
+
+import (
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+func (a *App) ensureSettings() {
+	var n int64
+	a.DB.Model(&Settings{}).Count(&n)
+	if n > 0 {
+		return
+	}
+	a.DB.Create(&Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60})
+}
+
+func (a *App) LoadSettings() Settings { return a.loadSettings() }
+
+// loadSettings 带缓存读取：命中缓存零 DB 开销；PUT /settings 与 ensureSettings 写入缓存。
+func (a *App) loadSettings() Settings {
+	if p := a.settingsCache.Load(); p != nil {
+		return *p
+	}
+	var s Settings
+	if err := a.DB.First(&s).Error; err != nil {
+		s = Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60}
+	}
+	normalizeSettings(&s)
+	a.settingsCache.Store(&s)
+	return s
+}
+
+func normalizeSettings(s *Settings) {
+	if s.CPUWarn <= 0 {
+		s.CPUWarn = 90
+	}
+	if s.MemWarn <= 0 {
+		s.MemWarn = 90
+	}
+	if s.DiskWarn <= 0 {
+		s.DiskWarn = 90
+	}
+	if s.OfflineSec <= 0 {
+		s.OfflineSec = 60
+	}
+}
+
+func (a *App) handleGetSettings(c *gin.Context) {
+	s := a.loadSettings()
+	s.FrpsToken = maskToken(s.FrpsToken)
+	c.JSON(200, s)
+}
+
+// maskToken 回显脱敏：只留首尾各 2 位，空不处理。
+func maskToken(t string) string {	if t == "" {
+		return ""
+	}
+	if len(t) <= 6 {
+		return "******"
+	}
+	return t[:2] + "******" + t[len(t)-2:]
+}
+
+func (a *App) handlePutSettings(c *gin.Context) {
+	var in Settings
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	// 数值范围校验：非法阈值会导致告警永不触发；WebhookURL 防 SSRF 到内网。
+	if in.CPUWarn < 1 || in.CPUWarn > 100 || in.MemWarn < 1 || in.MemWarn > 100 || in.DiskWarn < 1 || in.DiskWarn > 100 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "threshold must be 1-100"})
+		return
+	}
+	if in.OfflineSec < 10 || in.OfflineSec > 3600 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "offline_sec must be 10-3600"})
+		return
+	}
+	if in.WebhookURL != "" {
+		if err := validateWebhookURL(in.WebhookURL); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "webhook_url: " + err.Error()})
+			return
+		}
+	}
+	cur := a.loadSettings()
+	if cur.ID == 0 {
+		a.ensureSettings()
+		cur = a.loadSettings()
+	}
+	cur.CPUWarn, cur.MemWarn, cur.DiskWarn = in.CPUWarn, in.MemWarn, in.DiskWarn
+	cur.OfflineSec = in.OfflineSec
+	cur.WebhookURL, cur.FrpsAddr = in.WebhookURL, in.FrpsAddr
+	// token 脱敏回显：空或含星号视为未修改，避免覆盖成掩码。
+	if in.FrpsToken != "" && !strings.Contains(in.FrpsToken, "*") {
+		cur.FrpsToken = in.FrpsToken
+	}
+	if err := a.DB.Save(&cur).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db fail"})
+		return
+	}
+	normalizeSettings(&cur)
+	a.settingsCache.Store(&cur)
+	cur.FrpsToken = maskToken(cur.FrpsToken)
+	c.JSON(200, cur)
+}
+
+func (a *App) handleMe(c *gin.Context) {
+	uid, _ := c.Get("uid")
+	var u User
+	if err := a.DB.First(&u, uid).Error; err != nil {
+		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{"username": u.Username, "must_change": u.MustChange, "mfa_enabled": u.MFAEnabled})
+}
+
+func (a *App) handleChangePassword(c *gin.Context) {
+	var in struct {
+		Old string `json:"old"`
+		New string `json:"new"`
+		OTP string `json:"otp"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || len(in.New) < 8 || len(in.New) > 72 || in.New == in.Old {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "new password must differ and be 8–72 bytes"})
+		return
+	}
+	u, ok := a.accountUser(c)
+	if !ok { return }
+	if !CheckPassword(u.PasswordHash, in.Old) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "old password wrong"})
+		return
+	}
+	hash, err := HashPassword(in.New)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "hash fail"})
+		return
+	}
+	err = a.DB.Transaction(func(tx *gorm.DB) error {
+		if u.MFAEnabled { if err := consumeMFA(tx, u, in.OTP, true); err != nil { return err } }
+		result := tx.Model(&User{}).Where("id = ? AND token_version = ?", u.ID, u.TokenVersion).Updates(map[string]any{
+			"password_hash": hash, "must_change": false, "token_version": u.TokenVersion+1,
+			"mfa_pending": "", "mfa_pending_at": nil,
+		})
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return errMFAInvalid }
+		return nil
+	})
+	if err != nil { c.JSON(403, gin.H{"error": "invalid verification code or account changed; retry"}); return }
+	u.TokenVersion++
+	u.MustChange = false
+	a.sessionResponse(c, u, nil)
+}
+
+// validateWebhookURL 仅允许公网 http/https，禁内网/凭据/非 http 协议（防 SSRF）。
+func validateWebhookURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return errBadWebhookURL()
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errBadWebhookURL()
+	}
+	if u.User != nil {
+		return errBadWebhookURL()
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil {
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return errBadWebhookURL()
+		}
+		return nil
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
+		return errBadWebhookURL()
+	}
+	return nil
+}
+
+func errBadWebhookURL() error { return errWebhookBlocked }

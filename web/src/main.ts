@@ -1,20 +1,31 @@
 import { createApp } from "vue";
-import ElementPlus from "element-plus";
-import "element-plus/dist/index.css";
-import "./style.css";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
-import Login from "./views/Login.vue";
-import Dashboard from "./views/Dashboard.vue";
-import Servers from "./views/Servers.vue";
-import ServerDetail from "./views/ServerDetail.vue";
-import Terminal from "./views/Terminal.vue";
-import Realm from "./views/Realm.vue";
-import Firewall from "./views/Firewall.vue";
-import Frp from "./views/Frp.vue";
-import Audit from "./views/Audit.vue";
-import Backups from "./views/Backups.vue";
-import Logs from "./views/Logs.vue";
+import "./style.css";
+
+// Element Plus 按需引入（vite.config.ts 的 Components/AutoImport 插件提供）：
+// 不再全量 import ElementPlus + 全量 CSS，模板 el-* 自动注册样式按需加载。
+
+// 路由懒加载：首屏只付 Dashboard 成本，其余按需分包。
+const Login = () => import("./views/Login.vue");
+const Dashboard = () => import("./views/Dashboard.vue");
+const Servers = () => import("./views/Servers.vue");
+const ServerDetail = () => import("./views/ServerDetail.vue");
+const Terminal = () => import("./views/Terminal.vue");
+const Realm = () => import("./views/Realm.vue");
+const Firewall = () => import("./views/Firewall.vue");
+const Frp = () => import("./views/Frp.vue");
+const Audit = () => import("./views/Audit.vue");
+const Backups = () => import("./views/Backups.vue");
+const Logs = () => import("./views/Logs.vue");
+const Alerts = () => import("./views/Alerts.vue");
+const Settings = () => import("./views/Settings.vue");
+const ServerShell = () => import("./views/ServerShell.vue");
+const ServerManage = () => import("./views/ServerManage.vue");
+const Network = () => import("./views/Network.vue");
+const OpsLogs = () => import("./views/OpsLogs.vue");
+const Containers = () => import("./views/Containers.vue");
+const Traffic = () => import("./views/Traffic.vue");
 
 const router = createRouter({
   history: createWebHistory(),
@@ -22,19 +33,36 @@ const router = createRouter({
     { path: "/login", component: Login },
     { path: "/", component: Dashboard },
     { path: "/servers", component: Servers },
-    { path: "/servers/:id", component: ServerDetail },
-    { path: "/terminal/:id", component: Terminal },
-    { path: "/realm/:id", component: Realm },
-    { path: "/firewall/:id", component: Firewall },
+    {
+      path: "/servers/:id",
+      component: ServerShell,
+      children: [
+        { path: "", component: ServerDetail },
+        { path: "terminal", component: Terminal },
+        { path: "firewall", component: Firewall },
+        { path: "realm", component: Realm },
+        { path: "logs", component: Logs },
+        { path: "manage", component: ServerManage }
+      ]
+    },
     { path: "/frp", component: Frp },
+    { path: "/network", component: Network },
+    { path: "/ops-logs", component: OpsLogs },
+    { path: "/containers", component: Containers },
+    { path: "/traffic", component: Traffic },
+    { path: "/alerts", component: Alerts },
     { path: "/audit", component: Audit },
     { path: "/backups", component: Backups },
-    { path: "/logs/:id", component: Logs }
+    { path: "/maintenance", component: () => import("./views/Maintenance.vue") },
+    { path: "/settings", component: Settings },
+    // 兜底：未知路径回总览（后端 NoRoute 会回 index.html，无此路由则白屏）。
+    { path: "/:pathMatch(.*)*", redirect: "/" }
   ]
 });
 
 router.beforeEach((to) => {
   if (to.path !== "/login" && !localStorage.getItem("token")) return "/login";
+  if (localStorage.getItem("must_change") === "1" && to.path !== "/settings" && to.path !== "/login") return "/settings";
 });
 
-createApp(App).use(ElementPlus).use(router).mount("#app");
+createApp(App).use(router).mount("#app");

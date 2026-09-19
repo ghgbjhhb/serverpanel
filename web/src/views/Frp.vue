@@ -1,46 +1,157 @@
 <template>
-  <div class="page-head"><h1>内网穿透</h1><el-button type="primary" @click="openAdd">＋ 新建映射</el-button></div>
+  <PageHead title="内网穿透" desc="映射绑定到一台 Agent，下发 frpc.toml 并 restart frpc">
+    <template #icon><Cable class="hicon" /></template>
+    <template #actions><el-button type="primary" @click="openAdd">＋ 新建映射</el-button></template>
+  </PageHead>
   <div class="card">
-    <el-table :data="rows">
-      <el-table-column prop="name" label="名称" /><el-table-column prop="type" label="类型" width="90" />
+    <el-form :inline="true">
+      <el-form-item label="机器">
+        <el-select v-model="sid" clearable placeholder="全部" style="width:220px" @change="load">
+          <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item><el-button :disabled="!sid" :loading="pushing" @click="push">下发到该机器</el-button></el-form-item>
+    </el-form>
+    <el-table :data="rows" v-loading="loading">
+      <el-table-column prop="name" label="名称" />
+      <el-table-column prop="type" label="类型" width="90" />
       <el-table-column label="本地" width="170"><template #default="{ row }">{{ row.local_host }}:{{ row.local_port }}</template></el-table-column>
       <el-table-column prop="remote_port" label="远端端口" width="100" />
-      <el-table-column prop="public_url" label="公网地址" />
+      <el-table-column label="机器" width="160">
+        <template #default="{ row }">
+          <a v-if="row.server_id" class="go" @click.prevent="$router.push(`/servers/${row.server_id}`)">{{ nameOf(row.server_id) }}</a>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="status" label="状态" width="90" />
-      <el-table-column label="操作" width="150"><template #default="{ row }"><el-button size="small" @click="check(row)">拨测</el-button><el-button size="small" type="danger" @click="remove(row)">删除</el-button></template></el-table-column>
-      
+      <el-table-column label="操作" width="180">
+        <template #default="{ row }">
+          <el-button size="small" :disabled="busy" @click="check(row)">拨测</el-button>
+          <el-button size="small" type="danger" :disabled="busy" @click="remove(row)">删除</el-button>
+        </template>
+      </el-table-column>
     </el-table>
-    <p class="muted">复用 frp 本体：面板管配置与一键命令，穿透协议本身不重复造轮子。</p>
+    <el-empty v-if="!loading && !rows.length" description="暂无映射" />
+    <p class="muted">映射绑定到一台 Agent。保存/下发会生成 frpc.toml 并 restart frpc（机器上需已安装 frpc）。frps 地址在「设置」。</p>
+    <el-input v-if="toml" v-model="toml" type="textarea" :rows="8" readonly class="mono" style="margin-top:12px" />
   </div>
   <el-dialog v-model="show" title="新建映射" width="440px">
-    <el-form :model="ed" label-width="80px">
-      <el-form-item label="名称"><el-input v-model="ed.name" /></el-form-item>
-      <el-form-item label="类型"><el-select v-model="ed.type"><el-option value="http" /><el-option value="https" /><el-option value="tcp" /><el-option value="udp" /></el-select></el-form-item>
+    <el-form :model="ed" :rules="rules" ref="formRef" label-width="90px">
+      <el-form-item label="名称" prop="name"><el-input v-model="ed.name" maxlength="60" /></el-form-item>
+      <el-form-item label="机器" prop="server_id">
+        <el-select v-model="ed.server_id" style="width:100%">
+          <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="类型"><el-select v-model="ed.type"><el-option value="tcp" /><el-option value="udp" /><el-option value="http" /><el-option value="https" /></el-select></el-form-item>
       <el-form-item label="本地地址"><el-input v-model="ed.local_host" placeholder="127.0.0.1" /></el-form-item>
-      <el-form-item label="本地端口"><el-input v-model.number="ed.local_port" /></el-form-item>
-      <el-form-item label="远端端口"><el-input v-model.number="ed.remote_port" /></el-form-item>
-      <el-form-item label="公网 URL"><el-input v-model="ed.public_url" placeholder="https://xxx.example.com" /></el-form-item>
+      <el-form-item label="本地端口" prop="local_port"><el-input v-model.number="ed.local_port" :min="1" :max="65535" /></el-form-item>
+      <el-form-item label="远端端口"><el-input v-model.number="ed.remote_port" :min="0" :max="65535" /></el-form-item>
+      <el-form-item label="公网 URL"><el-input v-model="ed.public_url" placeholder="可选，用于拨测" /></el-form-item>
     </el-form>
-    <template #footer><el-button type="primary" @click="save">创建</el-button></template>
+    <template #footer><el-button type="primary" :loading="busy" @click="save">创建并下发</el-button></template>
   </el-dialog>
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
-import { api } from "../api";
-const rows = ref<any[]>([]);
+import { onMounted, ref, watch } from "vue";
+import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
+import { Cable } from "lucide-vue-next";
+import { api, errMsg, type FrpProxy, type FrpProxyDraft } from "../api";
+import PageHead from "../components/PageHead.vue";
+import { useServers } from "../composables/useServers";
+const rows = ref<FrpProxy[]>([]);
+const { servers } = useServers();
+const sid = ref("");
+const toml = ref("");
 const show = ref(false);
-const ed = ref<any>({ type: "http", local_host: "127.0.0.1" });
-async function load() { const { data } = await api.get("/frp/proxies"); rows.value = data.items ?? []; }
-function openAdd() { ed.value = { type: "http", local_host: "127.0.0.1" }; show.value = true; }
-async function save() { await api.post("/frp/proxies", ed.value); ElMessage.success("已创建"); show.value = false; load(); }
-async function check(r: any) {
-  const { data } = await api.post(`/frp/proxies/${r.id}/check`);
-  ElMessage.success("状态: " + data.status); load();
+const loading = ref(false);
+const busy = ref(false);
+const pushing = ref(false);
+const formRef = ref<FormInstance>();
+const ed = ref<FrpProxyDraft>({ type: "tcp", local_host: "127.0.0.1", local_port: 80 });
+const portRule = (_r: unknown, v: unknown, cb: (e?: Error) => void) => {
+  const n = v as number;
+  if (!Number.isInteger(n) || n < 1 || n > 65535) cb(new Error("端口 1-65535"));
+  else cb();
+};
+const rules = {
+  name: [{ max: 60, message: "名称过长", trigger: "blur" }],
+  server_id: [{ required: true, message: "请选择机器", trigger: "change" }],
+  local_port: [{ required: true, message: "本地端口必填", trigger: "blur" }, { validator: portRule, trigger: "blur" }]
+};
+async function load() {
+  loading.value = true;
+  try {
+    const p: Record<string, string> = {};
+    if (sid.value) p.server_id = sid.value;
+    const { data } = await api.get("/frp/proxies", { params: p });
+    rows.value = data.items ?? [];
+    if (sid.value) {
+      const t = await api.get("/frp/toml", { params: { server_id: sid.value } });
+      toml.value = t.data.toml || "";
+    } else toml.value = "";
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "加载失败"));
+  } finally {
+    loading.value = false;
+  }
 }
-async function remove(r: any) {
+function openAdd() { ed.value = { type: "tcp", local_host: "127.0.0.1", local_port: 80, server_id: sid.value }; show.value = true; }
+async function save() {
+  const ok = await formRef.value?.validate().catch(() => false);
+  if (!ok) return;
+  busy.value = true;
+  try {
+    await api.post("/frp/proxies", ed.value);
+    ElMessage.success("已创建"); show.value = false; load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "创建失败"));
+  } finally {
+    busy.value = false;
+  }
+}
+async function push() {
+  if (!sid.value) return;
+  pushing.value = true;
+  try {
+    await api.post(`/frp/push/${sid.value}`);
+    ElMessage.success("已下发"); load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "下发失败"));
+  } finally {
+    pushing.value = false;
+  }
+}
+async function check(r: FrpProxy) {
+  busy.value = true;
+  try {
+    const { data } = await api.post(`/frp/proxies/${r.id}/check`);
+    ElMessage.success("状态: " + data.status); load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "拨测失败"));
+  } finally {
+    busy.value = false;
+  }
+}
+async function remove(r: FrpProxy) {
   await ElMessageBox.confirm(`删除映射 ${r.name}？`, "确认", { type: "warning" });
-  await api.delete(`/frp/proxies/${r.id}`); load();
+  busy.value = true;
+  try {
+    await api.delete(`/frp/proxies/${r.id}`); load();
+  } catch (e: unknown) {
+    if (e !== "cancel") ElMessage.error(errMsg(e, "删除失败"));
+  } finally {
+    busy.value = false;
+  }
 }
+function nameOf(id: string) {
+  return servers.value.find((s) => s.id === id)?.name || id;
+}
+// 机器列表走 useServers 共享缓存：同页不再直调 /servers，各页刷新周期统一 15s。
+watch(servers, () => { if (!sid.value && servers.value.length) { sid.value = servers.value[0].id; load(); } });
 onMounted(load);
 </script>
+
+<style scoped>
+.hicon { width: 22px; height: 22px; color: var(--brand); }
+</style>

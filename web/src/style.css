@@ -4,7 +4,27 @@
   --brand: #4f46e5; --brand-bg: #eef0ff;
   --ok: #15803d; --ok-bg: #e7f8ef; --bad: #b91c1c; --bad-bg: #fdeaea;
   --warn: #b45309; --warn-bg: #fffbeb;
+  --info: #1d4ed8; --info-bg: #e8effe;
+  --side-bg: #fff; --top-bg: #fff; --hover: #f3f4f6;
+  --term-bg: #0b1220; --term-fg: #dbe4f3;
+  color-scheme: light;
 }
+
+/* 暗色模式：CSS 变量一键换肤，各页禁止硬编码色值，按变量取值。 */
+[data-theme="dark"] {
+  --bg: #0f1420; --surface: #182036; --border: #273252;
+  --ink: #e6ebf5; --ink-2: #aab4cc; --ink-3: #7f8aa3;
+  --brand: #818cf8; --brand-bg: #262b4d;
+  --ok: #4ade80; --ok-bg: #123524; --bad: #f87171; --bad-bg: #3d1d22;
+  --warn: #fbbf24; --warn-bg: #3a2c12;
+  --info: #7aa2ff; --info-bg: #1a2547;
+  --side-bg: #131a2e; --top-bg: #131a2e; --hover: #1f2942;
+  --term-bg: #05080f; --term-fg: #dbe4f3;
+  color-scheme: dark;
+}
+
+/* 语义色规范：在线=ok绿，离线=bad红，告警=warn橙/amber，下发失败=bad红，信息=info蓝。
+   状态只用 .st 徽标 + StatusBanner 表达，禁止正文小字单独表状态。 */
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
   font: 14px/1.6 "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
@@ -15,6 +35,48 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 .st.ok { background: var(--ok-bg); color: var(--ok); }
 .st.bad { background: var(--bad-bg); color: var(--bad); }
 .muted { color: var(--ink-3); font-size: 12px; }
-.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.go { color: var(--brand); cursor: pointer; }
+/* 旧 .page-head 保留兼容：新页统一用 PageHead 组件。 */
+.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; gap: 12px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .mono { font-variant-numeric: tabular-nums; }
+
+/* 表格横滚容器：窄屏 el-table 不挤压，统一包 .tablewrap（逐步迁移）。 */
+.tablewrap { overflow-x: auto; }
+
+/* Element Plus 暗色适配：跟随 data-theme 切换。 */
+[data-theme="dark"] .el-table,
+[data-theme="dark"] .el-table th.el-table__cell,
+[data-theme="dark"] .el-table tr,
+[data-theme="dark"] .el-table__expanded-cell { background: var(--surface); color: var(--ink); }
+[data-theme="dark"] .el-table--border th.el-table__cell,
+[data-theme="dark"] .el-table td.el-table__cell { border-color: var(--border); }
+[data-theme="dark"] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell { background: var(--hover); }
+[data-theme="dark"] .el-pagination button,
+[data-theme="dark"] .el-pagination .el-pager li { background: var(--surface); color: var(--ink-2); }
+[data-theme="dark"] .el-pagination .el-pager li.is-active { color: var(--brand); }
+[data-theme="dark"] .el-input__wrapper,
+[data-theme="dark"] .el-select__wrapper,
+[data-theme="dark"] .el-textarea__inner,
+[data-theme="dark"] .el-input-number .el-input__wrapper { background: #0f1830; color: var(--ink); box-shadow: 0 0 0 1px var(--border) inset; }
+[data-theme="dark"] .el-dialog,
+[data-theme="dark"] .el-message-box { background: var(--surface); color: var(--ink); }
+[data-theme="dark"] .el-dialog__title { color: var(--ink); }
+[data-theme="dark"] .el-dropdown-menu,
+[data-theme="dark"] .el-select__popper.el-popper,
+[data-theme="dark"] .el-popper.is-light { background: var(--surface); border-color: var(--border); color: var(--ink); }
+[data-theme="dark"] .el-dropdown-menu__item,
+[data-theme="dark"] .el-select-dropdown__item { color: var(--ink-2); }
+[data-theme="dark"] .el-dropdown-menu__item:hover,
+[data-theme="dark"] .el-select-dropdown__item:hover { background: var(--hover); }
+[data-theme="dark"] .el-collapse,
+[data-theme="dark"] .el-collapse-item__header,
+[data-theme="dark"] .el-collapse-item__wrap { background: transparent; border-color: var(--border); color: var(--ink); }
+[data-theme="dark"] .el-descriptions__label,
+[data-theme="dark"] .el-descriptions__cell,
+[data-theme="dark"] .el-radio-button__inner,
+[data-theme="dark"] .el-form-item__label { color: var(--ink-2); }
+[data-theme="dark"] .el-radio-button__inner { background: var(--surface); box-shadow: 0 0 0 1px var(--border) inset; }
+[data-theme="dark"] .el-radio-button__orig-radio:checked + .el-radio-button__inner { background: var(--brand-bg); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
+[data-theme="dark"] .el-empty__description { color: var(--ink-3); }
+[data-theme="dark"] .el-divider { border-color: var(--border); }

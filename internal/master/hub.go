@@ -3,6 +3,7 @@ package master
 import (
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,13 +20,24 @@ type AgentConn struct {
 	lastSeen time.Time
 }
 
-// Hub online Agent registry + downlink delivery + terminal fanout + exec rendezvous.
+// Hub online Agent registry + downlink delivery + terminal/logs fanout + exec rendezvous.
 type Hub struct {
 	mu       sync.RWMutex
 	agents   map[string]*AgentConn
 	termSubs map[string]map[chan []byte]struct{}
+	logsSubs map[string]map[chan []byte]struct{}
 	pendMu   sync.Mutex
 	pending  map[string]*pendingReq
+	lastReap time.Time
+	liveMu   sync.RWMutex
+	live     map[string]json.RawMessage
+	// cfgMu 保护下发配额（App 装配后写入，并发读）。
+	cfgMu           sync.RWMutex
+	pendingMax      int
+	pendingTTLCache time.Duration
+	reapEvery       time.Duration
+	reapStop        chan struct{}
+	reapOnce        sync.Once
 }
 
 func logHub(s string) { log.Printf("hub: %s", s) }
@@ -34,7 +46,92 @@ func NewHub() *Hub {
 	return &Hub{
 		agents:   map[string]*AgentConn{},
 		termSubs: map[string]map[chan []byte]struct{}{},
+		logsSubs: map[string]map[chan []byte]struct{}{},
 		pending:  map[string]*pendingReq{},
+		live:     map[string]json.RawMessage{},
+	}
+}
+
+func (ac *AgentConn) LastSeen() time.Time {
+	ac.mu.Lock()
+	defer ac.mu.Unlock()
+	return ac.lastSeen
+}
+
+// SetLive caches the latest full metrics snapshot in memory.
+func (h *Hub) SetLive(serverID string, raw json.RawMessage) {
+	cp := make(json.RawMessage, len(raw))
+	copy(cp, raw)
+	h.liveMu.Lock()
+	h.live[serverID] = cp
+	h.liveMu.Unlock()
+}
+
+func (h *Hub) GetLive(serverID string) (json.RawMessage, bool) {
+	h.liveMu.RLock()
+	defer h.liveMu.RUnlock()
+	v, ok := h.live[serverID]
+	if !ok {
+		return nil, false
+	}
+	cp := make(json.RawMessage, len(v))
+	copy(cp, v)
+	return cp, true
+}
+
+// DropLive 删除服务器时清理内存快照，避免已删机器的指标继续展示。
+func (h *Hub) DropLive(serverID string) {
+	h.liveMu.Lock()
+	delete(h.live, serverID)
+	h.liveMu.Unlock()
+}
+
+// ConfigurePending 设置回执槽上限/保留/回收（App 启动时调用一次）。
+func (h *Hub) ConfigurePending(max int, ttl, reapEvery time.Duration) {
+	h.cfgMu.Lock()
+	if max > 0 {
+		h.pendingMax = max
+	}
+	if ttl > 0 {
+		h.pendingTTLCache = ttl
+	}
+	if reapEvery > 0 {
+		h.reapEvery = reapEvery
+	}
+	h.cfgMu.Unlock()
+	h.reapOnce.Do(func() {
+		h.reapStop = make(chan struct{})
+		go h.reapLoop()
+	})
+}
+
+func (h *Hub) pendingLimit() (max int, every time.Duration) {
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	max, every = h.pendingMax, h.reapEvery
+	if max <= 0 {
+		max = 1024
+	}
+	if every <= 0 {
+		every = time.Minute
+	}
+	return max, every
+}
+
+func (h *Hub) reapLoop() {
+	for {
+		_, every := h.pendingLimit()
+		if every <= 0 {
+			every = time.Minute
+		}
+		t := time.NewTimer(every)
+		select {
+		case <-h.reapStop:
+			t.Stop()
+			return
+		case <-t.C:
+			h.reap()
+		}
 	}
 }
 
@@ -42,11 +139,13 @@ func NewHub() *Hub {
 func (h *Hub) Attach(serverID string, c *websocket.Conn) *AgentConn {
 	ac := &AgentConn{ServerID: serverID, Conn: c, lastSeen: time.Now()}
 	h.mu.Lock()
-	if old, ok := h.agents[serverID]; ok {
-		old.Conn.Close()
-	}
+	old, dup := h.agents[serverID]
 	h.agents[serverID] = ac
 	h.mu.Unlock()
+	// 锁外关闭旧连接：Close 可能阻塞，不能持 Hub 锁。
+	if dup {
+		_ = old.Conn.Close()
+	}
 	return ac
 }
 
@@ -82,8 +181,20 @@ func (h *Hub) Touch(serverID string) {
 func (h *Hub) write(ac *AgentConn, b []byte) error {
 	ac.mu.Lock()
 	defer ac.mu.Unlock()
-	ac.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	// 控制面写超时 5s：慢/半死连接快速失败，避免同 Agent 下发队头阻塞。
+	ac.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return ac.Conn.WriteMessage(websocket.TextMessage, b)
+}
+
+// Close 释放后台回收协程（单测/热重载反复 NewApp 防泄漏）。
+func (h *Hub) Close() {
+	if h.reapStop == nil {
+		return
+	}
+	func() {
+		defer func() { _ = recover() }()
+		close(h.reapStop)
+	}()
 }
 
 // Send downlink command (fire-and-forget).
@@ -102,23 +213,40 @@ func (h *Hub) Send(serverID, msgType string, payload any) error {
 }
 
 // SendTrace sends a command and registers a pending slot for its回执.
-// Returns the trace ID for polling.
+// Returns the trace ID for polling. Slots are capped: full returns 429 upstream.
 func (h *Hub) SendTrace(serverID, msgType string, payload map[string]any) (string, error) {
+	max, _ := h.pendingLimit()
+	h.pendMu.Lock()
+	if len(h.pending) >= max {
+		h.pendMu.Unlock()
+		return "", errPendingFull
+	}
 	trace := uuid.NewString()
-	payload["trace_id"] = trace
+	h.pending[trace] = &pendingReq{done: make(chan struct{}), at: time.Now()}
+	h.pendMu.Unlock()
+	// 拷贝调用方 map 后再注入 trace_id，避免调用方复用 map 导致 data race。
+	cp := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		cp[k] = v
+	}
+	cp["trace_id"] = trace
+	// 先取连接再写：pendMu 与 agents 锁分离，避免写阻塞时占着槽锁。
 	h.mu.RLock()
 	ac, ok := h.agents[serverID]
 	h.mu.RUnlock()
 	if !ok {
+		h.pendMu.Lock()
+		delete(h.pending, trace)
+		h.pendMu.Unlock()
 		return "", errOffline
 	}
-	b, err := json.Marshal(proto.Envelope{Version: "1", Type: msgType, ServerID: serverID, TraceID: trace, Payload: payload})
+	b, err := json.Marshal(proto.Envelope{Version: "1", Type: msgType, ServerID: serverID, TraceID: trace, Payload: cp})
 	if err != nil {
+		h.pendMu.Lock()
+		delete(h.pending, trace)
+		h.pendMu.Unlock()
 		return "", err
 	}
-	h.pendMu.Lock()
-	h.pending[trace] = &pendingReq{done: make(chan struct{}), at: time.Now()}
-	h.pendMu.Unlock()
 	if err := h.write(ac, b); err != nil {
 		h.pendMu.Lock()
 		delete(h.pending, trace)
@@ -141,7 +269,9 @@ func (h *Hub) Wait(traceID string, timeout time.Duration) (json.RawMessage, bool
 
 // SubscribeTerminal subscribes to terminal output; returns cancel func.
 func (h *Hub) SubscribeTerminal(session string) (<-chan []byte, func()) {
-	ch := make(chan []byte, 64)
+	// 256 缓冲：PTY 高频输出（如 cat 大文件）时 64 太容易丢帧；
+	// 满后仍丢弃最新（PublishTerminal 非阻塞），保证慢浏览器不拖死中继。
+	ch := make(chan []byte, 256)
 	h.mu.Lock()
 	m, ok := h.termSubs[session]
 	if !ok {
@@ -163,6 +293,13 @@ func (h *Hub) SubscribeTerminal(session string) (<-chan []byte, func()) {
 	}
 }
 
+// TerminalSubCount 返回会话当前订阅者数（0 = 最后一人已走，可关 PTY）。
+func (h *Hub) TerminalSubCount(session string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.termSubs[session])
+}
+
 // PublishTerminal fans Agent output out to browser subscribers.
 func (h *Hub) PublishTerminal(session string, data []byte) {
 	h.mu.RLock()
@@ -170,6 +307,75 @@ func (h *Hub) PublishTerminal(session string, data []byte) {
 	for ch := range h.termSubs[session] {
 		select {
 		case ch <- data:
+		default:
+		}
+	}
+}
+
+// SubscribeLogs 订阅一路日志流（与终端同构的 fanout）。
+// 256 缓冲：日志洪峰时 64 太容易丢块；满后丢弃最新，慢浏览器不拖死中继。
+func (h *Hub) SubscribeLogs(session string) (<-chan []byte, func()) {
+	ch := make(chan []byte, 256)
+	h.mu.Lock()
+	m, ok := h.logsSubs[session]
+	if !ok {
+		m = map[chan []byte]struct{}{}
+		h.logsSubs[session] = m
+	}
+	m[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if m, ok := h.logsSubs[session]; ok {
+			delete(m, ch)
+			close(ch)
+			if len(m) == 0 {
+				delete(h.logsSubs, session)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+// PublishLogs fans Agent log chunks out to browser subscribers.
+func (h *Hub) PublishLogs(session string, data []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for ch := range h.logsSubs[session] {
+		select {
+		case ch <- data:
+		default:
+		}
+	}
+}
+
+// LogSubCount 返回日志会话订阅者数（0 = 可向 Agent 发 stop）。
+func (h *Hub) LogSubCount(session string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.logsSubs[session])
+}
+
+// NotifyLogsOffline Agent 掉线时向该机全部日志订阅者广播结束帧，
+// 浏览器据此停掉"跟随中"的状态，而不是无限等下一块。
+func (h *Hub) NotifyLogsOffline(serverID string) {
+	h.mu.RLock()
+	var targets []chan []byte
+	for sess, m := range h.logsSubs {
+		if strings.HasPrefix(sess, serverID+"-") {
+			for ch := range m {
+				targets = append(targets, ch)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	if len(targets) == 0 {
+		return
+	}
+	msg, _ := json.Marshal(proto.LogChunkPayload{Done: true, Err: "agent offline"})
+	for _, ch := range targets {
+		select {
+		case ch <- msg:
 		default:
 		}
 	}

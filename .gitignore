@@ -1,5 +1,18 @@
 data/
 web/node_modules/
 web/dist/
+# unplugin 自动生成（构建时重建，不入库）。
+web/components.d.ts
+web/src/auto-imports.d.ts
 *.db
 .env
+# 本地调试与发版产物：含真实 token/DB 与大二进制，永不入库。
+demo-*.exe
+demo-*.txt
+demo-data/
+release/
+*.exe~
+
+# 本地代码索引库与运行时二进制目录。
+.codegraph/
+downloads/

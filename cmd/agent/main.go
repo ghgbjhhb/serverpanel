@@ -4,10 +4,15 @@ package main
 import (
 	"flag"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/example/server-panel/internal/agent"
 )
+
+// version 构建注入：Makefile 按 git describe 传入。
+var version = "dev"
 
 func main() {
 	var (
@@ -15,11 +20,38 @@ func main() {
 		token    = flag.String("token", "", "registration token")
 		serverID = flag.String("server-id", "", "server id from panel")
 		interval = flag.Int("interval", 15, "metrics interval seconds")
+		watchdog = flag.Bool("upgrade-watchdog", false, "run retained upgrade recovery helper (Linux/root only)")
 	)
 	flag.Parse()
+	if *watchdog {
+		if err := agent.RunUpgradeWatchdog(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	// Token 优先读环境变量/文件，避免只走命令行被 ps 看到明文。
+	// 变量名顺序：AGENT_* > 旧版安装脚本写入的裸 MASTER/TOKEN/SERVER_ID（兼容存量部署）。
+	// flag > env > AGENT_TOKEN_FILE 文件。
+	if *token == "" {
+		*token = envFirst("AGENT_TOKEN", "TOKEN")
+	}
+	if *token == "" {
+		if f := os.Getenv("AGENT_TOKEN_FILE"); f != "" {
+			if b, err := os.ReadFile(f); err == nil {
+				*token = strings.TrimSpace(string(b))
+			}
+		}
+	}
+	if *master == "" {
+		*master = envFirst("AGENT_MASTER", "MASTER")
+	}
+	if *serverID == "" {
+		*serverID = envFirst("AGENT_SERVER_ID", "SERVER_ID")
+	}
 	if *master == "" || *token == "" || *serverID == "" {
 		log.Fatal("usage: agent --master URL --token TOKEN --server-id ID")
 	}
+	log.Printf("agent version %s", version)
 	a := agent.New(agent.Config{
 		Master:   *master,
 		Token:    *token,
@@ -27,4 +59,14 @@ func main() {
 		Interval: time.Duration(*interval) * time.Second,
 	})
 	a.Run()
+}
+
+// envFirst 依次取第一个非空环境变量：新旧变量名并存的兼容读取。
+func envFirst(names ...string) string {
+	for _, k := range names {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
 }

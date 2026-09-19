@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math/rand"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
@@ -35,13 +37,15 @@ func New(cfg Config) *Agent {
 }
 
 // Run main loop with backoff reconnect.
+// 退避带 ±50% 抖动：Master 重启后所有 Agent 不会同一秒窗口集中回连。
 func (a *Agent) Run() {
 	backoff := 3 * time.Second
 	for {
 		if err := a.once(); err != nil {
-			log.Printf("agent: connection error: %v (retry in %s)", err, backoff)
-			time.Sleep(backoff)
-			if backoff < time.Minute {
+			wait := backoff/2 + time.Duration(rand.Int63n(int64(backoff)+1))
+			log.Printf("agent: connection error: %v (retry in %s)", err, wait.Round(time.Millisecond))
+			time.Sleep(wait)
+			if backoff < 20*time.Second {
 				backoff *= 2
 			}
 			continue
@@ -49,6 +53,9 @@ func (a *Agent) Run() {
 		backoff = 3 * time.Second
 	}
 }
+
+// dialer 拨号带握手超时：对端半死时快速失败，不再无限等待。
+var dialer = websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 
 func (a *Agent) dial() (*websocket.Conn, error) {
 	u, err := url.Parse(a.cfg.Master)
@@ -59,8 +66,11 @@ func (a *Agent) dial() (*websocket.Conn, error) {
 	if u.Scheme == "https" {
 		scheme = "wss"
 	}
-	wsURL := scheme + "://" + u.Host + "/ws/agent?token=" + url.QueryEscape(a.cfg.Token) + "&server_id=" + url.QueryEscape(a.cfg.ServerID)
-	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	// Token 只走 header，不进 URL：避免反代/访问日志落盘明文凭证。
+	// 服务端同时兼容 query（agent_ws.go），供旧版本滚动升级。
+	wsURL := scheme + "://" + u.Host + "/ws/agent?server_id=" + url.QueryEscape(a.cfg.ServerID)
+	header := map[string][]string{"X-Agent-Token": {a.cfg.Token}}
+	c, _, err := dialer.Dial(wsURL, header)
 	return c, err
 }
 
@@ -70,6 +80,7 @@ func (a *Agent) once() error {
 		return err
 	}
 	defer conn.Close()
+	w := newWS(conn)
 
 	hi := HostInfo()
 	FillIPs(&hi)
@@ -77,20 +88,22 @@ func (a *Agent) once() error {
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
 		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion},
 	})
-	if err := wsWrite(conn, websocket.TextMessage, reg); err != nil {
+	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err
 	}
 
-	// Liveness: ping/pong + read deadline, so a dead Master is detected
-	// even when idle (previously once() could block forever on half-open conn).
+	connectedAt := time.Now()
+	var receivedPong atomic.Bool
+	healthMarked := false
 	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	conn.SetPongHandler(func(string) error {
+		receivedPong.Store(true)
 		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		return nil
 	})
 
 	dead := make(chan struct{})
-	go a.readLoop(conn, dead)
+	go a.readLoop(w, dead)
 
 	tick := time.NewTicker(a.cfg.Interval)
 	defer tick.Stop()
@@ -98,42 +111,55 @@ func (a *Agent) once() error {
 	defer hb.Stop()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
-	send := func(b []byte) error {
-		return wsWrite(conn, websocket.TextMessage, b)
-	}
+
+	var sampling atomic.Bool
 	for {
 		select {
 		case <-dead:
 			return errConnLost
 		case <-tick.C:
-			m := Sample()
-			b, _ := json.Marshal(proto.Envelope{Version: "1", Type: proto.MsgMetrics, ServerID: a.cfg.ServerID, Payload: m})
-			if err := send(b); err != nil {
-				return err
+			if !sampling.CompareAndSwap(false, true) {
+				continue
 			}
+			go func() {
+				defer sampling.Store(false)
+				m := Sample()
+				b, _ := json.Marshal(proto.Envelope{Version: "1", Type: proto.MsgMetrics, ServerID: a.cfg.ServerID, Payload: m})
+				if err := w.write(websocket.TextMessage, b); err != nil {
+					_ = conn.Close()
+				}
+			}()
 		case <-hb.C:
 			b, _ := json.Marshal(proto.Envelope{Version: "1", Type: proto.MsgHeartbeat, ServerID: a.cfg.ServerID})
-			if err := send(b); err != nil {
+			if err := w.write(websocket.TextMessage, b); err != nil {
 				return err
 			}
+			// A dial/register write alone is not a health acknowledgement.
+			if !healthMarked && UpgradeTransportAllowed(a.cfg.Master) && receivedPong.Load() && time.Since(connectedAt) >= 30*time.Second {
+				if err := MarkUpgradeHealthy(); err != nil {
+					log.Printf("agent: upgrade health acknowledgement: %v", err)
+				} else {
+					healthMarked = true
+				}
+			}
 		case <-ping.C:
-			if err := wsWrite(conn, websocket.PingMessage, nil); err != nil {
+			if err := w.write(websocket.PingMessage, nil); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-// rawIn downlink envelope.
 type rawIn struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
-func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
+func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 	defer close(dead)
+	w.c.SetReadLimit(1 << 20)
 	for {
-		_, msg, err := conn.ReadMessage()
+		_, msg, err := w.c.ReadMessage()
 		if err != nil {
 			return
 		}
@@ -152,19 +178,44 @@ func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
 				Rows    int    `json:"rows"`
 			}
 			_ = json.Unmarshal(env.Payload, &p)
-			HandleTerminal(conn, a.cfg.ServerID, p.Session, p.Op, p.Data, p.Cols, p.Rows)
+			HandleTerminal(w, a.cfg.ServerID, p.Session, p.Op, p.Data, p.Cols, p.Rows)
 		case proto.CmdApplyFW:
 			var p struct {
 				Rules []FirewallRule `json:"rules"`
 			}
 			_ = json.Unmarshal(env.Payload, &p)
-			_ = ApplyFirewall(p.Rules)
+			replyApply(w, a.cfg.ServerID, "firewall", ApplyFirewall(p.Rules))
 		case proto.CmdApplyRealm:
 			var p struct {
 				TOML string `json:"toml"`
 			}
 			_ = json.Unmarshal(env.Payload, &p)
-			_ = ApplyRealm(p.TOML)
+			replyApply(w, a.cfg.ServerID, "realm", ApplyRealm(p.TOML))
+		case proto.CmdApplyFRP:
+			var p struct {
+				TOML string `json:"toml"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			replyApply(w, a.cfg.ServerID, "frp", ApplyFRP(p.TOML))
+		case proto.CmdUpgrade:
+			var p struct {
+				URL    string `json:"url"`
+				SHA256 string `json:"sha256"`
+			}
+			err := json.Unmarshal(env.Payload, &p)
+			if err == nil && !UpgradeTransportAllowed(a.cfg.Master) {
+				err = errors.New("upgrade requires authenticated HTTPS Master")
+			}
+			if err == nil {
+				err = ApplyUpgrade(p.URL, p.SHA256)
+			}
+			replyApply(w, a.cfg.ServerID, "upgrade", err)
+			if err == nil {
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					os.Exit(0)
+				}()
+			}
 		case proto.CmdRestart:
 			go func() {
 				time.Sleep(500 * time.Millisecond)
@@ -176,7 +227,31 @@ func (a *Agent) readLoop(conn *websocket.Conn, dead chan struct{}) {
 				Script  string `json:"script"`
 			}
 			_ = json.Unmarshal(env.Payload, &p)
-			go RunExec(conn, a.cfg.ServerID, p.TraceID, p.Script)
+			go RunExec(w, a.cfg.ServerID, p.TraceID, p.Script)
+		case proto.CmdFetchLogs:
+			var p proto.FetchLogsPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			// 流式日志：start 异步起流、stop 停流，都不阻塞读循环。
+			HandleLogs(w, a.cfg.ServerID, p)
+		case proto.CmdDockerView:
+			var p struct {
+				TraceID string `json:"trace_id"`
+			}
+			_ = json.Unmarshal(env.Payload, &p)
+			go func() {
+				snap, err := DockerSnapshot()
+				payload := map[string]any{}
+				if err != nil {
+					payload["status"], payload["error"] = "fail", err.Error()
+				} else {
+					payload["status"], payload["snapshot"] = "ok", snap
+				}
+				b, _ := json.Marshal(proto.Envelope{
+					Version: "1", Type: proto.MsgDockerViewResult, ServerID: a.cfg.ServerID,
+					TraceID: p.TraceID, Payload: payload,
+				})
+				_ = w.write(websocket.TextMessage, b)
+			}()
 		}
 	}
 }

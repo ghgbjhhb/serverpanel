@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 )
 
 // certLoader caches the TLS cert and reloads when files change
@@ -27,7 +28,8 @@ func modOf(path string) string {
 	if err != nil {
 		return ""
 	}
-	return st.ModTime().UTC().String()
+	// 纳秒精度：续期后 ModTime 秒级相同时也能触发重载。
+	return st.ModTime().UTC().Format(time.RFC3339Nano)
 }
 
 func (l *certLoader) get(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -53,9 +55,12 @@ func (l *certLoader) get(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 // serveTLS serves HTTPS with hot-reloaded cert.
 func serveTLS(h http.Handler, addr, certFile, keyFile string) error {
 	srv := &http.Server{
-		Addr:      addr,
-		Handler:   h,
-		TLSConfig: &tls.Config{GetCertificate: newCertLoader(certFile, keyFile).get},
+		Addr:    addr,
+		Handler: h,
+		TLSConfig: &tls.Config{
+			GetCertificate: newCertLoader(certFile, keyFile).get,
+			MinVersion:     tls.VersionTLS12,
+		},
 	}
 	return srv.ListenAndServeTLS("", "")
 }

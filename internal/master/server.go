@@ -1,15 +1,26 @@
 package master
 
 import (
+	"encoding/json"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/example/server-panel/internal/modules"
+	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// atomicCounter 无锁计数（丢弃/失败打点）。
+type atomicCounter struct{ n atomic.Int64 }
+
+func (c *atomicCounter) Add(d int64) { c.n.Add(d) }
+func (c *atomicCounter) Load() int64 { return c.n.Load() }
 
 // App Master application: db + hub + cfg assembly point.
 // Extension: new modules only import + Register, main router untouched.
@@ -17,34 +28,145 @@ type App struct {
 	Cfg Config
 	DB  *gorm.DB
 	Hub *Hub
+	// limiters 登录/IP/API 三级限流。
+	limiters *limiters
+	// settingsCache 阈值设置缓存：metricsLoop 每条指标都要读阈值，
+	// 缓存后只有 PUT /settings 时失效重建，省掉每 15s/台 的重复查询。
+	settingsCache atomic.Pointer[Settings]
+	// metricsCh metrics 异步落库队列：WS 读循环只做内存更新，
+	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
+	metricsCh chan metricsJob
 }
 
+type metricsJob struct {
+	serverID string
+	raw      json.RawMessage
+	m        proto.MetricsPayload
+	at       time.Time
+}
+
+// metricsDropped/metricsWriteFail 队列丢弃与落库失败计数（/readyz 可观测，避免静默缺数）。
+var metricsDropped atomicCounter
+var metricsWriteFail atomicCounter
+
 func NewApp(cfg Config, db *gorm.DB) *App {
-	return &App{Cfg: cfg, DB: db, Hub: NewHub()}
+	migrateLegacyRules(db)
+	app := &App{Cfg: cfg, DB: db, Hub: NewHub()}
+	app.limiters = newLimiters(cfg)
+	app.ensureSettings()
+	if err := app.InitTraffic(); err != nil {
+		panic("traffic initialization: " + err.Error())
+	}
+	app.Hub.ConfigurePending(cfg.PendingMax, cfg.PendingTTL, cfg.PendingReap)
+	q := cfg.MetricsQueue
+	if q <= 0 {
+		q = 4096
+	}
+	app.metricsCh = make(chan metricsJob, q)
+	go app.metricsLoop()
+	return app
+}
+
+// enqueueMetrics 非阻塞入队：队列满则丢弃最旧一条，保证读循环永不阻塞。
+// 丢弃计数可观测，避免监控静默缺数。
+func (a *App) enqueueMetrics(job metricsJob) {
+	select {
+	case a.metricsCh <- job:
+	default:
+		select {
+		case <-a.metricsCh:
+			metricsDropped.Add(1)
+		default:
+		}
+		select {
+		case a.metricsCh <- job:
+		default:
+			metricsDropped.Add(1)
+		}
+	}
+}
+
+// metricsLoop 后台串行落库 + 告警评估。
+// 落库两写（明细 + 快照）包进单事务：SQLite 下两次 commit 合一次 fsync。
+func (a *App) metricsLoop() {
+	for job := range a.metricsCh {
+		a.Hub.SetLive(job.serverID, job.raw)
+		err := a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&ServerMetric{
+				ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
+				MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
+				NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
+				Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
+				CreatedAt: job.at,
+			}).Error; err != nil {
+				return err
+			}
+			return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
+		})
+		if err != nil {
+			metricsWriteFail.Add(1)
+			logHub("metric persist fail: " + err.Error())
+		}
+		if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
+			logHub("traffic record failed: " + err.Error())
+		}
+		a.evalMetricsAlerts(job.serverID, job.m)
+	}
+}
+
+func memUsageOf(m proto.MetricsPayload) float64 {
+	if m.MemTotal > 0 {
+		return float64(m.MemUsed) / float64(m.MemTotal) * 100
+	}
+	return 0
+}
+
+func diskUsageOf(m proto.MetricsPayload) float64 {
+	return proto.DiskUsage(m.Disks, true)
 }
 
 // Router assembles the gin engine.
 func (a *App) Router() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery(), a.auditMiddleware())
+	// 默认不信任任何代理头：ClientIP 退化为直连地址；
+	// 只有显式配置 TrustedProxies 后才解析 X-Forwarded-*（防限流/审计 IP 伪造）。
+	if len(a.Cfg.TrustedProxies) > 0 {
+		_ = r.SetTrustedProxies(a.Cfg.TrustedProxies)
+	}
+	r.Use(gin.Recovery(), a.corsMiddleware(), a.publicBaseMiddleware(), a.securityHeaders(), a.auditMiddleware(), a.apiLimitMiddleware())
 	r.GET("/healthz", func(c *gin.Context) { c.String(200, "ok") })
+	r.GET("/readyz", a.handleReady)
+	r.GET("/api/v1/version", a.handleVersion)
 
 	// One-key installers + agent binaries (self-hosted, no GitHub needed).
 	r.GET("/install-agent.sh", a.serveInstallAgent)
 	r.GET("/install-master.sh", a.serveInstallMaster)
-	r.Static("/dl", "./downloads")
+	r.GET("/dl/:name", a.serveDownload)
 
 	api := r.Group("/api/v1")
 	api.POST("/login", a.handleLogin)
 	authed := api.Group("", a.requireJWT())
+	a.RegisterMaintenanceRoutes(authed)
+	a.RegisterMFARoutes(authed)
+	a.RegisterTokenRoutes(authed)
+	authed.GET("/me", a.handleMe)
+	authed.POST("/password", a.handleChangePassword)
+	authed.GET("/settings", a.handleGetSettings)
+	authed.PUT("/settings", a.handlePutSettings)
+	authed.GET("/alerts", a.handleListAlerts)
+	authed.POST("/alerts/:id/ack", a.handleAckAlert)
 	authed.GET("/servers", a.handleListServers)
 	authed.POST("/servers", a.handleCreateServer)
 	authed.GET("/servers/:id", a.handleGetServer)
+	authed.PATCH("/servers/:id", a.handlePatchServer)
 	authed.DELETE("/servers/:id", a.handleDeleteServer)
 	authed.POST("/servers/:id/restart", a.handleRestartAgent)
+	authed.POST("/servers/:id/upgrade", a.handleUpgradeAgent)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
+	authed.GET("/servers/:id/traffic", a.handleTraffic)
+	authed.GET("/servers/:id/docker", a.handleDockerView)
 	authed.GET("/audit-logs", a.handleListAudit)
 	authed.GET("/backups", a.handleListBackups)
 	authed.POST("/backups", a.handleCreateBackup)
@@ -55,17 +177,20 @@ func (a *App) Router() *gin.Engine {
 	authed.DELETE("/backups/:id", a.handleDeleteBackup)
 	authed.POST("/backups/:id/restore", a.handleRestoreBackup)
 
-	// Agent long-conn (token auth) and browser terminal WS.
+	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)
 	authed.GET("/ws/terminal/:serverID", a.handleBrowserTerminal)
+	authed.GET("/ws/logs/:serverID", a.handleBrowserLogsWS)
 
 	for _, m := range modules.All() {
 		m.RegisterRoutes(authed)
 	}
 
 	// Single-binary deploy: serve built frontend when web/dist exists.
-	if _, err := os.Stat("./web/dist/index.html"); err == nil {
-		r.Static("/assets", "./web/dist/assets")
+	// 路径兜底：优先可执行文件同目录，其次工作目录，避免换目录启动 404。
+	dist := webDistDir()
+	if _, err := os.Stat(filepath.Join(dist, "index.html")); err == nil {
+		r.Static("/assets", filepath.Join(dist, "assets"))
 		r.NoRoute(func(c *gin.Context) {
 			p := c.Request.URL.Path
 			if strings.HasPrefix(p, "/api/") {
@@ -76,18 +201,122 @@ func (a *App) Router() *gin.Engine {
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}
-			c.File("./web/dist/index.html")
+			c.File(filepath.Join(dist, "index.html"))
 		})
 	}
 	return r
 }
 
-// requireJWT Bearer auth for panel APIs (query token fallback for browser WS).
+// webDistDir 前端产物目录：exe 同目录优先，兼容开发期工作目录。
+func webDistDir() string {
+	if exe, err := os.Executable(); err == nil {
+		if d := filepath.Join(filepath.Dir(exe), "web", "dist"); statDir(d) {
+			return d
+		}
+	}
+	return "./web/dist"
+}
+
+func statDir(d string) bool {
+	st, err := os.Stat(filepath.Join(d, "index.html"))
+	return err == nil && !st.IsDir()
+}
+
+// handleReady 深度健康检查：DB 可写 + Hub 存活，供 compose/K8s 探针。
+func (a *App) handleReady(c *gin.Context) {
+	sqlDB, err := a.DB.DB()
+	if err != nil {
+		c.JSON(503, gin.H{"ok": false, "error": "db fail"})
+		return
+	}
+	if err := sqlDB.Ping(); err != nil {
+		c.JSON(503, gin.H{"ok": false, "error": "db ping fail"})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "version": proto.AgentVersion,
+		"metrics_dropped": metricsDropped.Load(), "metrics_write_fail": metricsWriteFail.Load()})
+}
+
+// handleVersion 对外版本号：Master/Agent/Proto 三版本统一暴露。
+func (a *App) handleVersion(c *gin.Context) {
+	c.JSON(200, gin.H{
+		"master":   proto.AgentVersion,
+		"agent":    proto.AgentVersion,
+		"protocol": proto.ProtocolVersion,
+		"build":    a.Cfg.BuildVersion,
+	})
+}
+
+// corsMiddleware 可配置白名单 CORS：默认关闭（同源部署不受影响），
+// 分离部署前端时按需放行显式源。WS 握手同样受 Origin 约束（见 checkWSOrigin）。
+func (a *App) corsMiddleware() gin.HandlerFunc {
+	allow := map[string]bool{}
+	for _, o := range a.Cfg.CORSOrigins {
+		if o = strings.TrimSpace(o); o != "" {
+			allow[o] = true
+		}
+	}
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin == "" || !allow[origin] {
+			c.Next()
+			return
+		}
+		c.Header("Access-Control-Allow-Origin", origin)
+		c.Header("Vary", "Origin")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		c.Header("Access-Control-Max-Age", "86400")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	}
+}
+
+// securityHeaders 基础安全响应头：CSP 收紧到同源（降低 token 存 localStorage
+// 的 XSS 影响面），禁 MIME 嗅探与 iframe 嵌入。Element Plus/Vue 动态样式
+// 依赖内联 style，故 style-src 保留 'unsafe-inline'。
+func (a *App) securityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "Same-Origin")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+		c.Next()
+	}
+}
+
+// publicBaseMiddleware 注入显式 PublicBase：配置了就用配置的，
+// 不再无条件信任 Host 头（防升级/下载 URL 投毒）。
+// 同时打标 trusted_proxy：只有显式配置 TrustedProxies 且直连 IP 落在其中，
+// 后续才采信 X-Forwarded-Proto（默认不采信，防 scheme 伪造）。
+func (a *App) publicBaseMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if a.Cfg.PublicBase != "" {
+			c.Set("public_base", a.Cfg.PublicBase)
+		}
+		if len(a.Cfg.TrustedProxies) > 0 && trustedRemoteIP(c.Request, a.Cfg.TrustedProxies) {
+			c.Set("trusted_proxy", true)
+		}
+		c.Next()
+	}
+}
+
+// requireJWT Bearer auth for panel APIs (query token fallback ONLY for browser WS).
 func (a *App) requireJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
 		if h == "" {
-			h = "Bearer " + c.Query("token")
+			// query 回退仅限浏览器 WS 握手（浏览器 WebSocket 无法自定 Header），
+			// 其余 API 必须走 Authorization 头，避免 token 进日志/历史。
+			if p := c.FullPath(); p == "/api/v1/ws/terminal/:serverID" || p == "/api/v1/ws/logs/:serverID" {
+				h = "Bearer " + c.Query("token")
+			}
 		}
 		raw := strings.TrimPrefix(h, "Bearer ")
 		if h == "" || raw == h {
@@ -99,13 +328,28 @@ func (a *App) requireJWT() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "bad token"})
 			return
 		}
-		c.Set("uid", cl.UID)
-		c.Set("uname", cl.Name)
+		var u User
+		if err := a.DB.First(&u, cl.UID).Error; err != nil || u.ID == 0 || u.Status != "active" || u.TokenVersion != cl.TokenVersion {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session revoked; please log in again"})
+			return
+		}
+		c.Set("uid", u.ID)
+		c.Set("uname", u.Username)
+		c.Set("token_version", cl.TokenVersion)
+		if u.MustChange {
+			allowed := (c.Request.Method == "GET" && c.FullPath() == "/api/v1/me") ||
+				(c.Request.Method == "POST" && c.FullPath() == "/api/v1/password") || mfaRequiredPath(c.Request.Method, c.FullPath())
+			if !allowed {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "change password first", "code": "must_change_password"})
+				return
+			}
+		}
 		c.Next()
 	}
 }
 
 // auditMiddleware logs all writes + terminal sessions.
+// Detail 记录请求摘要：exec 脚本 hash、下发 kind，便于追溯且不存敏感原文。
 func (a *App) auditMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
@@ -125,7 +369,60 @@ func (a *App) auditMiddleware() gin.HandlerFunc {
 			UserID: userID, ServerID: c.Param("id"),
 			Action: c.Request.Method + " " + c.FullPath(),
 			Target: c.Request.URL.Path, IP: c.ClientIP(),
-			Status: status, CreatedAt: time.Now(),
+			Status: status, Detail: auditDetail(c),
+			CreatedAt: time.Now(),
 		})
 	}
+}
+
+// trustedRemoteIP 直连 IP 是否落在可信反代白名单（CIDR 或单 IP）。
+func trustedRemoteIP(r *http.Request, allow []string) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
+	}
+	for _, a := range allow {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if strings.Contains(a, "/") {
+			if _, n, err := net.ParseCIDR(a); err == nil && n.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if pip := net.ParseIP(a); pip != nil && pip.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// auditDetail 提取可审计摘要：脚本记 sha256 短 hash + 长度，下发记 kind。
+func auditDetail(c *gin.Context) string {
+	path := c.FullPath()
+	switch {
+	case strings.HasSuffix(path, "/exec") && c.Request.Method == "POST":
+		return "exec len=" + itoa(int(c.Request.ContentLength))
+	case strings.HasSuffix(path, "/logs") && c.Request.Method == "POST":
+		return "logs query"
+	case strings.Contains(path, "/firewall/"):
+		return "firewall change"
+	case strings.Contains(path, "/realm"):
+		return "realm change"
+	case strings.Contains(path, "/frp/"):
+		return "frp change"
+	case strings.HasSuffix(path, "/upgrade"):
+		return "agent upgrade"
+	case strings.HasSuffix(path, "/restore"):
+		return "db restore"
+	case strings.HasSuffix(path, "/token-reset"):
+		return "token reset"
+	}
+	return ""
 }

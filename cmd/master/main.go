@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/example/server-panel/internal/master"
 	"github.com/example/server-panel/internal/modules"
@@ -15,11 +16,17 @@ import (
 	"github.com/example/server-panel/internal/proto"
 )
 
+// version 构建注入：Makefile/Docker 按 git describe 传入，/api/v1/version 对外暴露。
+var version = "dev"
+
 func main() {
 	var (
 		addr    = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
 		dataDir = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
 		secret  = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
+		pubBase = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
+		trusted = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
+		cors = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
 		tlsAddr = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
 		tlsCert = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
 		tlsKey  = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
@@ -34,7 +41,26 @@ func main() {
 	cfg.ListenAddr = *addr
 	cfg.DataDir = *dataDir
 	cfg.JWTSecret = *secret
+	cfg.PublicBase = *pubBase
+	cfg.BuildVersion = version
+	if v := strings.TrimSpace(*trusted); v != "" {
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+			}
+		}
+	}
+	if v := strings.TrimSpace(*cors); v != "" {
+		for _, o := range strings.Split(v, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				cfg.CORSOrigins = append(cfg.CORSOrigins, o)
+			}
+		}
+	}
 
+	if err := master.ApplyPendingRestore(*dataDir); err != nil {
+		log.Fatalf("pending restore: %v", err)
+	}
 	db, err := master.OpenDB(filepath.Join(*dataDir, "panel.db"))
 	if err != nil {
 		log.Fatal(err)
@@ -46,6 +72,10 @@ func main() {
 	modules.Register(frp.New(db))
 
 	app := master.NewApp(cfg, db)
+	if err := app.InitMaintenance(*tlsCert); err != nil {
+		log.Fatalf("maintenance initialization: %v", err)
+	}
+	app.StartJanitor()
 	ensureAdmin(app)
 
 	// Module push channels: DB change -> Agent.
@@ -55,11 +85,28 @@ func main() {
 	realm.Sender = func(serverID string, rules []realm.Rule) error {
 		return app.Hub.Send(serverID, proto.CmdApplyRealm, map[string]any{"toml": realm.RenderTOML(rules)})
 	}
+	frp.Sender = func(serverID, toml string) error {
+		return app.Hub.Send(serverID, proto.CmdApplyFRP, map[string]any{"toml": toml})
+	}
+	frp.AddrPort = func() (string, string) {
+		s := app.LoadSettings()
+		return s.FrpsAddr, s.FrpsToken
+	}
 
 	router := app.Router()
 	if *tlsAddr != "" {
 		if *tlsCert == "" || *tlsKey == "" {
 			log.Fatal("tls-addr set but tls-cert/tls-key missing")
+		}
+		// 显式配置了 --listen（flag 或 env）时，TLS 之外再开明文监听，
+		// 供本机健康检查/反代回源使用；未显式配置则只开 TLS，避免意外裸奔 :8080。
+		if *addr != envOr("LISTEN", ":8080") || os.Getenv("LISTEN") != "" {
+			go func() {
+				log.Printf("master plain listening on %s", *addr)
+				if err := router.Run(*addr); err != nil {
+					log.Printf("plain listener exited: %v", err)
+				}
+			}()
 		}
 		log.Printf("master TLS listening on %s", *tlsAddr)
 		log.Fatal(serveTLS(router, *tlsAddr, *tlsCert, *tlsKey))
@@ -77,8 +124,9 @@ func ensureAdmin(app *master.App) {
 	}
 	pw := randomPW()
 	hash, _ := master.HashPassword(pw)
-	app.DB.Create(&master.User{Username: "admin", PasswordHash: hash, Status: "active"})
-	log.Printf("initial admin created: username=admin password=%s (change it after login!)", pw)
+	app.DB.Create(&master.User{Username: "admin", PasswordHash: hash, Status: "active", MustChange: true})
+	log.Printf("initial admin created: username=admin (password printed once below, change it after login!)")
+	log.Printf("initial admin password: %s", pw)
 }
 
 func envOr(k, d string) string {

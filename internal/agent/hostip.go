@@ -6,7 +6,7 @@ import (
 	"github.com/example/server-panel/internal/proto"
 )
 
-// FillIPs fills first non-loopback IPv4/IPv6 into HostInfo.
+// FillIPs reports public interface addresses; Master supplies the NAT peer address.
 func FillIPs(h *proto.HostInfo) {
 	ifs, err := net.Interfaces()
 	if err != nil {
@@ -28,7 +28,7 @@ func FillIPs(h *proto.HostInfo) {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil || ip.IsLoopback() {
+			if ip == nil || proto.PublicIP(ip.String()) == "" {
 				continue
 			}
 			if ip.To4() != nil && h.IPv4 == "" {

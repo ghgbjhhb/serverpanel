@@ -3,10 +3,32 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.master
+      args:
+        VERSION: "${VERSION:-dev}"
     ports:
       - "8080:8080"
     environment:
       JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET}"
+      # PUBLIC_BASE 显式公网基址：防 Host 头投毒拼出恶意升级 URL。
+      # 单机直连可空；经反代/公网访问时请填，如 https://panel.example.com:8080
+      PUBLIC_BASE: "${PUBLIC_BASE:-}"
+      # 可信反代与 CORS：默认均空（不采信代理头、不开跨域），分离部署按需填。
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
     volumes:
       - ./data:/data
+      # TLS 证书（可选）：挂载后加 --tls-addr :8443 --tls-cert/--tls-key 启用 HTTPS。
+      # - ./certs:/certs:ro
     command: ["/master", "--listen", ":8080", "--data", "/data"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

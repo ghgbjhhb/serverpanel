@@ -13,7 +13,7 @@ esac
 mkdir -p "$INSTALL_DIR"
 curl -fsSL "$BASE_URL/$VERSION/master-linux-$ARCH.tar.gz" -o /tmp/master.tgz
 tar xzf /tmp/master.tgz -C "$INSTALL_DIR"
-if [ -z "${JWT_SECRET:-}" ]; then
+if [ -z "${JWT_SECRET:-}" ] && [ ! -f "$INSTALL_DIR/.env" ]; then
   JWT_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n")"
   echo "JWT_SECRET=$JWT_SECRET" > "$INSTALL_DIR/.env"
 fi
