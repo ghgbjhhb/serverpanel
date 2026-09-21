@@ -191,18 +191,40 @@ func (a *App) handleGetServer(c *gin.Context) {
 }
 
 func (a *App) handlePatchServer(c *gin.Context) {
-	var in struct {
-		Name  string `json:"name"`
-		Group string `json:"group"`
-		Note  string `json:"note"`
-	}
+	// 按 key 是否存在决定更新哪些字段：调用方可能只改其中一项
+	//（如列表行内重命名只发 {name}），缺席的字段必须保持原值，
+	//不能用零值覆盖掉分组/备注。
+	var in map[string]any
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
-	up := map[string]any{"group_name": in.Group, "note": in.Note}
-	if in.Name != "" {
-		up["name"] = in.Name
+	getStr := func(key string) (string, bool) {
+		v, ok := in[key]
+		if !ok || v == nil {
+			return "", false
+		}
+		s, _ := v.(string)
+		return s, true
+	}
+	up := map[string]any{}
+	if name, ok := getStr("name"); ok {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "name required"})
+			return
+		}
+		up["name"] = name
+	}
+	if group, ok := getStr("group"); ok {
+		up["group_name"] = group
+	}
+	if note, ok := getStr("note"); ok {
+		up["note"] = note
+	}
+	if len(up) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to update"})
+		return
 	}
 	a.DB.Model(&Server{}).Where("id = ?", c.Param("id")).Updates(up)
 	var s Server
