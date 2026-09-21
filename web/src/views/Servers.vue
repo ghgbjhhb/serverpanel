@@ -18,7 +18,12 @@
       <el-table-column label="状态" width="90">
         <template #default="{ row }"><span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span></template>
       </el-table-column>
-      <el-table-column prop="name" label="名称" />
+      <el-table-column prop="name" label="名称" min-width="170">
+        <template #default="{ row }">
+          <span class="nm" @click.stop="startRename(row)">{{ row.name || row.hostname || '—' }}</span>
+          <el-button link size="small" class="renbtn" title="重命名" @click.stop="startRename(row)">✎</el-button>
+        </template>
+      </el-table-column>
       <el-table-column prop="group" label="分组" width="100" />
       <el-table-column prop="ipv4" label="IP" />
       <el-table-column prop="os" label="系统" />
@@ -32,12 +37,30 @@
     </el-table>
     <p class="muted">点一行进入该机器。</p>
   </div>
+  <el-dialog v-model="showAdd" title="添加服务器" width="440px">
+    <el-form :model="form" label-width="64px">
+      <el-form-item label="名称"><el-input v-model="form.name" :placeholder="nameHint" maxlength="60" show-word-limit clearable /></el-form-item>
+      <el-form-item label="分组"><el-input v-model="form.group" placeholder="可选，如 生产 / 测试" maxlength="40" clearable /></el-form-item>
+    </el-form>
+    <p class="muted">名称可随时在列表或详情页修改，不影响 Agent 连接。</p>
+    <template #footer>
+      <el-button @click="showAdd = false">取消</el-button>
+      <el-button type="primary" :loading="adding" @click="confirmAdd">生成接入命令</el-button>
+    </template>
+  </el-dialog>
   <el-dialog v-model="show" title="一键接入命令" width="560px">
     <p class="muted">去目标服务器以 root 执行，有效期至 Agent 上线（Token 可随时重置）：</p>
     <el-input v-model="cmd" type="textarea" :rows="3" readonly />
     <template #footer>
       <el-button @click="copy">复制命令</el-button>
       <el-button type="primary" :disabled="!newId" @click="enter">进入这台</el-button>
+    </template>
+  </el-dialog>
+  <el-dialog v-model="renShow" title="重命名" width="400px">
+    <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
+    <template #footer>
+      <el-button @click="renShow = false">取消</el-button>
+      <el-button type="primary" :loading="renBusy" @click="confirmRename">保存</el-button>
     </template>
   </el-dialog>
 </template>
@@ -56,6 +79,19 @@ const loading = ref(false);
 const show = ref(false); const cmd = ref(""); const newId = ref("");
 const adding = ref(false);
 const filt = ref(""); const grp = ref(""); const q = ref("");
+// 添加对话框：名称可自定义，默认按当前时间给出建议值。
+const showAdd = ref(false);
+const form = ref({ name: "", group: "" });
+const nameHint = computed(() => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `server-${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+});
+// 行内重命名
+const renShow = ref(false);
+const renId = ref("");
+const renName = ref("");
+const renBusy = ref(false);
 function cpuOf(s: Server) { return s.last_metrics?.cpu_usage ?? 0; }
 const shown = computed(() => {
   const qq = q.value.trim().toLowerCase();
@@ -76,14 +112,37 @@ async function load() {
   loading.value = false;
 }
 async function add() {
+  form.value = { name: "", group: grp.value };
+  showAdd.value = true;
+}
+async function confirmAdd() {
   adding.value = true;
   try {
-    const { data } = await api.post("/servers", { name: "", group: grp.value });
-    cmd.value = data.install_cmd; newId.value = data.server?.id || ""; show.value = true; load();
+    const name = form.value.name.trim() || nameHint.value;
+    const { data } = await api.post("/servers", { name, group: form.value.group });
+    cmd.value = data.install_cmd; newId.value = data.server?.id || "";
+    showAdd.value = false; show.value = true; load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "添加失败"));
   } finally {
     adding.value = false;
+  }
+}
+function startRename(row: Server) {
+  renId.value = row.id; renName.value = row.name || "";
+  renShow.value = true;
+}
+async function confirmRename() {
+  const name = renName.value.trim();
+  if (!name) { ElMessage.warning("名称不能为空"); return; }
+  renBusy.value = true;
+  try {
+    await api.patch(`/servers/${renId.value}`, { name });
+    renShow.value = false; load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "重命名失败"));
+  } finally {
+    renBusy.value = false;
   }
 }
 async function copy() {
@@ -100,6 +159,10 @@ onMounted(load);
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .click-rows :deep(.el-table__row) { cursor: pointer; }
+.nm { cursor: pointer; font-weight: 500; }
+.nm:hover { color: var(--brand); text-decoration: underline; }
+.renbtn { opacity: 0; margin-left: 2px; vertical-align: middle; }
+.el-table__row:hover .renbtn { opacity: 1; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }
