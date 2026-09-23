@@ -102,3 +102,24 @@ func TestTrafficValidationAndHandler(t *testing.T){
  }
  empty:=trafficReport(t,a,"2026-09");if empty.FirstSample!=nil||empty.LastSample!=nil||len(empty.Days)!=0{t.Fatal("empty report pretends coverage")}
 }
+func TestTrafficHourlyBucketsAndHandler(t *testing.T){
+ a:=trafficTestApp(t)
+ base:=time.Now().UTC().Truncate(time.Hour)
+ mk:=func(h,m int,rx,tx uint64){if err:=a.DB.Create(&ServerMetric{ServerID:"s",NetworkRx:rx,NetworkTx:tx,CreatedAt:base.Add(time.Duration(h)*time.Hour).Add(time.Duration(m)*time.Minute)}).Error;err!=nil{t.Fatal(err)}}
+ // 整点前一样本（窗口外，只做增量基线，不计 bucket）。
+ mk(-3,55,100,100);mk(-2,10,150,180);mk(-2,40,200,260)
+ // 计数器下降：该区间丢弃并计 reset。
+ mk(-1,5,50,60);mk(-1,35,120,160)
+ r,err:=a.QueryHourly("s",3);if err!=nil{t.Fatal(err)}
+ if len(r.Buckets)!=3{t.Fatalf("expect 3 buckets, got %+v",r)}
+ if r.Buckets[0].RX!="100"||r.Buckets[0].TX!="160"||r.Buckets[0].Samples!=2{t.Fatalf("bad hour bucket %+v",r.Buckets[0])}
+ if r.Buckets[1].RX!="70"||r.Buckets[1].TX!="100"||r.Buckets[1].Resets!=1||r.Buckets[1].Samples!=2{t.Fatalf("reset not handled %+v",r.Buckets[1])}
+ if r.Buckets[2].Samples!=0||r.Buckets[2].RX!="0"{t.Fatalf("current hour should be empty %+v",r.Buckets[2])}
+ if _,err:=a.QueryHourly("s",0);err==nil{t.Fatal("hours=0 accepted")}
+ if _,err:=a.QueryHourly("s",169);err==nil{t.Fatal("hours=169 accepted")}
+ if err:=a.DB.Create(&Server{ID:"s",Name:"test"}).Error;err!=nil{t.Fatal(err)}
+ gin.SetMode(gin.TestMode);hr:=gin.New();hr.GET("/servers/:id/traffic/hourly",a.handleTrafficHourly)
+ for _,tt:=range []struct{path string;code int}{{"/servers/s/traffic/hourly",200},{"/servers/s/traffic/hourly?hours=72",200},{"/servers/s/traffic/hourly?hours=0",400},{"/servers/s/traffic/hourly?hours=169",400},{"/servers/s/traffic/hourly?hours=abc",400},{"/servers/missing/traffic/hourly",404}}{
+  t.Run(fmt.Sprint(tt.code,tt.path),func(t *testing.T){w:=httptest.NewRecorder();hr.ServeHTTP(w,httptest.NewRequest("GET",tt.path,nil));if w.Code!=tt.code{t.Fatalf("%d %s",w.Code,w.Body.String())}})
+ }
+}

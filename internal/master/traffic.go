@@ -148,8 +148,127 @@ func (a *App) QueryTraffic(serverID, month string) (*TrafficReport,error) {
  return report,nil
 }
 
+type TrafficHour struct {
+	Hour    string `json:"hour"`
+	RX      string `json:"rx_bytes"`
+	TX      string `json:"tx_bytes"`
+	Samples int64  `json:"samples"`
+	Resets  int64  `json:"resets"`
+}
+
+type TrafficHourlyReport struct {
+	ServerID    string        `json:"server_id"`
+	Hours       int           `json:"hours"`
+	Timezone    string        `json:"timezone"`
+	Basis       string        `json:"basis"`
+	Attribution string        `json:"attribution"`
+	Buckets     []TrafficHour `json:"buckets"`
+	FirstSample *time.Time    `json:"first_sample"`
+	LastSample  *time.Time    `json:"last_sample"`
+}
+
+// QueryHourly按UTC整小时切分最近N小时的增量，直接读server_metrics原始采样，
+// 因此只覆盖指标保留期（默认7天，hours上限168）。跨小时区间归入结束采样所在小时，
+// 计数器下降的方向丢弃该区间增量并计一次reset（与日口径一致）。
+func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, error) {
+	if serverID == "" || len(serverID) > 36 {
+		return nil, errors.New("invalid server")
+	}
+	if hours < 1 || hours > 24*7 {
+		return nil, errors.New("hours must be 1-168")
+	}
+	now := time.Now().UTC()
+	start := now.Truncate(time.Hour).Add(time.Duration(-(hours - 1)) * time.Hour)
+	var rows []ServerMetric
+	if err := a.DB.Where("server_id = ? AND created_at >= ?", serverID, start.Add(-trafficCoverageGap*2)).
+		Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	report := &TrafficHourlyReport{ServerID: serverID, Hours: hours, Timezone: "UTC",
+		Basis: TrafficBasis, Attribution: "interval_end_hour_UTC", Buckets: []TrafficHour{}}
+	byHour := map[string]*TrafficHour{}
+	// 预填满整个窗口：无采样的小时 RX/TX 为零（未知≠零流量，samples=0 可区分），图表 X 轴连续。
+	for i := 0; i < hours; i++ {
+		h := start.Add(time.Duration(i) * time.Hour).Format("2006-01-02T15")
+		b := &TrafficHour{Hour: h, RX: "0", TX: "0"}
+		byHour[h] = b
+		report.Buckets = append(report.Buckets, *b)
+	}
+	for i := range rows {
+		m := &rows[i]
+		if m.CreatedAt.Before(start) {
+			continue
+		}
+		h := m.CreatedAt.UTC().Truncate(time.Hour).Format("2006-01-02T15")
+		b := byHour[h]
+		if b == nil {
+			continue
+		}
+		b.Samples++
+		if report.FirstSample == nil {
+			t := m.CreatedAt
+			report.FirstSample = &t
+		}
+		t := m.CreatedAt
+		report.LastSample = &t
+		if i == 0 {
+			continue
+		}
+		prev := &rows[i-1]
+		if prev.CreatedAt.Before(start.Add(-trafficCoverageGap * 2)) {
+			continue
+		}
+		// 计数器下降先判（跨小时也计 reset，与日口径一致）；增量一律归入结束采样所在小时
+		// （跨小时不拆分，与日口径“归入结束日”对齐）。
+		if m.NetworkRx < prev.NetworkRx || m.NetworkTx < prev.NetworkTx {
+			b.Resets++
+			continue
+		}
+		var err error
+		if b.RX, err = trafficAdd(b.RX, strconv.FormatUint(m.NetworkRx-prev.NetworkRx, 10)); err != nil {
+			return nil, err
+		}
+		if b.TX, err = trafficAdd(b.TX, strconv.FormatUint(m.NetworkTx-prev.NetworkTx, 10)); err != nil {
+			return nil, err
+		}
+	}
+	// byHour 持有指针，累计值已就地写入；按预填顺序回填快照。
+	for i := range report.Buckets {
+		if v := byHour[report.Buckets[i].Hour]; v != nil {
+			report.Buckets[i] = *v
+		}
+	}
+	return report, nil
+}
+
 // Mount ONLY on the existing requireJWT() protected group:
-// authed.GET("/servers/:id/traffic", a.handleTraffic)
+// authed.GET("/servers/:id/traffic/hourly", a.handleTrafficHourly)
+func (a *App) handleTrafficHourly(c *gin.Context) {
+	hours := 24
+	if q := c.Query("hours"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 24*7 {
+			c.JSON(400, gin.H{"error": "hours must be 1-168"})
+			return
+		}
+		hours = n
+	}
+	var server Server
+	if err := a.DB.Where("id = ?", c.Param("id")).Take(&server).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(404, gin.H{"error": "server not found"})
+		} else {
+			c.JSON(500, gin.H{"error": "traffic database unavailable"})
+		}
+		return
+	}
+	report, err := a.QueryHourly(server.ID, hours)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "traffic report unavailable"})
+		return
+	}
+	c.JSON(200, report)
+}
 func (a *App) handleTraffic(c *gin.Context) {
  month:=c.DefaultQuery("month",time.Now().UTC().Format("2006-01"))
  if _,err:=time.Parse("2006-01",month); err!=nil { c.JSON(400,gin.H{"error":"month must be YYYY-MM"}); return }

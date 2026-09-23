@@ -184,6 +184,7 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
 	authed.GET("/servers/:id/traffic", a.handleTraffic)
+	authed.GET("/servers/:id/traffic/hourly", a.handleTrafficHourly)
 	authed.GET("/servers/:id/docker", a.handleDockerView)
 	authed.GET("/audit-logs", a.handleListAudit)
 	authed.GET("/backups", a.handleListBackups)
