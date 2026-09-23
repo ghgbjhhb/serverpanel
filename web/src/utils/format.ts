@@ -1,6 +1,24 @@
 // 纯格式化工具（无 axios 依赖），供各 view 按需引入。
 import type { Server } from "../types";
 
+// 全局显示时区：后端 Settings.timezone 为准，localStorage 做跨页缓存，缺省上海。
+// 后端非法/空值会回默认，前端同样兜底，保证展示层永不炸。
+export const DEFAULT_TIMEZONE = "Asia/Shanghai";
+export function getTimezone(): string {
+  try {
+    const tz = localStorage.getItem("timezone") || DEFAULT_TIMEZONE;
+    Intl.DateTimeFormat("zh-CN", { timeZone: tz });
+    return tz;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
+}
+export function setTimezone(tz: string): void {
+  try {
+    localStorage.setItem("timezone", tz || DEFAULT_TIMEZONE);
+  } catch { /* ignore */ }
+}
+
 export function memPct(s: Server): number {
   const m = s.last_metrics;
   if (!m || !m.mem_total) return 0;
@@ -37,14 +55,30 @@ export function ago(s: string): string {
 }
 
 export function fmtAxis(s: string): string {
+  // 图表横轴 MM-DD HH:mm：按所选时区换算（原手工拼是浏览器本地时区）。
   const d = new Date(s);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const parts = axisFmt(getTimezone()).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+}
+
+const axisCache = new Map<string, Intl.DateTimeFormat>();
+function axisFmt(tz: string): Intl.DateTimeFormat {
+  let f = axisCache.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: tz, month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false
+    });
+    if (axisCache.size > 8) axisCache.clear();
+    axisCache.set(tz, f);
+  }
+  return f;
 }
 
 export function fmtTime(s: string): string {
   if (!s) return "—";
-  return new Date(s).toLocaleString("zh-CN", { hour12: false });
+  return new Date(s).toLocaleString("zh-CN", { hour12: false, timeZone: getTimezone() });
 }
 
 // errMsg 统一错误文案：后端 error 优先，网络异常兜底。

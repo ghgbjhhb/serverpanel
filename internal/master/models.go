@@ -107,6 +107,8 @@ type Settings struct {
 	WebhookURL string     `gorm:"size:512" json:"webhook_url"`
 	FrpsAddr   string     `gorm:"size:255" json:"frps_addr"`
 	FrpsToken  string     `gorm:"size:255" json:"frps_token"`
+	// Timezone 全局显示时区（IANA，如 Asia/Shanghai），默认上海；只影响展示层时间换算。
+	Timezone string `gorm:"size:64" json:"timezone"`
 }
 
 type AlertEvent struct {

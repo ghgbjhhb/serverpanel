@@ -17,7 +17,21 @@ func (a *App) ensureSettings() {
 	if n > 0 {
 		return
 	}
-	a.DB.Create(&Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60})
+	a.DB.Create(&Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone})
+}
+
+// DefaultTimezone 全局显示时区默认值：上海（北京时间）。
+const DefaultTimezone = "Asia/Shanghai"
+
+// normalizeTimezone 入库/回显兜底：空或非法 IANA 名一律回默认，保证老数据与坏数据不炸展示层。
+func normalizeTimezone(tz string) string {
+	if tz == "" || len(tz) > 64 {
+		return DefaultTimezone
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return DefaultTimezone
+	}
+	return tz
 }
 
 func (a *App) LoadSettings() Settings { return a.loadSettings() }
@@ -29,7 +43,7 @@ func (a *App) loadSettings() Settings {
 	}
 	var s Settings
 	if err := a.DB.First(&s).Error; err != nil {
-		s = Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60}
+		s = Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone}
 	}
 	normalizeSettings(&s)
 	a.settingsCache.Store(&s)
@@ -55,6 +69,7 @@ func normalizeSettings(s *Settings) {
 	if s.CertWarnDays <= 0 {
 		s.CertWarnDays = 30
 	}
+	s.Timezone = normalizeTimezone(s.Timezone)
 	// 过期的静默窗口视为无静默，避免缓存里残留历史时间。
 	if s.MuteUntil != nil && !s.MuteUntil.After(time.Now()) {
 		s.MuteUntil = nil
@@ -100,6 +115,13 @@ func (a *App) handlePutSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "cert_warn_days must be 1-365"})
 		return
 	}
+	// 显示时区：空视为默认上海；非空必须为有效 IANA 名（time.LoadLocation 校验）。
+	if in.Timezone == "" {
+		in.Timezone = DefaultTimezone
+	} else if _, err := time.LoadLocation(in.Timezone); err != nil || len(in.Timezone) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid timezone"})
+		return
+	}
 	// 静默窗口：空/过去时间即取消静默；未来时间直接生效（上限 30 天防手滑）。
 	if in.MuteUntil != nil {
 		if in.MuteUntil.After(time.Now()) {
@@ -126,6 +148,7 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	cur.OfflineSec = in.OfflineSec
 	cur.AlertStreak, cur.CertWarnDays, cur.MuteUntil = in.AlertStreak, in.CertWarnDays, in.MuteUntil
 	cur.WebhookURL, cur.FrpsAddr = in.WebhookURL, in.FrpsAddr
+	cur.Timezone = in.Timezone
 	// token 脱敏回显：空或含星号视为未修改，避免覆盖成掩码。
 	if in.FrpsToken != "" && !strings.Contains(in.FrpsToken, "*") {
 		cur.FrpsToken = in.FrpsToken

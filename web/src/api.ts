@@ -59,3 +59,4 @@ export type {
 } from "./types";
 // 兼容旧 import：格式化函数仍可从 api 引入，逐步迁往 utils/format。
 export { ago, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct } from "./utils/format";
+export { DEFAULT_TIMEZONE, getTimezone, setTimezone } from "./utils/format";

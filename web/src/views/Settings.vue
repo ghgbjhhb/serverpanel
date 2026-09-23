@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="设置" desc="管理员密码、通知渠道、FRP 服务端、外观主题">
+  <PageHead title="设置" desc="管理员密码、通知渠道、FRP 服务端、外观主题、显示时区">
     <template #icon><SettingsIcon class="hicon" /></template>
   </PageHead>
   <div class="card" v-if="must">
@@ -63,6 +63,18 @@
     </el-form>
   </div>
   <div class="card" style="margin-top:14px">
+    <h3>显示时区</h3>
+    <el-form label-width="110px" style="max-width:480px" :model="s">
+      <el-form-item label="时区">
+        <el-select v-model="s.timezone" filterable placeholder="选择时区" style="width:100%">
+          <el-option v-for="tz in timezones" :key="tz" :label="`${tz}${tz === defaultTz ? '（默认）' : ''}`" :value="tz" />
+        </el-select>
+      </el-form-item>
+      <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
+    </el-form>
+    <p class="muted">全站时间（心跳、审计、图表、备份）按此时区显示，默认上海。保存后即时生效。</p>
+  </div>
+  <div class="card" style="margin-top:14px">
     <h3>FRP 服务端（frps）</h3>
     <el-form label-width="110px" style="max-width:480px" :model="s">
       <el-form-item label="地址"><el-input v-model="s.frps_addr" placeholder="1.2.3.4:7000" /></el-form-item>
@@ -76,9 +88,12 @@
 import { onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { Settings as SettingsIcon } from "lucide-vue-next";
-import { api, copyText, errMsg, type SettingsState } from "../api";
+import { api, copyText, DEFAULT_TIMEZONE, errMsg, getTimezone, type SettingsState } from "../api";
 import PageHead from "../components/PageHead.vue";
 import { useTheme } from "../composables/useTheme";
+import { applyTimezone, COMMON_TIMEZONES } from "../composables/useTimezone";
+const timezones = COMMON_TIMEZONES;
+const defaultTz = DEFAULT_TIMEZONE;
 const { theme, applyTheme } = useTheme();
 const must = ref(localStorage.getItem("must_change") === "1");
 const pw = ref({ old: "", new: "", otp: "" });
@@ -164,11 +179,13 @@ const pwRules = {
     { min: 8, message: "至少 8 位", trigger: "blur" }
   ]
 };
-const s = ref<SettingsState>({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, webhook_url: "", frps_addr: "", frps_token: "" });
+const s = ref<SettingsState>({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, webhook_url: "", frps_addr: "", frps_token: "", timezone: getTimezone() });
 async function load() {
   try {
     const { data } = await api.get("/settings");
-    s.value = data;
+    s.value = { ...s.value, ...data };
+    if (!s.value.timezone) s.value.timezone = getTimezone();
+    applyTimezone(s.value.timezone);
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "加载失败"));
   }
@@ -199,7 +216,16 @@ async function saveSet() {
     // token 脱敏回显：含星号视为未修改，传空让后端保留原值。
     const body = { ...s.value };
     if (body.frps_token.includes("*")) body.frps_token = "";
+    // 时区先本地校验，无效不发请求（后端同样会 400 兜底）。
+    try {
+      Intl.DateTimeFormat("zh-CN", { timeZone: body.timezone || DEFAULT_TIMEZONE });
+    } catch {
+      ElMessage.error("时区无效，请从下拉选择");
+      return;
+    }
+    if (!body.timezone) body.timezone = DEFAULT_TIMEZONE;
     await api.put("/settings", body);
+    applyTimezone(body.timezone);
     ElMessage.success("已保存");
     load();
   } catch (e: unknown) {

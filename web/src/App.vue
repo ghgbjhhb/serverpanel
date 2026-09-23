@@ -58,6 +58,7 @@ import {
 } from "lucide-vue-next";
 import { api } from "./api";
 import { useTheme } from "./composables/useTheme";
+import { syncTimezone } from "./composables/useTimezone";
 const router = useRouter();
 const route = useRoute();
 const uname = ref(localStorage.getItem("username") || "admin");
@@ -132,6 +133,7 @@ onMounted(() => {
   onResize();
   window.addEventListener("resize", onResize);
   pingAlerts(); t = window.setInterval(pingAlerts, 30000);
+  void syncTimezone();
 });
 onUnmounted(() => {
   window.clearInterval(t);
