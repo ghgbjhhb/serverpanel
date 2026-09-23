@@ -167,7 +167,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 - **views/**（21 个，旧索引 20 个 + 新增 Files.vue，另补录 ServerShell.vue）：
   Dashboard（每机摘要卡 1Panel 风格 + 异常队列，无集群图零额外请求；卡片改名/备注/今日累计流量，备注与名称独立）/ Servers（列表：搜索过滤 + 自定义命名 + 行内改名 + 行内删除）/ ServerShell（单机壳：切机下拉 + 7 tab + keep-alive，`ServerTerminal` max=6）/
   ServerDetail（KPI+历史曲线+磁盘/进程/服务）/ ServerManage（资料表单 name/group/note + Agent 重启/升级 + 监控清单 + TokenManager + 删除危险区）/
-  Terminal（xterm，每标签唯一 session，断线任意键重连）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发 + 一键安装 realm）/
+  Terminal（xterm，每标签唯一 session，断线任意键重连；右侧常用命令面板一键运行+备注，localStorage）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发 + 一键安装 realm）/
   Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
   Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
   Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（列表+阈值规则+静默）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
