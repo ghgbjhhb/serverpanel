@@ -102,6 +102,21 @@ func TestTrafficValidationAndHandler(t *testing.T){
  }
  empty:=trafficReport(t,a,"2026-09");if empty.FirstSample!=nil||empty.LastSample!=nil||len(empty.Days)!=0{t.Fatal("empty report pretends coverage")}
 }
+func TestTrafficSummaryTodayAndTotal(t *testing.T){
+ a:=trafficTestApp(t)
+ today:=time.Now().UTC().Format("2006-01-02")
+ yesterday:=time.Now().UTC().Add(-24*time.Hour).Format("2006-01-02")
+ mk:=func(sid,day,rx,tx string){if err:=a.DB.Create(&TrafficDay{ServerID:sid,Day:day,RX:rx,TX:tx,Samples:2}).Error;err!=nil{t.Fatal(err)}}
+ mk("s1",yesterday,"100","200");mk("s1",today,"50","60");mk("s2",yesterday,"7","8")
+ items,err:=a.QueryTrafficSummary();if err!=nil{t.Fatal(err)}
+ byID:=map[string]TrafficSummary{};for _,it:=range items{byID[it.ServerID]=it}
+ if byID["s1"].TodayRX!="50"||byID["s1"].TodayTX!="60"||byID["s1"].TotalRX!="150"||byID["s1"].TotalTX!="260"{t.Fatalf("bad s1 %+v",byID["s1"])}
+ if byID["s2"].TodayRX!="0"||byID["s2"].TotalRX!="7"{t.Fatalf("bad s2 %+v",byID["s2"])}
+ if byID["s1"].Day!=today{t.Fatal("wrong day")}
+ gin.SetMode(gin.TestMode);r:=gin.New();r.GET("/traffic/summary",a.handleTrafficSummary)
+ w:=httptest.NewRecorder();r.ServeHTTP(w,httptest.NewRequest("GET","/traffic/summary",nil))
+ if w.Code!=200{t.Fatalf("%d %s",w.Code,w.Body.String())}
+}
 func TestTrafficHourlyBucketsAndHandler(t *testing.T){
  a:=trafficTestApp(t)
  base:=time.Now().UTC().Truncate(time.Hour)

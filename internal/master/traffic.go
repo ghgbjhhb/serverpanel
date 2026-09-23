@@ -241,6 +241,68 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 	return report, nil
 }
 
+// TrafficSummary 单机汇总：今日（UTC 自然日）与历史累计，用于总览卡片一次拉全。
+type TrafficSummary struct {
+	ServerID string `json:"server_id"`
+	Day      string `json:"day"`
+	TodayRX  string `json:"today_rx_bytes"`
+	TodayTX  string `json:"today_tx_bytes"`
+	TotalRX  string `json:"total_rx_bytes"`
+	TotalTX  string `json:"total_tx_bytes"`
+}
+
+// QueryTrafficSummary 聚合 traffic_days 全表：无采样机器不出现，调用方按服务器列表补“—”。
+func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
+	today := time.Now().UTC().Format("2006-01-02")
+	var rows []TrafficDay
+	if err := a.DB.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byID := map[string]*TrafficSummary{}
+	out := []TrafficSummary{}
+	for i := range rows {
+		d := &rows[i]
+		s := byID[d.ServerID]
+		if s == nil {
+			s = &TrafficSummary{ServerID: d.ServerID, Day: today, TodayRX: "0", TodayTX: "0", TotalRX: "0", TotalTX: "0"}
+			byID[d.ServerID] = s
+		}
+		var err error
+		if d.Day == today {
+			if s.TodayRX, err = trafficAdd(s.TodayRX, d.RX); err != nil {
+				return nil, err
+			}
+			if s.TodayTX, err = trafficAdd(s.TodayTX, d.TX); err != nil {
+				return nil, err
+			}
+		}
+		if s.TotalRX, err = trafficAdd(s.TotalRX, d.RX); err != nil {
+			return nil, err
+		}
+		if s.TotalTX, err = trafficAdd(s.TotalTX, d.TX); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range byID {
+		out = append(out, *s)
+	}
+	return out, nil
+}
+
+// Mount ONLY on the existing requireJWT() protected group:
+// authed.GET("/traffic/summary", a.handleTrafficSummary)
+func (a *App) handleTrafficSummary(c *gin.Context) {
+	items, err := a.QueryTrafficSummary()
+	if err != nil {
+		c.JSON(500, gin.H{"error": "traffic summary unavailable"})
+		return
+	}
+	if items == nil {
+		items = []TrafficSummary{}
+	}
+	c.JSON(200, gin.H{"day": time.Now().UTC().Format("2006-01-02"), "timezone": "UTC", "items": items})
+}
+
 // Mount ONLY on the existing requireJWT() protected group:
 // authed.GET("/servers/:id/traffic/hourly", a.handleTrafficHourly)
 func (a *App) handleTrafficHourly(c *gin.Context) {
