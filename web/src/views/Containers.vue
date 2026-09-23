@@ -8,6 +8,12 @@
     </template>
   </PageHead>
   <p class="notice">视图只包含：ID、名称、镜像、状态、健康、启动时间、重启次数、端口映射与 docker stats 资源行。不包含容器环境变量、命令、挂载与标签等敏感字段。</p>
+  <div v-if="dockerProblem !== 'other' && error" class="dockact">
+    <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
+    <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
+    <el-button v-if="installing" @click="showProgress">安装进度</el-button>
+    <span class="muted">目标需 root；安装走系统软件源，约 1-3 分钟，后台执行。</span>
+  </div>
   <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon />
   <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
   <div class="card table-wrap">
@@ -40,11 +46,21 @@
   </div>
   <p v-if="snapshot" class="muted">采集时间（UTC）：{{ utc(snapshot.collected_at) }}<template v-if="snapshot.truncated"> · 容器数超过 {{ rows.length }}，列表已截断</template></p>
   <el-empty v-else-if="!loading && !error" description="选择在线服务器查看容器快照" />
+  <el-dialog v-model="logShow" title="Docker 安装进度" width="560px">
+    <p class="muted">后台安装日志（/tmp/docker-install.log）：</p>
+    <el-input v-model="logText" type="textarea" :rows="12" readonly />
+    <template #footer>
+      <el-button :loading="logBusy" @click="showProgress">刷新</el-button>
+      <el-button type="primary" @click="logShow = false; refresh()">刷新快照</el-button>
+    </template>
+  </el-dialog>
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { api, errMsg, type Server } from "../api";
 import PageHead from "../components/PageHead.vue";
+import { DOCKER_INSTALL_SCRIPT, DOCKER_LOG, DOCKER_START_SCRIPT, dockerProblemKind, runExecAndWait, tailInstallLog } from "../utils/installScripts";
 interface DockerPort { HostIp: string; HostPort: string }
 interface Stats { ID: string; CPUPerc: string; MemUsage: string; MemPerc: string; NetIO: string; BlockIO: string; PIDs: string }
 interface Container { id: string; name: string; image: string; state: string; health: string; started_at: string; restart_count: number; ports?: Record<string, DockerPort[] | null>; stats?: Stats | null }
@@ -59,6 +75,56 @@ const listController = new AbortController();
 let controller: AbortController | undefined;
 const rows = computed(() => snapshot.value?.containers ?? []);
 const warnings = computed(() => snapshot.value?.warnings ?? []);
+// 按快照错误判断 docker 缺失还是 daemon 没跑，决定展示安装/启动按钮。
+const dockerProblem = computed(() => dockerProblemKind(error.value));
+const instBusy = ref(false);
+const installing = ref(false);
+const logShow = ref(false);
+const logText = ref("");
+const logBusy = ref(false);
+async function installDocker() {
+  if (!sid.value) return;
+  try {
+    await ElMessageBox.confirm("在该机器后台安装 Docker（系统软件源 docker.io，含服务自启）？需要 root 和外网，约 1-3 分钟。", "安装 Docker", { type: "info", confirmButtonText: "开始安装", cancelButtonText: "取消" });
+  } catch { return; }
+  instBusy.value = true;
+  try {
+    const r = await runExecAndWait(sid.value, DOCKER_INSTALL_SCRIPT);
+    if (/ALREADY_INSTALLED/.test(r.output)) { ElMessage.info("Docker 已安装，正在刷新快照"); refresh(); return; }
+    if (/NEED_ROOT/.test(r.output)) { ElMessage.error("目标不是 root，无法安装"); return; }
+    if (!r.ok || !/INSTALL_STARTED/.test(r.output)) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
+    installing.value = true;
+    ElMessage.success("安装已在后台开始，2-3 分钟后点“安装进度”查看");
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "安装失败"));
+  } finally {
+    instBusy.value = false;
+  }
+}
+async function startDocker() {
+  if (!sid.value) return;
+  instBusy.value = true;
+  try {
+    const r = await runExecAndWait(sid.value, DOCKER_START_SCRIPT);
+    if (!r.ok || /DOCKER_START_FAILED|DOCKER_MISSING/.test(r.output)) { ElMessage.error(errMsg(new Error(r.output), "启动失败")); return; }
+    ElMessage.success("Docker 服务已启动"); refresh();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "启动失败"));
+  } finally {
+    instBusy.value = false;
+  }
+}
+async function showProgress() {
+  logShow.value = true; logBusy.value = true;
+  try {
+    logText.value = await tailInstallLog(sid.value, DOCKER_LOG);
+    if (/Hello from Docker|Server Version/i.test(logText.value)) { installing.value = false; ElMessage.success("Docker 安装完成"); refresh(); }
+  } catch (e: unknown) {
+    logText.value = errMsg(e, "读取进度失败");
+  } finally {
+    logBusy.value = false;
+  }
+}
 // "docker ps" (without --no-trunc) shows 12 chars; the full 64-char ID is
 // still available in the title tooltip.
 function shortId(id: string): string { return id.length === 64 ? id.slice(0, 12) : id; }
@@ -97,6 +163,7 @@ onUnmounted(() => { generation++; controller?.abort(); listController.abort(); }
 </script>
 <style scoped>
 .notice { padding: 14px; background: var(--brand-bg); border-radius: 8px; line-height: 1.7; }
+.dockact { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 .table-wrap { margin-top: 16px; overflow-x: auto; }
 .mono { font-family: monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }

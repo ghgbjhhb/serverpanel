@@ -1,7 +1,7 @@
 <template>
   <PageHead title="转发总览" desc="各机器的 realm 端口转发与 frp 映射汇总，点机器进入单机配置">
     <template #icon><Network class="hicon" /></template>
-    <template #actions><el-button :loading="loading" @click="load">刷新</el-button></template>
+    <template #actions><el-button type="primary" @click="openAdd">＋ 新增转发</el-button><el-button :loading="loading" @click="load">刷新</el-button></template>
   </PageHead>
   <div class="card" v-loading="loading">
     <el-table :data="rows">
@@ -25,26 +25,85 @@
     </el-table>
     <el-empty v-if="!loading && !rows.length" description="暂无转发配置，去某台机器新增" />
   </div>
+  <el-dialog v-model="show" title="新增转发" width="440px">
+    <el-form :model="ed" :rules="rules" ref="formRef" label-width="70px">
+      <el-form-item label="机器" prop="sid">
+        <el-select v-model="ed.sid" placeholder="选择目标机器" filterable style="width:100%">
+          <el-option v-for="s in servers" :key="s.id" :label="`${s.name || s.hostname || s.id}（${s.status === 'online' ? '在线' : '离线'}）`" :value="s.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="名称" prop="name"><el-input v-model="ed.name" maxlength="60" /></el-form-item>
+      <el-form-item label="监听" prop="listen_addr"><el-input v-model="ed.listen_addr" placeholder="0.0.0.0:10000" /></el-form-item>
+      <el-form-item label="目标" prop="remote_addr"><el-input v-model="ed.remote_addr" placeholder="1.1.1.1:20000" /></el-form-item>
+      <el-form-item label="协议"><el-select v-model="ed.protocol"><el-option value="tcp" /><el-option value="udp" /></el-select></el-form-item>
+      <el-form-item label="启用"><el-switch v-model="ed.enabled" /></el-form-item>
+    </el-form>
+    <p class="muted">保存即下发到所选机器；若该机未装 realm，去其端口转发页一键安装后再下发。</p>
+    <template #footer><el-button type="primary" :loading="busy" @click="save">保存下发</el-button></template>
+  </el-dialog>
 </template>
 <script setup lang="ts">
 // 网络分组归属页：只做跨机器汇总展示，配置仍在单机 tab（realm/frp 不合并）。
 import { onMounted, ref } from "vue";
 import { Network } from "lucide-vue-next";
-import { ElMessage } from "element-plus";
+import { ElMessage, type FormInstance } from "element-plus";
 import { api, errMsg, type RealmRule, type FrpProxy, type Server } from "../api";
 import PageHead from "../components/PageHead.vue";
 interface Row { server_id: string; server_name: string; realm: number; frp: number; sample: string }
 const rows = ref<Row[]>([]);
+const servers = ref<Server[]>([]);
 const loading = ref(false);
+// 新增转发（直接落到指定机器，与单机转发页同一接口）。
+const formRef = ref<FormInstance>();
+const show = ref(false);
+const busy = ref(false);
+const ed = ref({ sid: "", name: "", listen_addr: "", remote_addr: "", protocol: "tcp", enabled: true });
+const addrRule = (_r: unknown, v: unknown, cb: (e?: Error) => void) => {
+  const s = String(v ?? "");
+  if (!/^[^:\s]+:\d+$/.test(s)) cb(new Error("格式 host:port"));
+  else {
+    const p = Number(s.split(":").pop());
+    if (!Number.isInteger(p) || p < 1 || p > 65535) cb(new Error("端口 1-65535"));
+    else cb();
+  }
+};
+const rules = {
+  sid: [{ required: true, message: "请选择目标机器", trigger: "change" }],
+  name: [{ max: 60, message: "名称过长", trigger: "blur" }],
+  listen_addr: [{ required: true, message: "监听必填", trigger: "blur" }, { validator: addrRule, trigger: "blur" }],
+  remote_addr: [{ required: true, message: "目标必填", trigger: "blur" }, { validator: addrRule, trigger: "blur" }]
+};
+function openAdd() {
+  ed.value = { sid: servers.value.find((s) => s.status === "online")?.id || "", name: "", listen_addr: "", remote_addr: "", protocol: "tcp", enabled: true };
+  show.value = true;
+}
+async function save() {
+  const ok = await formRef.value?.validate().catch(() => false);
+  if (!ok) return;
+  if (ed.value.listen_addr === ed.value.remote_addr) { ElMessage.warning("监听与目标不能相同"); return; }
+  busy.value = true;
+  try {
+    await api.post(`/servers/${ed.value.sid}/realm/rules`, {
+      name: ed.value.name, listen_addr: ed.value.listen_addr,
+      remote_addr: ed.value.remote_addr, protocol: ed.value.protocol, enabled: ed.value.enabled
+    });
+    ElMessage.success("已下发"); show.value = false; load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "保存失败"));
+  } finally {
+    busy.value = false;
+  }
+}
 async function load() {
   loading.value = true;
   try {
     const { data } = await api.get("/servers");
-    const servers = (data.items ?? []) as Server[];
+    const list = (data.items ?? []) as Server[];
+    servers.value = list;
     // 并发 4 拉取各机 realm+frp：串行 N*2 在 10 台以上明显卡顿。
     const out: Row[] = [];
-    for (let i = 0; i < servers.length; i += 4) {
-      const batch = await Promise.all(servers.slice(i, i + 4).map(async (s) => {
+    for (let i = 0; i < list.length; i += 4) {
+      const batch = await Promise.all(list.slice(i, i + 4).map(async (s) => {
         let realm: RealmRule[] = [];
         let frp: FrpProxy[] = [];
         try {
