@@ -24,6 +24,7 @@ const Settings = () => import("./views/Settings.vue");
 const ServerShell = () => import("./views/ServerShell.vue");
 const ServerManage = () => import("./views/ServerManage.vue");
 const Network = () => import("./views/Network.vue");
+const Sites = () => import("./views/Sites.vue");
 const OpsLogs = () => import("./views/OpsLogs.vue");
 const Containers = () => import("./views/Containers.vue");
 const Traffic = () => import("./views/Traffic.vue");
@@ -48,6 +49,7 @@ const router = createRouter({
       ]
     },
     { path: "/frp", component: Frp },
+    { path: "/sites", component: Sites },
     { path: "/network", component: Network },
     { path: "/ops-logs", component: OpsLogs },
     { path: "/containers", component: Containers },

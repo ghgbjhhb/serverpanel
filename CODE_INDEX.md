@@ -115,8 +115,9 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | GET /maintenance · PUT /maintenance · GET /maintenance/notifications | 维护/通知配置 |
 | GET /api/v1/mfa/status · POST /mfa/setup·enable·disable·recovery-codes | MFA 全流程 |
 | GET /ws/agent（无 JWT，token 认证） | Agent 长连接 |
-| GET /api/v1/ws/terminal/:serverID（JWT query） | 浏览器终端 WS |
-| GET /api/v1/ws/logs/:serverID（JWT query） | 浏览器实时日志 WS（0.3.0+ Agent 流式中继） |
+| GET /api/v1/ws/terminal/:serverID（一次性 ticket query） | 浏览器终端 WS |
+| GET /api/v1/ws/logs/:serverID（一次性 ticket query） | 浏览器实时日志 WS（0.3.0+ Agent 流式中继） |
+| POST /api/v1/ws/ticket（JWT） | 签发浏览器 WS 一次性 ticket（60 秒单次，绑定机器+用途） |
 | 模块路由 | /servers/:id/firewall/*、/servers/:id/realm/*、/frp/*、GET·PUT /servers/:id/watchlist（服务+证书清单，PUT 即下发；证书支持 domain:port） |
 
 ### 3.4 WS 协议（internal/proto 5 文件：protocol.go/disk.go/public_ip.go + 2 测试）
@@ -156,7 +157,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 ## 5. 前端（web/src，37 文件约 3.6k 行）
 
-- **main.ts**（70 行）：16 条顶层路由记录（15 业务 + 1 兜底 `/:pathMatch(.*)*→/`)，`/servers/:id` 含 7 children，合计 23 条；
+- **main.ts**：17 条顶层路由记录（16 业务 + 1 兜底 `/:pathMatch(.*)* → /`），其中 `/servers/:id` 含 **7 个 children**，合计 24 条；
   `/servers/:id` 为壳路由（ServerShell）内嵌详情/终端/防火墙/转发/日志/文件/管理子页；beforeEach 检查 token 与 must_change；全懒加载。
 - **api.ts**（61 行）：axios 实例 + Bearer 拦截器；401 统一踢回登录（`sessionStorage.auth_expired=1`）；终端/日志 WS URL（token 走 query，仅 WS 允许）；备份走 blob 鉴权下载；重导出 types + format 工具。
 - **types.ts**（62 行）：后端对齐的共享类型中心（Server/LiveMetrics/AlertItem/SettingsState…）。
@@ -171,7 +172,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
   Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
   Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
   Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（服务一键修复 + 忽略语义 + 状态中文）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
-  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区）/ Login（按需 OTP 框）。
+  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区）/ Sites（我的服务网址导航，localStorage）/ Login（按需 OTP 框）。
 - **Servers.vue 现状**（未提交，193 行）：添加对话框 `form{name(空则 server-MMDD-HHmm，maxlength 60), group}` → POST /servers → 一键接入命令对话框；
   行内改名（名称 span 点击 + ✎ 按钮，`@click.stop` 防跳详情，PATCH `{name}`）；新增“操作”列删除按钮（ElMessageBox 二次确认 → `DELETE ?confirm=true` → reload）。
 - **构建**：Element Plus 按需（unplugin-auto-import/components + ElementPlusResolver）；manualChunks 分 vue/echarts/xterm 三包；

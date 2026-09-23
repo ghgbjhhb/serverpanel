@@ -52,7 +52,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
-  Activity, Bell, CircleUserRound, Container, DatabaseBackup, FileTerminal, LayoutDashboard,
+  Activity, Bell, CircleUserRound, Container, DatabaseBackup, FileTerminal, Globe, LayoutDashboard,
   LogOut, Moon, Network, ScrollText, Server, Settings as SettingsIcon,
   ShieldAlert, Sun
 } from "lucide-vue-next";
@@ -75,7 +75,8 @@ const navs: { label: string; items: NavItem[] }[] = [
   ] },
   { label: "网络", items: [
     { path: "/network", label: "转发总览", icon: Network },
-    { path: "/frp", label: "内网穿透", icon: FileTerminal }
+    { path: "/frp", label: "内网穿透", icon: FileTerminal },
+    { path: "/sites", label: "我的服务", icon: Globe }
   ] },
   { label: "监控", items: [
     { path: "/alerts", label: "告警", icon: ShieldAlert, match: (p) => p.startsWith("/alerts") },
@@ -97,7 +98,7 @@ function active(n: NavItem) {
   return route.path === n.path;
 }
 const crumbs: Record<string, string> = {
-  "/": "总览", "/servers": "服务器", "/network": "网络 / 转发总览", "/frp": "网络 / 内网穿透",
+  "/": "总览", "/servers": "服务器", "/network": "网络 / 转发总览", "/frp": "网络 / 内网穿透", "/sites": "网络 / 我的服务",
   "/alerts": "监控 / 告警", "/containers": "监控 / 容器", "/traffic": "监控 / 流量报表",
   "/ops-logs": "监控 / 日志中心",
   "/audit": "运维 / 操作审计", "/backups": "运维 / 数据备份", "/maintenance": "运维 / 维护与通知", "/settings": "设置"
