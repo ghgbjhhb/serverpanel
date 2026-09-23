@@ -10,7 +10,7 @@
           <div class="sname">{{ s.name }}</div>
           <div class="scmd mono">{{ s.cmd }}</div>
           <div class="sops">
-            <el-button link type="primary" size="small" :disabled="!connected" @click="run(s)">▶ 运行</el-button>
+            <el-button link type="primary" size="small" @click="run(s)">▶ 运行</el-button>
             <el-button link size="small" @click="openEdit(s)">编辑</el-button>
             <el-button link type="danger" size="small" @click="remove(s)">删除</el-button>
           </div>
@@ -111,9 +111,33 @@ function closeConn() {
   ws = null;
 }
 // 一键运行：命令 + 回车直接发 PTY（与手工输入同一通道）。
-function run(s: Snip) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) { ElMessage.warning("终端未连接，稍候再试"); return; }
-  ws.send(JSON.stringify({ op: "input", data: s.cmd + "\r" }));
+// 连接可能被中间链路静默掐断：非 OPEN 时自动重连一次再下发，而不是点也白点。
+async function run(s: Snip) {
+  const payload = JSON.stringify({ op: "input", data: s.cmd + "\r" });
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(payload);
+    ElMessage.success(`已下发：${s.name}`);
+    return;
+  }
+  ElMessage.info("终端重连中，连上后自动下发");
+  connect();
+  if (await waitOpen(8000) && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(payload);
+    ElMessage.success(`已下发：${s.name}`);
+  } else {
+    ElMessage.error("重连失败，请在终端按任意键重连后重试");
+  }
+}
+function waitOpen(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) resolve(true);
+      else if (Date.now() - t0 > ms) resolve(false);
+      else window.setTimeout(tick, 200);
+    };
+    tick();
+  });
 }
 async function open() {
   if (opened) return;
