@@ -40,7 +40,7 @@ func DefaultConfig() Config {
 	return Config{
 		ListenAddr:   ":8080",
 		DataDir:      "./data",
-		TokenTTL:     12 * time.Hour,
+		TokenTTL:     4 * time.Hour,
 		AuditKeep:    90 * 24 * time.Hour,
 		MetricKeep:   7 * 24 * time.Hour,
 		OfflineAfter: 60 * time.Second,

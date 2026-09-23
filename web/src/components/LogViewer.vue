@@ -163,14 +163,24 @@ function closeWS() {
   }
 }
 
-function start() {
+async function start() {
   const gen = ++generation;
   closeWS();
   resetOutput();
   if (!streamMode.value) { void legacyFetch(gen); return; }
   status.value = "connecting";
   const session = "logs-" + Date.now();
-  const sock = new WebSocket(wsLogsURL(props.server.id, session));
+  let url: string;
+  try {
+    url = await wsLogsURL(props.server.id, session);
+  } catch {
+    if (gen !== generation) return;
+    status.value = "error";
+    statusMsg.value = "鉴权失败，请刷新重试";
+    return;
+  }
+  if (gen !== generation) return;
+  const sock = new WebSocket(url);
   ws = sock;
   sock.onopen = () => {
     if (gen !== generation) return;

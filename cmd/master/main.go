@@ -66,6 +66,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// 主库含口令/token hash：强制 0600（覆盖历史遗留的 0644），同目录 wal/shm 尽力而为。
+	for _, f := range []string{"panel.db", "panel.db-wal", "panel.db-shm"} {
+		_ = os.Chmod(filepath.Join(*dataDir, f), 0600)
+	}
+	// downloads/release 可写即 Agent RCE 单点：组/他可写直接告警（不清退，避免误杀已有部署）。
+	for _, d := range []string{"downloads", "release"} {
+		if st, err := os.Stat(d); err == nil && st.IsDir() && st.Mode().Perm()&0022 != 0 {
+			log.Printf("SECURITY WARNING: %s is group/world-writable (mode %o); anyone who can write it can ship trojaned agent binaries", d, st.Mode().Perm())
+		}
+	}
 	// Register pluggable modules: one line per new module.
 	modules.Reset()
 	modules.Register(firewall.New(db))

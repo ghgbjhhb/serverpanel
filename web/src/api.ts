@@ -8,15 +8,25 @@ export function getToken(): string {
 }
 
 // wsBase 终端 WS 基址：与页面同源，避免手拼 host 漂移。
-export function wsTerminalURL(serverID: string, session: string): string {
+// 鉴权用一次性 ticket（POST /ws/ticket 凭 JWT 换取，60 秒单次）：
+// 浏览器 WebSocket 塞不了 Authorization 头，历史方案把长效 JWT 放 query
+// 会进浏览器历史/反代日志；ticket 一次即焚，泄漏窗口极小。
+async function wsTicket(serverID: string, purpose: "terminal" | "logs"): Promise<string> {
+  const { data } = await api.post("/ws/ticket", { server_id: serverID, purpose });
+  if (!data?.ticket) throw new Error("ticket missing");
+  return data.ticket as string;
+}
+function wsURL(kind: string, serverID: string, session: string, ticket: string): string {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/api/v1/ws/terminal/${serverID}?session=${encodeURIComponent(session)}&token=${encodeURIComponent(getToken())}`;
+  return `${proto}://${location.host}/api/v1/ws/${kind}/${serverID}?session=${encodeURIComponent(session)}&ticket=${encodeURIComponent(ticket)}`;
+}
+export async function wsTerminalURL(serverID: string, session: string): Promise<string> {
+  return wsURL("terminal", serverID, session, await wsTicket(serverID, "terminal"));
 }
 
 // wsLogsURL 实时日志 WS 基址（流式日志，0.3.0+ Agent 才支持，旧版由调用方回退）。
-export function wsLogsURL(serverID: string, session: string): string {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/api/v1/ws/logs/${serverID}?session=${encodeURIComponent(session)}&token=${encodeURIComponent(getToken())}`;
+export async function wsLogsURL(serverID: string, session: string): Promise<string> {
+  return wsURL("logs", serverID, session, await wsTicket(serverID, "logs"));
 }
 
 // downloadBackup 鉴权下载：Authorization 头 + blob，避免 token 进 URL 落日志。

@@ -35,6 +35,8 @@ func (a *App) handleLogin(c *gin.Context) {
 	}
 	var u User
 	if err := a.DB.Where("username = ?", in.Username).First(&u).Error; err != nil {
+		// 不存在的用户名也跑一次完整 bcrypt：否则“用户不存在”回包明显更快，可定时枚举账号。
+		CheckPassword(dummyPasswordHash, in.Password)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}

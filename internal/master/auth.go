@@ -34,6 +34,10 @@ func NewInstallToken() (raw, hash string, err error) {
 	return raw, hex.EncodeToString(sum[:]), nil
 }
 
+// dummyPasswordHash 定时枚举缓解专用：格式合法、口令随机，Compare 跑满完整 cost。
+// 真用户不存在时也比一次，把“用户不存在”的回包耗时与“密码错误”对齐。
+const dummyPasswordHash = "$2b$10$uyODGuk2DmFKLWd5ugsk7OlGjLid40.Jknlumv/eT2jIWfoZvFOVC"
+
 // CheckToken 常量时间比对 token。
 func CheckToken(raw, hash string) bool {
 	sum := sha256.Sum256([]byte(raw))

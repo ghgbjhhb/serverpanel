@@ -16,6 +16,7 @@ tar xzf /tmp/master.tgz -C "$INSTALL_DIR"
 if [ -z "${JWT_SECRET:-}" ] && [ ! -f "$INSTALL_DIR/.env" ]; then
   JWT_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n")"
   echo "JWT_SECRET=$JWT_SECRET" > "$INSTALL_DIR/.env"
+  chmod 600 "$INSTALL_DIR/.env"
 fi
 cat > /etc/systemd/system/server-panel-master.service <<EOF
 [Unit]

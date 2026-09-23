@@ -209,6 +209,7 @@ func (a *App) Router() *gin.Engine {
 	r.GET("/ws/agent", a.handleAgentWS)
 	authed.GET("/ws/terminal/:serverID", a.handleBrowserTerminal)
 	authed.GET("/ws/logs/:serverID", a.handleBrowserLogsWS)
+	authed.POST("/ws/ticket", a.handleWSTicket)
 
 	for _, m := range modules.All() {
 		m.RegisterRoutes(authed)
@@ -312,6 +313,10 @@ func (a *App) securityHeaders() gin.HandlerFunc {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "Same-Origin")
+		// HSTS 只在 TLS 直连时下发（明文 :8080/反代回源不下，避免把 http 开发环境锁死）。
+		if c.Request.TLS != nil {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
 				"script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
@@ -335,15 +340,38 @@ func (a *App) publicBaseMiddleware() gin.HandlerFunc {
 	}
 }
 
-// requireJWT Bearer auth for panel APIs (query token fallback ONLY for browser WS).
+// requireJWT Bearer auth for panel APIs (one-time ticket ONLY for browser WS).
 func (a *App) requireJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
 		if h == "" {
-			// query 回退仅限浏览器 WS 握手（浏览器 WebSocket 无法自定 Header），
-			// 其余 API 必须走 Authorization 头，避免 token 进日志/历史。
+			// 浏览器 WS 握手（无法自定 Header）：只接受一次性 ticket，
+			// 长效 JWT 不再允许放 query（防浏览器历史/反代日志泄漏）。
+			// ticket 由 POST /api/v1/ws/ticket 签发，60 秒单次，绑定机器+用途。
 			if p := c.FullPath(); p == "/api/v1/ws/terminal/:serverID" || p == "/api/v1/ws/logs/:serverID" {
-				h = "Bearer " + c.Query("token")
+				purpose := "terminal"
+				if strings.HasSuffix(p, "/logs/:serverID") {
+					purpose = "logs"
+				}
+				t, ok := consumeWSTicket(c.Query("ticket"), c.Param("serverID"), purpose)
+				if !ok {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"})
+					return
+				}
+				var tu User
+				if err := a.DB.First(&tu, t.UID).Error; err != nil || tu.ID == 0 || tu.Status != "active" || tu.TokenVersion != t.TokenVersion {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session revoked; please log in again"})
+					return
+				}
+				c.Set("uid", tu.ID)
+				c.Set("uname", tu.Username)
+				c.Set("token_version", t.TokenVersion)
+				if tu.MustChange {
+					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "change password first", "code": "must_change_password"})
+					return
+				}
+				c.Next()
+				return
 			}
 		}
 		raw := strings.TrimPrefix(h, "Bearer ")

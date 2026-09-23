@@ -15,6 +15,7 @@ curl -fsSL "$BASE_URL/$VERSION/master-linux-$ARCH.tar.gz" -o /tmp/master.tgz
 tar xzf /tmp/master.tgz -C "$INSTALL_DIR"
 if [ -z "${JWT_SECRET:-}" ] && [ ! -f "$INSTALL_DIR/.env" ]; then
   head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" | sed "s/^/JWT_SECRET=/" > "$INSTALL_DIR/.env"
+  chmod 600 "$INSTALL_DIR/.env"
 fi
 cat > /etc/systemd/system/server-panel-master.service <<EOF
 [Unit]

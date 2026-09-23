@@ -158,7 +158,20 @@ async function open() {
 function connect() {
   closeConn();
   const session = "web-" + Date.now();
-  ws = new WebSocket(wsTerminalURL(route.params.id as string, session));
+  void openSocket(session);
+}
+// openSocket ticket 换取是异步的：失败直接提示不断线重连循环。
+async function openSocket(session: string) {
+  let url: string;
+  try {
+    url = await wsTerminalURL(route.params.id as string, session);
+  } catch {
+    if (term) term.writeln("\r\n\x1b[31m── 鉴权失败，请刷新页面重试 ──\x1b[0m");
+    return;
+  }
+  // 换 ticket 期间若已切走/重建，不挂旧 socket。
+  if (!term) return;
+  ws = new WebSocket(url);
   ws.onmessage = (e) => term?.write(e.data);
   ws.onopen = () => { connected.value = true; sendResize(); };
   // 断线不再静默冻住：写出提示，用户按任意键即重连。
