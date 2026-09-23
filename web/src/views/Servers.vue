@@ -33,7 +33,7 @@
       <el-table-column label="内存" width="140">
         <template #default="{ row }"><Meter :val="memPct(row)" /></template>
       </el-table-column>
-      <el-table-column label="心跳" width="110"><template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ ago(row.last_heartbeat) }}</span></template></el-table-column>
+      <el-table-column label="心跳" width="110"><template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template></el-table-column>
       <el-table-column label="操作" width="80" fixed="right">
         <template #default="{ row }">
           <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
@@ -70,7 +70,7 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Server as ServerIcon } from "lucide-vue-next";
@@ -98,6 +98,11 @@ const renId = ref("");
 const renName = ref("");
 const renBusy = ref(false);
 function cpuOf(s: Server) { return s.last_metrics?.cpu_usage ?? 0; }
+// 本地秒级时钟：ago() 是纯函数，只在依赖变化时重算；读 now 形成响应式依赖，
+// 让“x秒前”每秒推进，而不是等 15s 轮询数据回来才跳一次。
+const now = ref(Date.now());
+let clock = 0;
+function agoTs(s: string) { void now.value; return ago(s); }
 const shown = computed(() => {
   const qq = q.value.trim().toLowerCase();
   const g = grp.value.trim().toLowerCase();
@@ -178,6 +183,8 @@ function enter() {
   router.push(`/servers/${newId.value}`);
 }
 onMounted(load);
+onMounted(() => { clock = window.setInterval(() => { now.value = Date.now(); }, 1000); });
+onUnmounted(() => { window.clearInterval(clock); });
 </script>
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
