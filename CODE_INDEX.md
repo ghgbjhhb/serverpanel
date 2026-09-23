@@ -53,13 +53,13 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | mfa.go | TOTP（RFC6238，±1 步容差 + DB CAS 防重放）、恢复码（sha256 存储，一次性） |
 | tokens.go | AgentToken 列表（不返 hash）/吊销（踢连接）/轮换（事务 + 不断连） |
 | ratelimit.go | 滑动窗口限流：登录按 IP/账号（包级 `loginIPBucket`）、API 全局按 IP |
-| settings.go | 全局阈值、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
+| settings.go | 全局阈值、显示时区（默认上海，非法回退）、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
 | ops_settings.go | 维护模块：自动备份、异地推送（rclone copy，白名单 + 前置检查 + 状态回显）、Webhook/Telegram 通知、证书/磁盘巡检 |
 | backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
 | backup_replace_unix.go | Unix 原子替换（os.Rename） |
 | backup_replace_windows.go | Windows 原子替换（MoveFileEx 覆盖写透） |
 | janitor.go | 10 分钟巡检：指标/审计保留期清理、卡死 online 修复、离线告警、streak 兜底清理 |
-| traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计；模型 TrafficDay/Checkpoint |
+| traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计；模型 TrafficDay/Checkpoint；小时维度 QueryHourly（原始采样，跨小时归结束小时，保留期内 1-168h） |
 | alerts.go | 阈值告警：去抖（连续 N 次超限才 fire/恢复，计数持久化至 alert_streaks 表，30s 落库/启动恢复）、维护静默窗口（MuteUntil）、站点证书到期告警、服务停止告警（Sub=服务名独立去重）、webhook/Telegram 推送 |
 | exec_api.go | exec 下发（confirm 门 + 8000 字限 + 审计记 hash）、日志快捷通道（白名单拼脚本，旧 Agent 回退保留） |
 | agent_admin.go | Agent 重启/升级（按 arch 选包，sha256 随命令下发） |
@@ -104,6 +104,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | POST /servers/:id/token-reset | 旧轮换入口（委托 tokens.rotate） |
 | GET /servers/:id/tokens · POST …/tokens/rotate · /tokens/:tid/revoke | Agent 凭证管理 |
 | GET /servers/:id/traffic?month= /report | 月度流量报表 |
+| GET /servers/:id/traffic/hourly?hours= | 小时流量（1-168，原始采样，保留期内） |
 | GET /servers/:id/docker · POST …/containers/refresh | 容器只读快照 |
 | POST /servers/:id/exec · GET /servers/:id/exec/:trace | 任意脚本下发（confirm）/回执轮询 |
 | POST /servers/:id/logs | 日志快捷拉取（service/path 白名单，旧 Agent 回退通道） |
@@ -158,17 +159,18 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
   `/servers/:id` 为壳路由（ServerShell）内嵌详情/终端/防火墙/转发/日志/文件/管理子页；beforeEach 检查 token 与 must_change；全懒加载。
 - **api.ts**（61 行）：axios 实例 + Bearer 拦截器；401 统一踢回登录（`sessionStorage.auth_expired=1`）；终端/日志 WS URL（token 走 query，仅 WS 允许）；备份走 blob 鉴权下载；重导出 types + format 工具。
 - **types.ts**（62 行）：后端对齐的共享类型中心（Server/LiveMetrics/AlertItem/SettingsState…）。
-- **composables/**：useServers（84 行，模块级共享缓存 + 15s 轮询 + 页面隐藏暂停 + 引用计数启停；另 `useServer(id)` 单机 15s 刷新）/ useTheme（明暗切换 + localStorage）。
-- **utils/format.ts**（78 行）：字节/时间/错误文案纯函数。
+- **composables/**：useServers（84 行，模块级共享缓存 + 15s 轮询 + 页面隐藏暂停 + 引用计数启停；另 `useServer(id)` 单机 15s 刷新）/ useTheme（明暗切换 + localStorage）/ useTimezone（全局显示时区：App 启动同步后端，设置页保存即时生效）。
+- **utils/format.ts**：字节/时间/错误文案；fmtTime/fmtAxis 按所选时区换算（默认上海，非法回退）。
+- **utils/audit.ts**：审计中英文映射（未收录原样返回方便调试）/ **utils/installScripts.ts**：Docker/realm 一键安装脚本（exec 后台化 + 轮询 + 日志尾）。
 - **components/**（6）：PageHead / StatusBanner / Meter / ApplyHint（被动 load，不再自轮询）/ TokenManager（凭证列表+轮换/吊销+一次性安装命令）/ **LogViewer**（328 行最大组件：WS 流式 + 旧版回退、级别过滤/关键词高亮/跟随/下载，上限 5000 渲染/20000 缓存）。
 - **views/**（21 个，旧索引 20 个 + 新增 Files.vue，另补录 ServerShell.vue）：
-  Dashboard（异常驱动总览 + 集群均值图）/ Servers（列表：搜索过滤 + 自定义命名 + 行内改名 + 行内删除）/ ServerShell（单机壳：切机下拉 + 7 tab + keep-alive，`ServerTerminal` max=6）/
+  Dashboard（每机摘要卡 1Panel 风格 + 异常队列，无集群图零额外请求）/ Servers（列表：搜索过滤 + 自定义命名 + 行内改名 + 行内删除）/ ServerShell（单机壳：切机下拉 + 7 tab + keep-alive，`ServerTerminal` max=6）/
   ServerDetail（KPI+历史曲线+磁盘/进程/服务）/ ServerManage（资料表单 name/group/note + Agent 重启/升级 + 监控清单 + TokenManager + 删除危险区）/
-  Terminal（xterm，每标签唯一 session，断线任意键重连）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发）/
+  Terminal（xterm，每标签唯一 session，断线任意键重连）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发 + 一键安装 realm）/
   Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
-  Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机 realm/frp 计数汇总）/ Containers（只读快照）/
-  Traffic（UTC 月报，观测口径非计费）/ Alerts（列表+阈值规则+静默）/ Audit（动作过滤+分页）/ Backups（快照新建/下载/恢复/删除）/
-  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps）/ Login（按需 OTP 框）。
+  Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
+  Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（列表+阈值规则+静默）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
+  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区）/ Login（按需 OTP 框）。
 - **Servers.vue 现状**（未提交，193 行）：添加对话框 `form{name(空则 server-MMDD-HHmm，maxlength 60), group}` → POST /servers → 一键接入命令对话框；
   行内改名（名称 span 点击 + ✎ 按钮，`@click.stop` 防跳详情，PATCH `{name}`）；新增“操作”列删除按钮（ElMessageBox 二次确认 → `DELETE ?confirm=true` → reload）。
 - **构建**：Element Plus 按需（unplugin-auto-import/components + ElementPlusResolver）；manualChunks 分 vue/echarts/xterm 三包；
@@ -176,7 +178,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 ## 6. 测试覆盖现状
 
-已有：master 的 handlers（集成脚手架+CRUD+PATCH+去抖）/servers_admin（删除级联 11 类+内存+连接）/mfa/tokens/traffic/ops_settings/security/logs_capability/offsite/service_alert/alerts_debounce；
+已有：master 的 handlers（集成脚手架+CRUD+PATCH+去抖）/servers_admin（删除级联 11 类+内存+连接）/mfa/tokens/traffic（月报+小时桶）/settings（时区默认与校验）/ops_settings/security/logs_capability/offsite/service_alert/alerts_debounce；
 agent 的 upgrade/docker_view/collect/logs/realm_error/main（watchdog fail-closed）；
 modules 的 firewall/frp/realm（含 sync）/watchlist。
 
