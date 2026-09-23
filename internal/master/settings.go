@@ -79,6 +79,7 @@ func normalizeSettings(s *Settings) {
 func (a *App) handleGetSettings(c *gin.Context) {
 	s := a.loadSettings()
 	s.FrpsToken = maskToken(s.FrpsToken)
+	s.SmtpPass = maskToken(s.SmtpPass)
 	c.JSON(200, s)
 }
 
@@ -149,9 +150,18 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	cur.AlertStreak, cur.CertWarnDays, cur.MuteUntil = in.AlertStreak, in.CertWarnDays, in.MuteUntil
 	cur.WebhookURL, cur.FrpsAddr = in.WebhookURL, in.FrpsAddr
 	cur.Timezone = in.Timezone
+	cur.SmtpHost, cur.SmtpPort, cur.SmtpUser = in.SmtpHost, in.SmtpPort, in.SmtpUser
+	cur.SmtpFrom, cur.NotifyMail, cur.LoginNotify = in.SmtpFrom, in.NotifyMail, in.LoginNotify
 	// token 脱敏回显：空或含星号视为未修改，避免覆盖成掩码。
 	if in.FrpsToken != "" && !strings.Contains(in.FrpsToken, "*") {
 		cur.FrpsToken = in.FrpsToken
+	}
+	if in.SmtpPass != "" && !strings.Contains(in.SmtpPass, "*") {
+		cur.SmtpPass = in.SmtpPass
+	}
+	if err := validateSMTP(&cur); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	if err := a.DB.Save(&cur).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
@@ -160,6 +170,7 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	normalizeSettings(&cur)
 	a.settingsCache.Store(&cur)
 	cur.FrpsToken = maskToken(cur.FrpsToken)
+	cur.SmtpPass = maskToken(cur.SmtpPass)
 	c.JSON(200, cur)
 }
 

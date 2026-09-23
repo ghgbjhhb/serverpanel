@@ -173,6 +173,7 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/password", a.handleChangePassword)
 	authed.GET("/settings", a.handleGetSettings)
 	authed.PUT("/settings", a.handlePutSettings)
+	authed.POST("/settings/smtp-test", a.handleSMTPTest)
 	authed.GET("/alerts", a.handleListAlerts)
 	authed.POST("/alerts/:id/ack", a.handleAckAlert)
 	authed.GET("/servers", a.handleListServers)

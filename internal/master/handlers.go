@@ -74,6 +74,7 @@ func (a *App) handleLogin(c *gin.Context) {
 		return
 	}
 	clearLoginFail(ip, in.Username)
+	a.notifyLogin(u.Username, ip)
 	a.sessionResponse(c, &u, gin.H{"username": u.Username})
 }
 

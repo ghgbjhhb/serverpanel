@@ -60,4 +60,6 @@ export interface SettingsState {
   alert_streak?: number; cert_warn_days?: number; mute_until?: string | null;
   webhook_url: string; frps_addr: string; frps_token: string;
   timezone: string;
+  smtp_host: string; smtp_port?: number; smtp_user: string; smtp_pass: string;
+  smtp_from: string; notify_mail: string; login_notify?: boolean;
 }

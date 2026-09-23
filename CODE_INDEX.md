@@ -54,7 +54,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | mfa.go | TOTP（RFC6238，±1 步容差 + DB CAS 防重放）、恢复码（sha256 存储，一次性） |
 | tokens.go | AgentToken 列表（不返 hash）/吊销（踢连接）/轮换（事务 + 不断连） |
 | ratelimit.go | 滑动窗口限流：登录按 IP/账号（包级 `loginIPBucket`）、API 全局按 IP |
-| settings.go | 全局阈值、显示时区（默认上海，非法回退）、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
+| settings.go | 全局阈值、显示时区（默认上海，非法回退）、邮件通知（SMTP+登录提醒）、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
 | ops_settings.go | 维护模块：自动备份、异地推送（rclone copy，白名单 + 前置检查 + 状态回显）、Webhook/Telegram 通知、证书/磁盘巡检 |
 | backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
 | backup_replace_unix.go | Unix 原子替换（os.Rename） |
@@ -174,7 +174,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
   Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
   Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
   Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（服务一键修复 + 忽略语义 + 状态中文）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
-  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区）/ Sites（我的服务网址导航，localStorage）/ Login（按需 OTP 框）。
+  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区+邮件通知）/ Sites（我的服务网址导航，localStorage）/ Login（按需 OTP 框 + 失败验证码）。
 - **Servers.vue 现状**（未提交，193 行）：添加对话框 `form{name(空则 server-MMDD-HHmm，maxlength 60), group}` → POST /servers → 一键接入命令对话框；
   行内改名（名称 span 点击 + ✎ 按钮，`@click.stop` 防跳详情，PATCH `{name}`）；新增“操作”列删除按钮（ElMessageBox 二次确认 → `DELETE ?confirm=true` → reload）。
 - **构建**：Element Plus 按需（unplugin-auto-import/components + ElementPlusResolver）；manualChunks 分 vue/echarts/xterm 三包；

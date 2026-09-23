@@ -109,6 +109,14 @@ type Settings struct {
 	FrpsToken  string     `gorm:"size:255" json:"frps_token"`
 	// Timezone 全局显示时区（IANA，如 Asia/Shanghai），默认上海；只影响展示层时间换算。
 	Timezone string `gorm:"size:64" json:"timezone"`
+	// 邮件通知（SMTP）：密码只存库不回显；LoginNotify 开启后登录成功即发邮件。
+	SmtpHost   string `gorm:"size:255" json:"smtp_host"`
+	SmtpPort   int    `json:"smtp_port"`
+	SmtpUser   string `gorm:"size:255" json:"smtp_user"`
+	SmtpPass   string `gorm:"size:255" json:"smtp_pass"`
+	SmtpFrom   string `gorm:"size:255" json:"smtp_from"`
+	NotifyMail string `gorm:"size:255" json:"notify_mail"`
+	LoginNotify bool  `json:"login_notify"`
 }
 
 type AlertEvent struct {

@@ -74,6 +74,23 @@
     <p class="muted">全站时间（心跳、审计、图表、备份）按此时区显示，默认上海。保存后即时生效。</p>
   </div>
   <div class="card" style="margin-top:14px">
+    <h3>邮件通知（登录提醒）</h3>
+    <el-form label-width="110px" style="max-width:480px" :model="s">
+      <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
+      <el-form-item label="SMTP 端口"><el-input-number v-model="s.smtp_port" :min="0" :max="65535" placeholder="25/465/587，空=25" /></el-form-item>
+      <el-form-item label="账号"><el-input v-model="s.smtp_user" placeholder="可空（匿名发送）" /></el-form-item>
+      <el-form-item label="密码"><el-input v-model="s.smtp_pass" type="password" show-password placeholder="留空不改" /></el-form-item>
+      <el-form-item label="发件人"><el-input v-model="s.smtp_from" placeholder="如 panel@example.com" /></el-form-item>
+      <el-form-item label="收件邮箱"><el-input v-model="s.notify_mail" placeholder="登录成功通知发到这里" /></el-form-item>
+      <el-form-item label="登录提醒"><el-switch v-model="s.login_notify" /></el-form-item>
+      <el-form-item>
+        <el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button>
+        <el-button :loading="mailBusy" @click="testMail">发送测试邮件</el-button>
+      </el-form-item>
+    </el-form>
+    <p class="muted">465 端口隐式 TLS，其余按服务端支持 STARTTLS。开启后每次登录成功异步发一封（失败不挡登录）。</p>
+  </div>
+  <div class="card" style="margin-top:14px">
     <h3>FRP 服务端（frps）</h3>
     <el-form label-width="110px" style="max-width:480px" :model="s">
       <el-form-item label="地址"><el-input v-model="s.frps_addr" placeholder="1.2.3.4:7000" /></el-form-item>
@@ -177,7 +194,22 @@ const pwRules = {
     { min: 8, message: "至少 8 位", trigger: "blur" }
   ]
 };
-const s = ref<SettingsState>({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, webhook_url: "", frps_addr: "", frps_token: "", timezone: getTimezone() });
+const s = ref<SettingsState>({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, webhook_url: "", frps_addr: "", frps_token: "", timezone: getTimezone(), smtp_host: "", smtp_user: "", smtp_pass: "", smtp_from: "", notify_mail: "" });
+const mailBusy = ref(false);
+async function testMail() {
+  mailBusy.value = true;
+  try {
+    // 密码同 frps_token 规则：含星号视为未修改，传空让后端保留。
+    const body = { ...s.value };
+    if ((body.smtp_pass || "").includes("*")) body.smtp_pass = "";
+    await api.post("/settings/smtp-test", body);
+    ElMessage.success("测试邮件已发送，请查收");
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "发送失败"));
+  } finally {
+    mailBusy.value = false;
+  }
+}
 async function load() {
   try {
     const { data } = await api.get("/settings");
@@ -214,6 +246,7 @@ async function saveSet() {
     // token 脱敏回显：含星号视为未修改，传空让后端保留原值。
     const body = { ...s.value };
     if (body.frps_token.includes("*")) body.frps_token = "";
+    if ((body.smtp_pass || "").includes("*")) body.smtp_pass = "";
     // 时区先本地校验，无效不发请求（后端同样会 400 兜底）。
     try {
       Intl.DateTimeFormat("zh-CN", { timeZone: body.timezone || DEFAULT_TIMEZONE });
