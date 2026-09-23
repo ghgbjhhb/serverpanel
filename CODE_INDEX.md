@@ -170,7 +170,7 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
   Terminal（xterm，每标签唯一 session，断线任意键重连；右侧常用命令面板一键运行+备注，localStorage）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发 + 一键安装 realm）/
   Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
   Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
-  Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（列表+阈值规则+静默）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
+  Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（服务一键修复 + 忽略语义 + 状态中文）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
   Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区）/ Login（按需 OTP 框）。
 - **Servers.vue 现状**（未提交，193 行）：添加对话框 `form{name(空则 server-MMDD-HHmm，maxlength 60), group}` → POST /servers → 一键接入命令对话框；
   行内改名（名称 span 点击 + ✎ 按钮，`@click.stop` 防跳详情，PATCH `{name}`）；新增“操作”列删除按钮（ElMessageBox 二次确认 → `DELETE ?confirm=true` → reload）。

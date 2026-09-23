@@ -5,7 +5,7 @@
       <el-radio-group v-model="status" size="small" @change="load">
         <el-radio-button label="firing">进行中</el-radio-button>
         <el-radio-button label="resolved">已恢复</el-radio-button>
-        <el-radio-button label="acked">已确认</el-radio-button>
+        <el-radio-button label="acked">已忽略</el-radio-button>
         <el-radio-button label="all">全部</el-radio-button>
       </el-radio-group>
     </template>
@@ -28,12 +28,13 @@
         </template>
       </el-table-column>
       <el-table-column prop="message" label="内容" />
-      <el-table-column prop="status" label="状态" width="90" />
+      <el-table-column label="状态" width="90"><template #default="{ row }">{{ statusName(row.status) }}</template></el-table-column>
       <el-table-column label="触发时间" width="180"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
-      <el-table-column label="操作" width="100">
+      <el-table-column label="操作" width="170">
         <template #default="{ row }">
-          <el-button v-if="row.status === 'firing'" size="small" @click="ack(row)">确认</el-button>
+          <el-button v-if="serviceOf(row)" size="small" type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
+          <el-button v-if="row.status === 'firing'" size="small" @click="ack(row)">忽略</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -63,9 +64,10 @@
 </template>
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { ShieldAlert } from "lucide-vue-next";
 import { api, errMsg, fmtTime, type AlertItem } from "../api";
+import { runExecAndWait } from "../utils/installScripts";
 import PageHead from "../components/PageHead.vue";
 import { useServers } from "../composables/useServers";
 const rows = ref<(AlertItem & { resolved_at?: string | null })[]>([]);
@@ -87,6 +89,10 @@ const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘
 function kindName(k: string) {
   return kinds[k] || k;
 }
+const statusNames: Record<string, string> = { firing: "进行中", resolved: "已恢复", acked: "已忽略" };
+function statusName(s: string) {
+  return statusNames[s] || s;
+}
 async function load() {
   if (document.hidden) return;
   loading.value = true;
@@ -105,7 +111,39 @@ async function load() {
 function goto(p: number) { page.value = p; load(); }
 async function ack(row: AlertItem) {
   try { await api.post(`/alerts/${row.id}/ack`); load(); }
-  catch (e: unknown) { ElMessage.error(errMsg(e, "确认失败")); }
+  catch (e: unknown) { ElMessage.error(errMsg(e, "忽略失败")); }
+}
+// serviceOf 从内容解析服务名（后端格式：服务 <名> 状态 <inactive|failed>）。
+// 名称严格校验后才允许修复，防止拼进 exec 的单元名越权。
+function serviceOf(row: AlertItem): string {
+  if (row.kind !== "service" || row.status !== "firing") return "";
+  const m = /^服务 (.+) 状态 (inactive|failed)$/.exec((row.message || "").trim());
+  if (!m) return "";
+  const name = m[1];
+  return /^[A-Za-z0-9_.@:-]{1,64}$/.test(name) ? name : "";
+}
+const fixId = ref(0);
+async function fix(row: AlertItem & { server_id: string }) {
+  const name = serviceOf(row);
+  if (!name) return;
+  if (row.server_id === "master") { ElMessage.warning("Master 本机服务请直接登录主机处理"); return; }
+  try {
+    await ElMessageBox.confirm(`在 ${names.value[row.server_id] || row.server_id} 上执行 systemctl restart ${name}？约 1-2 分钟后自动复检，恢复后告警自动解除。`, "一键修复", { type: "info", confirmButtonText: "重启服务", cancelButtonText: "取消" });
+  } catch { return; }
+  fixId.value = row.id;
+  try {
+    const r = await runExecAndWait(row.server_id, `systemctl restart ${name} && systemctl is-active ${name}`);
+    if (r.ok && /active/.test(r.output)) {
+      ElMessage.success(`${name} 已拉起，复检后告警自动解除`);
+      load();
+    } else {
+      ElMessage.error(`重启未生效：${(r.output || "未知错误").slice(0, 120)}；若服务未安装请先安装，或从监控清单移除该服务`);
+    }
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "修复失败"));
+  } finally {
+    fixId.value = 0;
+  }
 }
 // 告警规则（全局阈值）：从设置页搬来，看和配在同一处。
 const cfg = ref({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, alert_streak: 2, cert_warn_days: 30 });
