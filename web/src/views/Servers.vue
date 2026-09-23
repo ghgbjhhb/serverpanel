@@ -34,6 +34,11 @@
         <template #default="{ row }"><Meter :val="memPct(row)" /></template>
       </el-table-column>
       <el-table-column label="心跳" width="110"><template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ ago(row.last_heartbeat) }}</span></template></el-table-column>
+      <el-table-column label="操作" width="80" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <p class="muted">点一行进入该机器。</p>
   </div>
@@ -67,7 +72,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Server as ServerIcon } from "lucide-vue-next";
 import { api, ago, copyText, errMsg, fmtTime, memPct, type Server } from "../api";
 import Meter from "../components/Meter.vue";
@@ -126,6 +131,24 @@ async function confirmAdd() {
     ElMessage.error(errMsg(e, "添加失败"));
   } finally {
     adding.value = false;
+  }
+}
+const delId = ref("");
+async function askRemove(row: Server) {
+  try {
+    await ElMessageBox.confirm(
+      `删除服务器 ${row.name || row.hostname || row.id}？其 Token、监控数据与规则一并清除，在线 Agent 会被断开。此操作不可恢复。`,
+      "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
+  } catch { return; }
+  delId.value = row.id;
+  try {
+    await api.delete(`/servers/${row.id}?confirm=true`);
+    ElMessage.success("已删除");
+    await load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "删除失败"));
+  } finally {
+    delId.value = "";
   }
 }
 function startRename(row: Server) {

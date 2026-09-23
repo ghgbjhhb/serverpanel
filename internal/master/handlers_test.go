@@ -13,6 +13,7 @@ import (
 	"github.com/example/server-panel/internal/modules/firewall"
 	"github.com/example/server-panel/internal/modules/frp"
 	"github.com/example/server-panel/internal/modules/realm"
+	"github.com/example/server-panel/internal/modules/watchlist"
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gorilla/websocket"
 )
@@ -26,10 +27,14 @@ func testApp(t *testing.T) *App {
 	}
 	cfg := DefaultConfig()
 	cfg.JWTSecret = "test-secret"
+	// 单测登录走包级全局 IP 限流桶（loginIPBucket）：全量测试时多个
+	// testApp 共享同一桶，默认 10 次/分钟会被 429；每用例重置保证隔离。
+	loginIPBucket = newBucket(1000, time.Minute)
 	modules.Reset()
 	modules.Register(firewall.New(db))
 	modules.Register(realm.New(db))
 	modules.Register(frp.New(db))
+	modules.Register(watchlist.New(db))
 	app := NewApp(cfg, db)
 	hash, _ := HashPassword("admin123")
 	db.Create(&User{Username: "admin", PasswordHash: hash, Status: "active"})

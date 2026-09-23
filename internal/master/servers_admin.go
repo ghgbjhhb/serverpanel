@@ -1,9 +1,12 @@
 package master
 
 import (
+	"strings"
+
 	"github.com/example/server-panel/internal/modules/firewall"
 	"github.com/example/server-panel/internal/modules/frp"
 	"github.com/example/server-panel/internal/modules/realm"
+	"github.com/example/server-panel/internal/modules/watchlist"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -35,16 +38,31 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		if err := tx.Where("server_id = ?", id).Delete(&ServerMetric{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("server_id = ?", id).Delete(&TrafficDay{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("server_id = ?", id).Delete(&TrafficCheckpoint{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("server_id = ?", id).Delete(&firewall.Rule{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("server_id = ?", id).Delete(&realm.Rule{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("server_id = ?", id).Delete(&realm.ManagedServer{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("server_id = ?", id).Delete(&frp.Proxy{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("server_id = ?", id).Delete(&watchlist.Item{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("server_id = ?", id).Delete(&AlertEvent{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("key = ? OR key LIKE ?", id, id+"|%").Delete(&AlertStreak{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&Server{}, "id = ?", id).Error
@@ -53,6 +71,15 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "delete failed; rolled back"})
 		return
 	}
+	// 内存去抖计数同步清理，避免已删机器的旧计数残留（janitor 每 10 分钟也会兜底）。
+	a.alertStreaks.mu.Lock()
+	for k := range a.alertStreaks.m {
+		if k == id || strings.HasPrefix(k, id+"|") {
+			delete(a.alertStreaks.m, k)
+			delete(a.alertStreaks.dirty, k)
+		}
+	}
+	a.alertStreaks.mu.Unlock()
 	a.Hub.DropLive(id)
 	// 踢掉在线连接，避免幽灵 Agent 以已删 ID 继续上报。
 	if ac, ok := a.Hub.Get(id); ok {
