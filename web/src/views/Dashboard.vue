@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="总览" desc="只看需要处理的事：离线、告警、下发失败优先">
+  <PageHead title="总览" desc="每台服务器的实时摘要：状态、负载、网络，点卡片进入详情">
     <template #icon><LayoutDashboard class="hicon" /></template>
     <template #actions><el-button type="primary" @click="$router.push('/servers')">＋ 添加服务器</el-button></template>
   </PageHead>
@@ -38,43 +38,54 @@
     <el-empty v-if="!attention.length" description="一切正常，没有需要处理的事 🎉" />
   </div>
 
-  <h3 class="sech">集群 24 小时趋势（在线均值）</h3>
-  <div class="card"><div ref="chart" style="height:220px"></div></div>
-
-  <h3 class="sech">资源均值</h3>
-  <div class="card nums mono">
-    <div><small>CPU 平均</small><b>{{ avgCpu.toFixed(0) }}%</b></div>
-    <div><small>内存平均</small><b>{{ avgMem.toFixed(0) }}%</b></div>
-    <div><small>实时上行</small><b>{{ fmtBps(upBps) }}</b></div>
-    <div><small>实时下行</small><b>{{ fmtBps(downBps) }}</b></div>
+  <h3 class="sech">服务器摘要（{{ servers.length }}）</h3>
+  <div v-if="servers.length" class="cards">
+    <div v-for="s in servers" :key="s.id" class="scard" @click="$router.push(`/servers/${s.id}`)">
+      <div class="stop">
+        <span class="dot" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
+        <strong class="sname">{{ s.name || s.hostname || s.id }}</strong>
+        <span v-if="firingIds.has(s.id)" class="warntag">告警</span>
+        <span v-if="failedIds.has(s.id)" class="warntag gray">下发失败</span>
+      </div>
+      <div class="muted meta">{{ s.ipv4 || s.hostname || '—' }} · {{ s.os || '—' }}{{ s.arch ? ` / ${s.arch}` : '' }}</div>
+      <template v-if="s.status === 'online' && s.last_metrics">
+        <div class="bar"><span>CPU {{ cpuOf(s).toFixed(0) }}%</span><Meter :val="cpuOf(s)" /></div>
+        <div class="bar"><span>内存 {{ memOf(s).toFixed(0) }}%</span><Meter :val="memOf(s)" /></div>
+        <div class="net">
+          <span>↓ {{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</span>
+          <span>↑ {{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</span>
+          <span>负载 {{ (s.last_metrics.load1 ?? 0).toFixed(2) }}</span>
+        </div>
+        <div class="muted foot">运行 {{ fmtUptime(s.boot_time) }} · 心跳 {{ agoTs(s.last_heartbeat) }}</div>
+      </template>
+      <div v-else class="muted foot">离线 · 最后心跳 {{ fmtTime(s.last_heartbeat) }}</div>
+    </div>
   </div>
+  <div v-else class="card"><el-empty description="还没有服务器，先添加第一台" /></div>
 </template>
 <script setup lang="ts">
-// 总览重做：异常驱动。砍掉全量机器列表与首台趋势，换成状态卡 + 异常队列 + 集群均值曲线。
+// 总览：异常驱动 + 每机摘要卡（1Panel 风格）。列表接口自带 last_metrics，
+// 摘要零额外请求；旧集群 24h 图需拉 N 台历史，已砍掉。
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { DatabaseBackup, LayoutDashboard, Server, ShieldAlert, WifiOff } from "lucide-vue-next";
-import * as echarts from "echarts/core";
-import { LineChart } from "echarts/charts";
-import { GridComponent, TooltipComponent, TitleComponent } from "echarts/components";
-import { CanvasRenderer } from "echarts/renderers";
-import { api, fmtBps, memPct, type AlertItem, type MetricRow, type Server as Srv } from "../api";
+import { api, ago, fmtBps, fmtTime, fmtUptime, memPct, type AlertItem, type Server as Srv } from "../api";
 import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
+import Meter from "../components/Meter.vue";
 import { useServers } from "../composables/useServers";
-echarts.use([LineChart, GridComponent, TooltipComponent, TitleComponent, CanvasRenderer]);
 const { servers } = useServers();
 const alerts = ref<AlertItem[]>([]);
 const firingCount = ref(0);
 const backupText = ref("—");
 const backupOk = ref(true);
-const chart = ref<HTMLDivElement>();
-let ch: echarts.ECharts | null = null;
 let t1 = 0;
-let t2 = 0;
+// 秒级时钟：心跳“x秒前”每秒推进（与服务器列表页同机制）。
+const now = ref(Date.now());
+let clock = 0;
+function agoTs(s: string) { void now.value; return ago(s); }
 const total = computed(() => servers.value.length);
 const online = computed(() => servers.value.filter((s) => s.status === "online").length);
 const offline = computed(() => servers.value.filter((s) => s.status !== "online"));
-const live = computed(() => servers.value.filter((s) => s.status === "online" && s.last_metrics));
 const firingIds = computed(() => new Set(alerts.value.filter((a) => a.status === "firing").map((a) => a.server_id)));
 const failedIds = computed(() => {
   const m = new Set<string>();
@@ -97,10 +108,7 @@ function whyOf(s: Srv): string {
   return w.join(" · ");
 }
 function cpuOf(s: Srv) { return s.last_metrics?.cpu_usage ?? 0; }
-const avgCpu = computed(() => live.value.length ? live.value.reduce((a, s) => a + cpuOf(s), 0) / live.value.length : 0);
-const avgMem = computed(() => live.value.length ? live.value.reduce((a, s) => a + memPct(s), 0) / live.value.length : 0);
-const upBps = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_tx_bps ?? 0), 0));
-const downBps = computed(() => live.value.reduce((a, s) => a + (s.last_metrics?.net_rx_bps ?? 0), 0));
+function memOf(s: Srv) { return memPct(s); }
 async function loadSide() {
   try {
     const a = await api.get("/alerts");
@@ -121,63 +129,12 @@ async function loadSide() {
     }
   } catch { backupText.value = "—"; }
 }
-// 集群趋势：在线机器 24h 均值，不再只取第一台。
-// 并发 4 拉取 + generation 防竞态：机器多时串行 8 台太慢，切页残留回包不再画旧图。
-let chartSeq = 0;
-async function loadChart() {
-  if (!ch) return;
-  const seq = ++chartSeq;
-  const ids = live.value.map((s) => s.id);
-  if (!ids.length) {
-    ch.setOption({ title: { text: "暂无在线节点", left: "center", top: "40%", textStyle: { color: "#9ca3af", fontSize: 14 } } });
-    return;
-  }
-  const all: MetricRow[][] = [];
-  const queue = ids.slice(0, 8);
-  for (let i = 0; i < queue.length; i += 4) {
-    const batch = await Promise.all(queue.slice(i, i + 4).map(async (id) => {
-      try {
-        const m = await api.get(`/servers/${id}/metrics`, { params: { range: "24h" } });
-        return (m.data.items ?? []) as MetricRow[];
-      } catch { return []; }
-    }));
-    for (const rows of batch) if (rows.length) all.push(rows);
-  }
-  if (seq !== chartSeq) return;
-  if (!all.length || !all[0].length) return;
-  const n = all[0].length;
-  const labels = all[0].map((r) => new Date(r.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }));
-  const avg = (pick: (r: MetricRow) => number) => {
-    const out: number[] = [];
-    for (let i = 0; i < n; i++) {
-      let sum = 0, cnt = 0;
-      for (const rows of all) {
-        if (rows[i]) { sum += pick(rows[i]); cnt++; }
-      }
-      out.push(cnt ? +(sum / cnt).toFixed(1) : 0);
-    }
-    return out;
-  };
-  ch.setOption({
-    tooltip: { trigger: "axis" }, grid: { left: 40, right: 12, top: 12, bottom: 24 },
-    xAxis: { type: "category", data: labels },
-    yAxis: { type: "value", max: 100, axisLabel: { formatter: "{value}%" } },
-    series: [
-      { name: "CPU均值", type: "line", smooth: true, showSymbol: false, data: avg((r) => r.cpu_usage), lineStyle: { color: "#4f46e5", width: 2 }, areaStyle: { color: "#4f46e522" } },
-      { name: "内存均值", type: "line", smooth: true, showSymbol: false, data: avg((r) => r.memory_usage), lineStyle: { color: "#10b981", width: 2 } }
-    ]
-  });
-}
-function onResize() { ch?.resize(); }
 onMounted(async () => {
-  ch = echarts.init(chart.value!);
   await loadSide();
-  await loadChart();
   t1 = window.setInterval(loadSide, 15000);
-  t2 = window.setInterval(loadChart, 60000);
-  window.addEventListener("resize", onResize);
+  clock = window.setInterval(() => { now.value = Date.now(); }, 1000);
 });
-onUnmounted(() => { window.clearInterval(t1); window.clearInterval(t2); window.removeEventListener("resize", onResize); ch?.dispose(); });
+onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
 </script>
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
@@ -199,11 +156,25 @@ onUnmounted(() => { window.clearInterval(t1); window.clearInterval(t2); window.r
 .name .muted { font-weight: 400; margin-left: 6px; }
 .why { font-size: 12px; }
 .go { color: var(--brand); font-size: 13px; white-space: nowrap; }
-.nums { display: flex; gap: 30px; flex-wrap: wrap; }
-.nums small { color: var(--ink-3); font-size: 12px; }
-.nums b { font-size: 26px; display: block; }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.scard { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; cursor: pointer; }
+.scard:hover { border-color: var(--brand); }
+.stop { display: flex; align-items: center; gap: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 99px; flex-shrink: 0; }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--bad); }
+.sname { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warntag { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 99px; padding: 0 8px; white-space: nowrap; }
+.warntag.gray { color: var(--ink-3); border-color: var(--border); }
+.meta { font-size: 12px; margin: 6px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar { margin-top: 8px; }
+.bar span { font-size: 12px; color: var(--ink-2); }
+.net { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.foot { font-size: 12px; margin-top: 8px; }
+@media (max-width: 1100px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 860px) {
   .stats { grid-template-columns: 1fr 1fr; }
+  .cards { grid-template-columns: 1fr; }
   .row { flex-wrap: wrap; }
   .name { flex-basis: 100%; }
 }
