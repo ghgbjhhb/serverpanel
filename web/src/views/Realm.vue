@@ -15,7 +15,6 @@
       </template></el-table-column>
     </el-table>
     <el-empty v-if="!loading && !rows.length" description="暂无转发规则" />
-    <p class="muted">Master 生成 realm.toml → Agent 校验 → 生效；失败自动回滚上一份有效配置。</p>
   </div>
   <el-dialog v-model="show" :title="ed.id ? '编辑转发' : '新增转发'" width="440px">
     <el-form :model="ed" :rules="rules" ref="formRef" label-width="70px">

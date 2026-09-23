@@ -25,9 +25,8 @@
         </div>
 
         <div class="card quick">
-          <span class="muted">常用：</span>
           <el-tag v-for="q in quickLinks" :key="q" class="qtag" @click="goTo(q)">{{ q }}</el-tag>
-          <span class="muted" style="margin-left:12px">单文件 ≤ 2MB；全部操作经 Agent 只读/原子写完成，写操作记审计。</span>
+          <span class="muted" style="margin-left:12px">单文件 ≤ 2MB；写操作记审计</span>
         </div>
 
         <div class="card">

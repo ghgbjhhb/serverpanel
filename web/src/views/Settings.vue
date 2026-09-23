@@ -49,7 +49,6 @@
       <el-form-item label="Webhook"><el-input v-model="s.webhook_url" placeholder="告警 POST JSON，可空" /></el-form-item>
       <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
     </el-form>
-    <p class="muted">CPU / 内存 / 磁盘阈值已搬到「告警」页的规则区，这里只留通知渠道。</p>
   </div>
   <div class="card" style="margin-top:14px">
     <h3>外观主题</h3>
@@ -81,7 +80,6 @@
       <el-form-item label="Token"><el-input v-model="s.frps_token" type="password" show-password placeholder="与 frps 一致；留空不改" /></el-form-item>
       <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
     </el-form>
-    <p class="muted">内网穿透映射绑定到某台 Agent 后，会下发 frpc.toml 并尝试 restart frpc。</p>
   </div>
 </template>
 <script setup lang="ts">

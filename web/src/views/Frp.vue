@@ -32,7 +32,6 @@
       </el-table-column>
     </el-table>
     <el-empty v-if="!loading && !rows.length" description="暂无映射" />
-    <p class="muted">映射绑定到一台 Agent。保存/下发会生成 frpc.toml 并 restart frpc（机器上需已安装 frpc）。frps 地址在「设置」。</p>
     <el-input v-if="toml" v-model="toml" type="textarea" :rows="8" readonly class="mono" style="margin-top:12px" />
   </div>
   <el-dialog v-model="show" title="新建映射" width="440px">

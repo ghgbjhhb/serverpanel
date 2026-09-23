@@ -26,7 +26,6 @@
       <el-form-item><el-input v-model="f.comment" placeholder="备注" style="width:140px" maxlength="60" /></el-form-item>
       <el-form-item><el-button type="primary" :loading="busy" @click="add">添加</el-button></el-form-item>
     </el-form>
-    <p class="muted">规则以数据库为准，变更自动下发 Agent（ufw / firewalld / nft 自适应）。危险操作请二次确认。</p>
   </div>
 </template>
 <script setup lang="ts">

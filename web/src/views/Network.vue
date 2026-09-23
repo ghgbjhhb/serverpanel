@@ -38,7 +38,7 @@
       <el-form-item label="协议"><el-select v-model="ed.protocol"><el-option value="tcp" /><el-option value="udp" /></el-select></el-form-item>
       <el-form-item label="启用"><el-switch v-model="ed.enabled" /></el-form-item>
     </el-form>
-    <p class="muted">保存即下发到所选机器；若该机未装 realm，去其端口转发页一键安装后再下发。</p>
+    <p class="muted">保存即下发；目标未装 realm 时去其端口转发页一键安装。</p>
     <template #footer><el-button type="primary" :loading="busy" @click="save">保存下发</el-button></template>
   </el-dialog>
 </template>

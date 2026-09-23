@@ -16,7 +16,11 @@
       <el-button :loading="loading" :disabled="!sid || (dim === 'day' && !month)" @click="load">刷新报表</el-button>
     </template>
   </PageHead>
-  <p class="notice">口径说明：包含虚拟网卡、回环等，可能重复统计。跨日/跨小时间隔归入结束采样所在的日期/小时，不按区间精确拆分；计数器下降的方向丢弃该区间增量并重新建立基线。无法识别所有重启或网卡变化，不能用于精确账单。小时维度直接读原始采样，仅覆盖指标保留期（默认 7 天）。</p>
+  <el-collapse class="caliber">
+    <el-collapse-item title="口径说明（观测值，非计费）" name="caliber">
+      <p>含虚拟网卡、回环，可能重复统计。跨日/跨小时间隔归入结束采样所在日期/小时；计数器下降的方向丢弃增量并重建基线。无法识别所有重启或网卡变化。小时维度直接读原始采样，仅覆盖指标保留期（默认 7 天）。</p>
+    </el-collapse-item>
+  </el-collapse>
   <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
   <div v-if="dim === 'day' && report" class="card chart-wrap"><h3>每日流量（UTC）</h3><div ref="chart" style="height:240px"></div></div>
   <div v-if="dim === 'hour' && hourly" class="card chart-wrap"><h3>每小时流量（UTC）</h3><div ref="chart" style="height:240px"></div></div>
@@ -27,7 +31,6 @@
       <div class="card"><span class="muted">整月观测覆盖（保守值）</span><strong>{{ report.coverage_percent.toFixed(2) }}%</strong><small>{{ duration(report.observed_seconds) }}</small></div>
     </div>
     <p class="muted">起始采样：{{ timestamp(report.first_sample) }} · 最后采样：{{ timestamp(report.last_sample) }}（UTC）</p>
-    <p class="muted">仅同日、未重置且相邻采样间隔 ≤ 5 分钟计入覆盖。长间隔仍保留累计增量但不算连续覆盖。覆盖分母为完整自然月，当前月尚未发生时段也未覆盖。历史仅从尚存的 server_metrics 回填；已经删除的历史不能恢复。</p>
     <div class="card table-wrap">
       <el-table :data="days" empty-text="该月没有日期" stripe>
         <el-table-column prop="day" label="日期（UTC）" width="125" />
@@ -174,7 +177,8 @@ onMounted(() => {
 onUnmounted(() => { generation++; controller?.abort(); window.removeEventListener("resize", onResize); ch?.dispose(); ch = null; });
 </script>
 <style scoped>
-.notice { padding: 14px; background: var(--brand-bg); border-radius: 8px; line-height: 1.7; }
+.caliber { margin: 12px 0; }
+.caliber p { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
 .month { display: flex; gap: 8px; align-items: center; }
 .month input { padding: 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--ink); }
 .report { margin-top: 16px; }

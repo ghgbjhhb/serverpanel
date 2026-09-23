@@ -7,7 +7,11 @@
       <el-button type="primary" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
     </template>
   </PageHead>
-  <p class="notice">视图只包含：ID、名称、镜像、状态、健康、启动时间、重启次数、端口映射与 docker stats 资源行。不包含容器环境变量、命令、挂载与标签等敏感字段。</p>
+  <el-collapse class="caliber">
+    <el-collapse-item title="视图范围说明" name="scope">
+      <p>只读快照：ID、名称、镜像、状态、健康、启动时间、重启次数、端口映射与资源行。不含环境变量、启动命令、挂载与标签等敏感字段。</p>
+    </el-collapse-item>
+  </el-collapse>
   <div v-if="dockerProblem !== 'other' && error" class="dockact">
     <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
     <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
@@ -163,6 +167,8 @@ onUnmounted(() => { generation++; controller?.abort(); listController.abort(); }
 </script>
 <style scoped>
 .notice { padding: 14px; background: var(--brand-bg); border-radius: 8px; line-height: 1.7; }
+.caliber { margin-top: 12px; }
+.caliber p { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
 .dockact { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 .table-wrap { margin-top: 16px; overflow-x: auto; }
 .mono { font-family: monospace; font-size: 12px; }

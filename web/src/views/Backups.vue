@@ -15,7 +15,11 @@
       </template></el-table-column>
     </el-table>
     <el-empty v-if="!loading && !rows.length" description="暂无快照" />
-    <p class="muted">这是面板自己的数据库快照，不是某台服务器的磁盘备份。恢复先校验完整性并生成安全快照，再暂存，重启时原子替换 panel.db。自动备份默认关闭，可在维护设置配置；保留上限只作用于本模块创建的自动快照，不会清理手动 / 已有快照。</p>
+    <el-collapse class="caliber">
+      <el-collapse-item title="备份机制说明" name="how">
+        <p>恢复先校验完整性并生成安全快照，重启时原子替换 panel.db。自动备份默认关闭；保留上限只清理本模块的自动快照，不动手动快照。</p>
+      </el-collapse-item>
+    </el-collapse>
   </div>
 </template>
 <script setup lang="ts">
@@ -80,4 +84,6 @@ onMounted(load);
 
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
+.caliber { margin-top: 12px; }
+.caliber p { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
 </style>

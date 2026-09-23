@@ -24,9 +24,9 @@
           <el-button link size="small" class="renbtn" title="重命名" @click.stop="startRename(row)">✎</el-button>
         </template>
       </el-table-column>
-      <el-table-column prop="group" label="分组" width="100" />
-      <el-table-column prop="ipv4" label="IP" />
-      <el-table-column prop="os" label="系统" />
+      <el-table-column prop="group" label="分组" width="100" show-overflow-tooltip />
+      <el-table-column label="IP" min-width="130"><template #default="{ row }"><span class="nowrap">{{ row.ipv4 || '—' }}</span></template></el-table-column>
+      <el-table-column prop="os" label="系统" min-width="120" show-overflow-tooltip />
       <el-table-column label="CPU" width="140">
         <template #default="{ row }"><Meter :val="cpuOf(row)" /></template>
       </el-table-column>
@@ -40,21 +40,19 @@
         </template>
       </el-table-column>
     </el-table>
-    <p class="muted">点一行进入该机器。</p>
   </div>
   <el-dialog v-model="showAdd" title="添加服务器" width="440px">
     <el-form :model="form" label-width="64px">
       <el-form-item label="名称"><el-input v-model="form.name" :placeholder="nameHint" maxlength="60" show-word-limit clearable /></el-form-item>
       <el-form-item label="分组"><el-input v-model="form.group" placeholder="可选，如 生产 / 测试" maxlength="40" clearable /></el-form-item>
     </el-form>
-    <p class="muted">名称可随时在列表或详情页修改，不影响 Agent 连接。</p>
     <template #footer>
       <el-button @click="showAdd = false">取消</el-button>
       <el-button type="primary" :loading="adding" @click="confirmAdd">生成接入命令</el-button>
     </template>
   </el-dialog>
   <el-dialog v-model="show" title="一键接入命令" width="560px">
-    <p class="muted">去目标服务器以 root 执行，有效期至 Agent 上线（Token 可随时重置）：</p>
+    <p class="muted">去目标机以 root 执行：</p>
     <el-input v-model="cmd" type="textarea" :rows="3" readonly />
     <template #footer>
       <el-button @click="copy">复制命令</el-button>
@@ -189,6 +187,7 @@ onUnmounted(() => { window.clearInterval(clock); });
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .click-rows :deep(.el-table__row) { cursor: pointer; }
+.nowrap { white-space: nowrap; }
 .nm { cursor: pointer; font-weight: 500; }
 .nm:hover { color: var(--brand); text-decoration: underline; }
 .renbtn { opacity: 0; margin-left: 2px; vertical-align: middle; }

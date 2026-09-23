@@ -9,7 +9,6 @@
         <el-form-item label="每日时间"><el-time-select v-model="cfg.backup_time" start="00:00" step="00:01" end="23:59" :clearable="false" /> <span class="muted">Master 时区 {{ timezone }}；巡检约每 10 分钟执行一次</span></el-form-item>
         <el-form-item label="自动快照保留上限"><el-input-number v-model="cfg.backup_keep" :min="1" :max="365" /></el-form-item>
       </el-form>
-      <p class="muted">仅清理本维护模块创建并明确标记的自动快照。手动快照、恢复前安全快照和已有备份永不自动清理。降低上限在下一次自动快照成功后生效。</p>
       <p>最近自动备份日期 {{ cfg.last_backup_day || '尚未执行' }}</p>
     </div>
     <div class="card">
@@ -24,7 +23,7 @@
         </el-form-item>
       </el-form>
       <p>上次推送：<template v-if="offsiteLastAt">{{ fmtTime(offsiteLastAt) }} · </template><template v-if="offsiteLastAt !== null">{{ offsiteLastOk ? '成功' : '失败' }}</template><template v-else>尚未推送</template></p>
-      <p class="muted">用 rclone 推送每日自动快照（目标支持对象存储/SFTP/本机另一块盘）。要求 Master 主机已安装 rclone 且已用 `rclone config` 配好对应远端；远端保留策略自行管理（面板不做远端清理）。推送失败不影响本地备份。</p>
+      <p class="muted">需 Master 主机装好 rclone 并配好远端；推送失败不影响本地备份。</p>
     </div>
     <div class="card">
       <h3>通知通道（触发与恢复）</h3>
@@ -35,7 +34,7 @@
         <el-form-item label="Bot token"><el-input v-model="secrets.telegram_token" type="password" autocomplete="new-password" :placeholder="tokenConfigured ? '已配置；留空保留' : '未配置'" /><el-checkbox v-model="secrets.clear_telegram_token">显式清除 token</el-checkbox></el-form-item>
         <el-form-item label="Chat ID"><el-input v-model="secrets.telegram_chat_id" type="password" autocomplete="new-password" :placeholder="chatConfigured ? '已配置；留空保留' : '未配置'" /><el-checkbox v-model="secrets.clear_telegram_chat">显式清除 Chat ID</el-checkbox></el-form-item>
       </el-form>
-      <p class="muted">凭据不回显；保存空值保留原值。清除前请关闭对应通道。保存不会发送测试消息；旧设置页的 Webhook 不会自动启用。请只配置可信接收地址。</p>
+      <p class="muted">凭据不回显，空值保留原值；请只配置可信接收地址。</p>
     </div>
     <div class="card">
       <h3>Master 本地自监控（只读）</h3>
@@ -46,7 +45,6 @@
       <p>证书路径 <code>{{ health.cert_path || '未配置（反向代理终止 TLS 时属正常）' }}</code></p>
       <p>证书状态 {{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
       <p>数据磁盘 <code>{{ health.disk_path }}</code> · 已用 {{ health.disk_percent == null ? '无法读取' : health.disk_percent.toFixed(1) + '%' }}</p>
-      <p class="muted">路径由 Master 启动参数提供，页面不能修改；仅解析公开证书，不读取私钥、不续签、不探测外部网络。</p>
     </div>
     <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存维护设置</el-button>
     <el-button :disabled="loading" @click="load">刷新状态</el-button>
@@ -59,7 +57,6 @@
         <el-table-column label="结果"><template #default="{ row }">{{ row.success ? '已发送' : '发送失败' }}</template></el-table-column>
         <el-table-column label="时间"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
       </el-table>
-      <p class="muted">仅记录通道、事件和结果，不记录 URL、token 或响应正文。通道关闭时不发送，也不生成发送记录。</p>
     </div>
   </div>
 </template>

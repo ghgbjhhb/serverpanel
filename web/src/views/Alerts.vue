@@ -40,7 +40,6 @@
     <el-empty v-if="!loading && !rows.length" description="没有告警" />
     <el-pagination v-if="total > size" :current-page="page" :page-size="size" :total="total"
       layout="prev, pager, next" style="margin-top:12px;justify-content:flex-end" @current-change="goto" />
-    <p class="muted">确认只表示已知晓，不代表指标恢复；真正恢复后才记录恢复日期。Webhook / Telegram 触发及恢复通知在维护设置中配置，默认关闭。Master 磁盘与证书只读巡检也在此显示。</p>
   </div>
   <div class="card" style="margin-top:14px">
     <h3>告警规则（全局阈值）</h3>
@@ -48,20 +47,18 @@
       <el-form-item label="CPU %"><el-input-number v-model="cfg.cpu_warn" :min="1" :max="100" /></el-form-item>
       <el-form-item label="内存 %"><el-input-number v-model="cfg.mem_warn" :min="1" :max="100" /></el-form-item>
       <el-form-item label="磁盘 %"><el-input-number v-model="cfg.disk_warn" :min="1" :max="100" /></el-form-item>
-      <el-form-item label="去抖次数">
+      <el-form-item label="去抖次数" title="连续 N 次超限才告警、连续 N 次恢复才解除">
         <el-input-number v-model="cfg.alert_streak" :min="1" :max="10" />
-        <span class="muted" style="margin-left:8px">连续 N 次超限才告警、连续 N 次恢复才解除</span>
       </el-form-item>
-      <el-form-item label="证书阈值">
+      <el-form-item label="证书阈值(天)" title="站点证书剩余天数低于此值告警">
         <el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" />
-        <span class="muted" style="margin-left:8px">站点证书剩余天数低于此值告警</span>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" :loading="cfgBusy" @click="saveCfg">保存规则</el-button>
         <el-button :disabled="!!mutedUntil" @click="setMute(hoursFromNow(2))">静默 2 小时</el-button>
       </el-form-item>
     </el-form>
-    <p class="muted">保存后对全部机器生效；回落 5 个点自动恢复。做运维（重启/换线）前点「静默 2 小时」可避免告警轰炸。</p>
+    <p class="muted">保存后对全部机器生效；运维前可「静默 2 小时」防轰炸。</p>
   </div>
 </template>
 <script setup lang="ts">
