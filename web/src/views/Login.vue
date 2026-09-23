@@ -13,6 +13,14 @@
         </el-input>
         <p class="muted" style="font-size:12px">此账户已开启两步验证：输入验证器动态码（每个码只能用一次）。</p>
       </template>
+      <!-- 多次失败后服务端要求验证码：图形 4 位，点图可换一张 -->
+      <template v-if="captchaRequired">
+        <div class="caprow">
+          <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" style="margin-top:12px" @keyup.enter="go" />
+          <img v-if="captchaSVG" :src="captchaSVG" alt="验证码" title="看不清？点我换一张" @click="loadCaptcha" />
+        </div>
+        <p class="muted" style="font-size:12px">近期失败较多，请输入验证码后再试。</p>
+      </template>
       <el-button type="primary" :loading="loading" @click="go" style="width:100%;margin-top:16px">登录</el-button>
       <p v-if="err" class="err">{{ err }}</p>
     </div>
@@ -31,6 +39,18 @@ const otp = ref("");
 const loading = ref(false);
 const err = ref("");
 const otpRequired = ref(false);
+const captchaRequired = ref(false);
+const captchaId = ref("");
+const captchaSVG = ref("");
+const captcha = ref("");
+async function loadCaptcha() {
+  try {
+    const { data } = await api.get("/captcha");
+    captchaId.value = data.id || "";
+    captchaSVG.value = data.svg || "";
+    captcha.value = "";
+  } catch { /* ignore：提交时服务端会再提示 */ }
+}
 onMounted(() => {
   if (sessionStorage.getItem("auth_expired")) {
     err.value = "登录已过期，请重新登录";
@@ -41,7 +61,10 @@ async function go() {
   if (!username.value.trim() || !password.value) { err.value = "请输入用户名和密码"; return; }
   loading.value = true; err.value = "";
   try {
-    const { data } = await api.post("/login", { username: username.value.trim(), password: password.value, otp: otp.value.trim() });
+    const { data } = await api.post("/login", {
+      username: username.value.trim(), password: password.value,
+      otp: otp.value.trim(), captcha_id: captchaId.value, captcha: captcha.value.trim(),
+    });
     localStorage.setItem("token", data.token);
     localStorage.setItem("username", data.username || username.value);
     if (data.must_change) localStorage.setItem("must_change", "1");
@@ -49,7 +72,11 @@ async function go() {
     ElMessage.success("登录成功");
     router.push(data.must_change ? "/settings" : "/");
   } catch (e: any) {
-    if (e.response?.status === 429) {
+    if (e.response?.data?.code === "captcha_required") {
+      captchaRequired.value = true;
+      err.value = "请先完成验证码";
+      loadCaptcha();
+    } else if (e.response?.status === 429) {
       err.value = "尝试过多，请一分钟后重试";
     } else if (e.response?.data?.mfa_required) {
       // 密码正确但账户开了 2FA：此刻才亮出验证码框。
@@ -68,4 +95,6 @@ async function go() {
 .box { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 36px 40px; width: 360px; box-shadow: 0 12px 40px #4f46e514; }
 .box h1 { margin: 0; font-size: 22px; }
 .err { color: var(--bad); font-size: 13px; }
+.caprow { display: flex; gap: 8px; align-items: center; }
+.caprow img { height: 40px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; margin-top: 12px; }
 </style>

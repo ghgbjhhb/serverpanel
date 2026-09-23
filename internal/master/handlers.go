@@ -20,6 +20,8 @@ func (a *App) handleLogin(c *gin.Context) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		OTP string `json:"otp"`
+		CaptchaID string `json:"captcha_id"`
+		Captcha   string `json:"captcha"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
@@ -33,14 +35,23 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, retry in a minute"})
 		return
 	}
+	// 失败 ≥3 次后必须附带有效验证码（防字典爆破；成功一次即清零，不锁死正常用户）。
+	ip := c.ClientIP()
+	if loginFailCount(ip, in.Username) >= captchaFailNeed && !consumeCaptcha(in.CaptchaID, in.Captcha) {
+		recordLoginFail(ip, in.Username)
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "captcha required", "code": "captcha_required"})
+		return
+	}
 	var u User
 	if err := a.DB.Where("username = ?", in.Username).First(&u).Error; err != nil {
 		// 不存在的用户名也跑一次完整 bcrypt：否则“用户不存在”回包明显更快，可定时枚举账号。
 		CheckPassword(dummyPasswordHash, in.Password)
+		recordLoginFail(ip, in.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}
 	if u.Status != "active" || !CheckPassword(u.PasswordHash, in.Password) {
+		recordLoginFail(ip, in.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
 		return
 	}
@@ -58,9 +69,11 @@ func (a *App) handleLogin(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		recordLoginFail(ip, in.Username)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials or verification code"})
 		return
 	}
+	clearLoginFail(ip, in.Username)
 	a.sessionResponse(c, &u, gin.H{"username": u.Username})
 }
 

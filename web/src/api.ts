@@ -47,7 +47,15 @@ api.interceptors.request.use((cfg) => {
 });
 
 api.interceptors.response.use(
-  (r) => r,
+  (r) => {
+    // 滑动续期：后端在 token 过半衰期时顺手换新，前端写回 localStorage。
+    // 无操作则无新 token，4 小时后自然过期（前端 15s 轮询算活跃）。
+    const fresh = r.headers?.["x-refresh-token"];
+    if (typeof fresh === "string" && fresh) {
+      try { localStorage.setItem("token", fresh); } catch { /* ignore */ }
+    }
+    return r;
+  },
   (e) => {
     if (e.response?.status === 401 && location.pathname !== "/login") {
       localStorage.removeItem("token");

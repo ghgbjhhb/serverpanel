@@ -164,6 +164,7 @@ func (a *App) Router() *gin.Engine {
 
 	api := r.Group("/api/v1")
 	api.POST("/login", a.handleLogin)
+	api.GET("/captcha", a.handleCaptcha)
 	authed := api.Group("", a.requireJWT())
 	a.RegisterMaintenanceRoutes(authed)
 	a.RegisterMFARoutes(authed)
@@ -293,6 +294,7 @@ func (a *App) corsMiddleware() gin.HandlerFunc {
 		}
 		c.Header("Access-Control-Allow-Origin", origin)
 		c.Header("Vary", "Origin")
+		c.Header("Access-Control-Expose-Headers", "X-Refresh-Token")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
 		c.Header("Access-Control-Max-Age", "86400")
@@ -392,6 +394,13 @@ func (a *App) requireJWT() gin.HandlerFunc {
 		c.Set("uid", u.ID)
 		c.Set("uname", u.Username)
 		c.Set("token_version", cl.TokenVersion)
+		// 滑动续期：活跃会话在剩余不足半衰期时顺手换新 token（X-Refresh-Token 头，前端拦截器写回）。
+		// 原理：有请求=人在用→续；长期无请求→自然过期。吊销语义不变（version 对不上照样 401）。
+		if cl.ExpiresAt != nil && a.Cfg.TokenTTL > 0 && time.Until(cl.ExpiresAt.Time) < a.Cfg.TokenTTL/2 {
+			if fresh, err := SignJWT(a.Cfg.JWTSecret, u.ID, u.Username, a.Cfg.TokenTTL, u.TokenVersion); err == nil {
+				c.Header("X-Refresh-Token", fresh)
+			}
+		}
 		if u.MustChange {
 			allowed := (c.Request.Method == "GET" && c.FullPath() == "/api/v1/me") ||
 				(c.Request.Method == "POST" && c.FullPath() == "/api/v1/password") || mfaRequiredPath(c.Request.Method, c.FullPath())

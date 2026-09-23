@@ -42,11 +42,12 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 
 | 文件 | 职责 |
 |---|---|
-| server.go | App 装配、gin 路由总表、metrics 异步落库队列（单 worker）、JWT/审计/CORS/PublicBase/可信反代 |
+| server.go | App 装配、gin 路由总表、metrics 异步落库队列（单 worker）、JWT 中间件（滑动续期半衰期换新头）、审计中间件、CORS/PublicBase/可信反代 |
 | hub.go | 在线 Agent 注册表、下行发送、终端 fanout（termSubs）+ 日志 fanout、live 指标内存快照 |
 | rendezvous.go | exec/下发回执槽（pending map + 结果保留复用 + TTL 回收 + 节流，满 1024 报 429） |
 | agent_ws.go | Agent 长连接（token 认证、register/heartbeat/metrics 处理）、浏览器终端/日志 WS 中继 |
-| handlers.go | 登录、服务器增查改（POST/PATCH/GET）、指标查询（降采样 360 点）、审计分页；含 `handlePatchServer` 部分更新 |
+| handlers.go | 登录（含验证码门 + 定时对齐）、服务器 CRUD、指标查询（降采样 360 点）、审计分页 |
+| captcha.go | SVG 验证码签发/一次焚毁 + 登录失败计数（3 次后强制） |
 | servers_admin.go | 删除服务器（显式 confirm + 事务清 11 类关联 + 内存去抖清理 + 踢连接）；PATCH 已搬至 handlers.go |
 | sync.go | Agent 重连重推：firewall/realm/frp/watchlist 全量下发，解 offline 误告警（旧索引漏记） |
 | auth.go | bcrypt、JWT 签发/校验、安装 token 生成与常量时间比对 |
@@ -94,7 +95,8 @@ internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-
 | GET /api/v1/version | master/agent/protocol/build 四版本 |
 | GET /install-agent.sh · /install-master.sh | 一键安装脚本（{{BASE}} 预填） |
 | GET /dl/:name | 白名单二进制/脚本下载（downloads/ 或 release/） |
-| POST /api/v1/login | 登录（限流 IP+账号，MFA 可选） |
+| POST /api/v1/login | 登录（限流 IP+账号，失败 3 次后要验证码，MFA 可选） |
+| GET /api/v1/captcha | 验证码 SVG（公开接口，自带限流） |
 | GET /me · POST /password | 账户信息 / 改密 |
 | GET·PUT /settings | 阈值/frps/webhook 设置 |
 | GET·POST /alerts · POST /alerts/:id/ack | 告警列表/确认 |
