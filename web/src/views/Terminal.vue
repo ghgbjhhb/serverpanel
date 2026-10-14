@@ -42,57 +42,152 @@
       <el-button type="primary" @click="save">保存</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="showShare" title="远程链接（给 AI 的临时执行入口）" width="640px">
-    <el-form :model="shareForm" label-width="76px">
-      <el-form-item label="备注"><el-input v-model="shareForm.label" maxlength="30" placeholder="如：给AI排障" /></el-form-item>
-      <el-form-item label="有效期">
-        <el-select v-model="shareForm.ttl" style="width:150px">
-          <el-option :value="900" label="15 分钟" />
-          <el-option :value="3600" label="1 小时" />
-          <el-option :value="86400" label="24 小时" />
-          <el-option :value="-1" label="自定义…" />
-        </el-select>
-        <el-input-number v-if="shareForm.ttl === -1" v-model="shareForm.customTTL" :min="60" :max="86400" style="margin-left:8px" />
-        <span v-if="shareForm.ttl === -1" class="muted" style="margin-left:6px">秒（60~86400）</span>
+  <el-dialog v-model="showShare" title="给 AI 的临时远程链接" width="600px" class="share-dialog">
+    <el-form :model="shareForm" label-position="top" class="share-form">
+      <el-form-item label="备注说明">
+        <el-input v-model="shareForm.label" maxlength="30" placeholder="如：给 AI 排障诊断（选填）" clearable />
       </el-form-item>
-      <el-form-item label="使用次数">
-        <el-input-number v-model="shareForm.maxUses" :min="0" :max="100000" />
-        <span class="muted" style="margin-left:6px">0 = 不限次数</span>
-      </el-form-item>
+      <div class="form-row-compact">
+        <el-form-item label="有效期" class="compact-item">
+          <div class="ttl-wrap">
+            <el-select v-model="shareForm.ttl" style="width: 140px">
+              <el-option :value="900" label="15 分钟" />
+              <el-option :value="3600" label="1 小时" />
+              <el-option :value="86400" label="24 小时" />
+              <el-option :value="-1" label="自定义…" />
+            </el-select>
+            <el-input-number
+              v-if="shareForm.ttl === -1"
+              v-model="shareForm.customTTL"
+              :min="60"
+              :max="86400"
+              controls-position="right"
+              style="width: 120px; margin-left: 8px"
+            />
+            <span v-if="shareForm.ttl === -1" class="muted" style="margin-left: 6px">秒</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="允许执行次数" class="compact-item">
+          <div class="uses-wrap">
+            <el-input-number
+              v-model="shareForm.maxUses"
+              :min="0"
+              :max="100000"
+              controls-position="right"
+              style="width: 130px"
+            />
+            <span class="muted" style="margin-left: 8px; font-size: 12px">0 = 不限</span>
+          </div>
+        </el-form-item>
+      </div>
     </el-form>
-    <el-button type="primary" :loading="creating" @click="createShare">生成链接</el-button>
-    <div v-if="shareResult" class="sresult">
-      <p class="warnline">链接明文只显示这一次，复制后发给 AI，刷新也找不回。</p>
-      <div class="srow"><span>执行地址</span><el-input :model-value="shareResult.exec_url" readonly /><el-button size="small" @click="copyStr(shareResult.exec_url)">复制</el-button></div>
-      <div class="srow"><span>探测地址</span><el-input :model-value="shareResult.info_url" readonly /><el-button size="small" @click="copyStr(shareResult.info_url)">复制</el-button></div>
-      <p class="muted">AI 调用示例（SSE 实时流，-N 不缓冲；先 GET 探测地址确认有效再 POST 命令）：</p>
-      <pre class="scurl">{{ curlExample }}</pre>
-      <el-button size="small" @click="copyStr(curlExample)">复制 curl</el-button>
-      <el-button size="small" type="primary" plain @click="copyStr(aiGuide)">复制 AI 使用说明</el-button>
+
+    <div class="gen-btn-wrap">
+      <el-button type="primary" :loading="creating" @click="createShare" style="width: 100%; height: 38px; font-weight: 500">
+        生成临时链接
+      </el-button>
     </div>
-    <el-divider />
-    <div><strong>已有链接</strong><span class="muted">（明文不存库，只展示元数据；不用了就撤销）</span></div>
-    <el-table :data="shareLinks" size="small" style="margin-top:8px">
-      <el-table-column prop="label" label="备注" min-width="110" />
-      <el-table-column prop="expires_at" label="过期" min-width="150" :formatter="fmtExp" />
-      <el-table-column label="已用/限次" width="100" :formatter="fmtUses" />
-      <el-table-column label="状态" width="80" :formatter="fmtShareState" />
-      <el-table-column label="操作" width="80">
-        <template #default="sp"><el-button link type="danger" size="small" @click="revokeShare(sp.row)">撤销</el-button></template>
-      </el-table-column>
-    </el-table>
-    <el-empty v-if="!shareLinks.length" description="暂无链接" />
+
+    <!-- 生成结果卡片：一键复制给 AI + 折叠预览 -->
+    <div v-if="shareResult" class="share-card">
+      <div class="share-card-header">
+        <div class="share-card-title">
+          <Bot :size="18" class="icon-bot" />
+          <span>临时授权已就绪</span>
+        </div>
+        <div class="share-meta-badges">
+          <el-tag size="small" type="success" effect="plain">
+            至 {{ fmtExp({ expires_at: shareResult.expires_at } as any) }}
+          </el-tag>
+          <el-tag size="small" type="info" effect="plain">
+            {{ shareResult.max_uses === 0 ? '不限次数' : `限 ${shareResult.max_uses} 次` }}
+          </el-tag>
+        </div>
+      </div>
+
+      <div class="share-actions">
+        <el-button type="primary" size="large" class="copy-main-btn" @click="copyStr(aiGuide)">
+          <Copy :size="17" style="margin-right: 6px" />
+          一键复制给 AI（含完整执行链接与使用方法）
+        </el-button>
+      </div>
+
+      <div class="share-sub-actions">
+        <el-button link size="small" @click="copyStr(shareResult.exec_url)">仅复制执行链接</el-button>
+        <span class="divider-dot">·</span>
+        <el-button link size="small" @click="copyStr(shareResult.info_url)">仅复制探测链接</el-button>
+        <span class="divider-dot">·</span>
+        <el-button link size="small" @click="showPreview = !showPreview">
+          {{ showPreview ? '收起说明详情' : '展开查看说明' }}
+          <ChevronUp v-if="showPreview" :size="14" style="margin-left: 2px" />
+          <ChevronDown v-else :size="14" style="margin-left: 2px" />
+        </el-button>
+      </div>
+
+      <el-collapse-transition>
+        <div v-if="showPreview" class="preview-box">
+          <div class="preview-label">复制给 AI 的完整指令内容：</div>
+          <el-input
+            type="textarea"
+            :model-value="aiGuide"
+            readonly
+            :rows="8"
+            class="preview-textarea"
+          />
+        </div>
+      </el-collapse-transition>
+    </div>
+
+    <el-divider style="margin: 20px 0 16px" />
+
+    <!-- 历史已生成链接列表 -->
+    <div class="share-history-section">
+      <div class="share-history-title">
+        <span>已有链接</span>
+        <span v-if="shareLinks.length" class="count-badge">{{ shareLinks.length }}</span>
+      </div>
+      <el-table :data="shareLinks" size="small" class="share-table" max-height="240px">
+        <el-table-column prop="label" label="备注" min-width="110">
+          <template #default="{ row }">
+            {{ row.label || '无备注' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="expires_at" label="有效期至" min-width="140" :formatter="fmtExp" />
+        <el-table-column label="已用/限次" width="95" :formatter="fmtUses" />
+        <el-table-column label="状态" width="85">
+          <template #default="{ row }">
+            <el-tag size="small" :type="getShareStatusType(row)" effect="light">
+              {{ fmtShareState(row) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="65" align="center">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :disabled="!!row.revoked_at || new Date(row.expires_at).getTime() < Date.now()"
+              @click="revokeShare(row)"
+            >撤销</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!shareLinks.length" description="暂无历史链接" :image-size="60" style="padding: 16px 0" />
+    </div>
   </el-dialog>
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
+import { Bot, ChevronDown, ChevronUp, Copy } from "lucide-vue-next";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { api, copyText, errMsg, fmtTime, wsTerminalURL } from "../api";
 import { createShareLink, listShareLinks, revokeShareLink } from "../api";
 import type { ShareLink, ShareLinkCreated } from "../api";
+import type { Server } from "../types";
 import "@xterm/xterm/css/xterm.css";
 defineOptions({ name: "ServerTerminal" });
 // 常用命令：本机 localStorage，各机器通用；备注必填方便辨认。
@@ -146,6 +241,7 @@ const route = useRoute();
 const blocked = ref(false);
 const connected = ref(false);
 const isFullscreen = ref(false);
+const serverInfo = ref<Server | null>(null);
 let term: Terminal | null = null;
 let ws: WebSocket | null = null;
 let fit: FitAddon | null = null;
@@ -225,6 +321,7 @@ async function open() {
   opened = true;
   try {
     const { data } = await api.get(`/servers/${route.params.id}`);
+    serverInfo.value = data;
     if (data.status !== "online") { blocked.value = true; return; }
     shareCap.value = !!data.capabilities?.exec_stream;
   } catch { blocked.value = true; return; }
@@ -312,52 +409,124 @@ function retry() {
 // shareCap 老 Agent（<0.6.0）不懂 exec_stream，按钮禁用并提示升级。
 const shareCap = ref(true);
 const showShare = ref(false);
+const showPreview = ref(false);
 const creating = ref(false);
 const shareForm = ref({ label: "", ttl: 3600, customTTL: 3600, maxUses: 0 });
 const shareLinks = ref<ShareLink[]>([]);
 const shareResult = ref<ShareLinkCreated | null>(null);
-const curlExample = computed(() => shareResult.value
-  ? `echo {"command":"uname -a"} > body.json\ncurl -N -X POST "${shareResult.value.exec_url}" -H "Content-Type: application/json" --data-binary @body.json`
-  : "");
-// 一键复制给 AI 的整段说明：链接 + 调用规约 + 有效期（过期时间自动填好）。
+
+// 一键复制给 AI 的完整指令与规约说明（带有效期的完整结构化 Prompt）
 const aiGuide = computed(() => {
   const r = shareResult.value;
   if (!r) return "";
+  const srv = serverInfo.value;
+  const srvName = srv?.name || (route.params.id as string);
+  const srvIP = srv?.ipv4 || srv?.hostname || "";
+  const maxUsesStr = r.max_uses === 0 ? "不限次数" : `${r.max_uses} 次`;
+  const expireStr = fmtTime(r.expires_at);
+
   return [
-    `服务器临时访问授权（有效期至 ${fmtTime(r.expires_at)}，过期即焚，不要外传）：`,
-    "",
-    "1. 先探测有效性：",
-    `   GET ${r.info_url}`,
-    `   返回 {"server_name","expires_at","uses_left"}，404 = 已失效别再试。`,
-    "",
-    "2. 执行命令（以 root 身份，谨慎操作；one-shot：export/cd 只在本次内有效，多步用 && 或 ; 连写）：",
-    `   POST ${r.exec_url}`,
-    `   Body: {"command":"uname -a","timeout_seconds":30}（timeout 5..60s 可选，缺省 30s）`,
-    `   返回 SSE 流：event: ready（建连）→ event: chunk 多条 {"seq":1,"data":"片段"}（seq 自增，按序拼接）→ event: done {"exit":0,"err":"","signal":"","truncated":false,"bytes":123,"limit":262144,"duration_ms":456}。`,
-    "   curl（Linux/macOS）：",
-    `   curl -N -X POST "${r.exec_url}" -H "Content-Type: application/json" --data-binary @body.json`,
-    `   body.json 内容：{"command":"uname -a"}`,
-    "   PowerShell（curl.exe 引号坑多，用文件传参）：",
-    `   @{command="uname -a"} | ConvertTo-Json | Out-File -Encoding utf8 body.json`,
-    `   Invoke-RestMethod -Method Post -Uri "${r.exec_url}" -ContentType "application/json" -InFile body.json`,
-    "   Python：",
-    `   import json, urllib.request`,
-    `   req = urllib.request.Request("${r.exec_url}", data=json.dumps({"command":"uname -a"}).encode(), headers={"Content-Type":"application/json"})`,
-    `   for line in urllib.request.urlopen(req): print(line.decode().rstrip())`,
-    "",
-    "3. 单命令输出上限 256KB（截断即 truncated:true + bytes/limit）；exit 非零看 err；环境已脱敏（*TOKEN*/*SECRET*/密码类变量不可见），别指望 env 里找凭证。",
+    `# 远程 Linux 服务器临时执行权限（供 AI 自动化调用）`,
+    ``,
+    `你已获得目标服务器【${srvName}】的临时执行控制权限，可通过 HTTP API 直接在目标服务器上运行 Shell 命令。请仔细阅读以下调用规约与代码示例：`,
+    ``,
+    `---`,
+    ``,
+    `### 一、权限与环境说明`,
+    `1. 目标服务器：${srvName}${srvIP ? ` (${srvIP})` : ""}`,
+    `2. 执行身份：root 用户身份（全权执行，操作不可逆，请谨防高危命令）。`,
+    `3. 授权有效期：至 ${expireStr}（过期后请求将被自动拒绝）。`,
+    `4. 可用次数：${maxUsesStr}。`,
+    `5. 会话机制：One-Shot 进程。每次 POST 均为全新独立的临时子进程。cd 目录变更或 export 环境变量不会在多次请求间持久保留！多步操作请使用 && 或 ; 连接（例如：cd /opt && ls -la）。`,
+    `6. 输出大小限制：单次命令回显上限 256KB（超限截断，返回 truncated: true）。`,
+    `7. 环境安全脱敏：系统已安全脱敏，所有包含 *TOKEN*、*SECRET*、*PASSWORD*、*KEY* 等敏感字眼的环境变量均已被剥离，请勿依赖 env 探测面板凭据。`,
+    ``,
+    `---`,
+    ``,
+    `### 二、API 接口定义`,
+    ``,
+    `#### 1. 存活与有效性探测 (GET)`,
+    `- 接口地址：${r.info_url}`,
+    `- 请求方法：GET`,
+    `- 作用说明：在下发任务前探测当前 Token 是否有效以及剩余可用次数。`,
+    `- 响应格式 (JSON)：`,
+    `  {"server_id":"${route.params.id}","server_name":"${srvName}","expires_at":"${r.expires_at}","uses_left":${r.max_uses === 0 ? -1 : r.max_uses}}`,
+    `  (注: uses_left 为 -1 表示不限次数；若返回 HTTP 404 或 401 表示该授权已过期、用尽或被撤销，请立即停止请求并向用户汇报)`,
+    ``,
+    `#### 2. 命令执行接口 (POST - SSE 流式响应)`,
+    `- 接口地址：${r.exec_url}`,
+    `- 请求方法：POST`,
+    `- 请求头：Content-Type: application/json`,
+    `- 请求体结构 (JSON)：`,
+    `  {`,
+    `    "command": "uname -a",      // [必填] 待执行的 shell 命令行`,
+    `    "timeout_seconds": 30       // [可选] 命令超时时间(秒)，范围 5~60，缺省为 30`,
+    `  }`,
+    `- 响应协议：Server-Sent Events (SSE) 事件流 (text/event-stream)`,
+    `  * event: ready -> 连接建立就绪`,
+    `  * event: chunk -> 实时回显片段，数据格式为 {"seq": 1, "data": "片段内容..."}（seq 自增，需按序累加拼接完整回显）`,
+    `  * event: done  -> 执行结束，数据格式为 {"exit": 0, "err": "", "signal": "", "truncated": false, "bytes": 123, "duration_ms": 45}`,
+    `    - exit: 进程退出码（0 表示成功，非 0 表示命令执行异常）`,
+    `    - err: 错误原因描述（如超时 kill 会提示 timed out）`,
+    `    - truncated: 输出是否超过 256KB 阈值`,
+    ``,
+    `---`,
+    ``,
+    `### 三、直接可运行的代码调用示例`,
+    ``,
+    `#### 【cURL 命令行（Linux / macOS / Git Bash）】`,
+    `# 务必添加 -N / --no-buffer 禁用缓冲以接收流式输出`,
+    `curl -N -X POST "${r.exec_url}" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"command": "uname -a", "timeout_seconds": 30}'`,
+    ``,
+    `#### 【Python 3 脚本（标准库，无外部依赖）】`,
+    `import json`,
+    `import urllib.request`,
+    ``,
+    `exec_url = "${r.exec_url}"`,
+    `payload = json.dumps({"command": "uname -a", "timeout_seconds": 30}).encode("utf-8")`,
+    `req = urllib.request.Request(exec_url, data=payload, headers={"Content-Type": "application/json"})`,
+    ``,
+    `print(">>> 执行中...")`,
+    `with urllib.request.urlopen(req) as resp:`,
+    `    for raw_line in resp:`,
+    `        line = raw_line.decode("utf-8", errors="replace").rstrip("\\r\\n")`,
+    `        if line.startswith("data: "):`,
+    `            try:`,
+    `                msg = json.loads(line[6:])`,
+    `                if "data" in msg:`,
+    `                    print(msg["data"], end="", flush=True)`,
+    `                elif "exit" in msg:`,
+    `                    print(f"\\n>>> 执行完毕 (exit={msg['exit']}, 耗时={msg.get('duration_ms')}ms)")`,
+    `            except Exception:`,
+    `                pass`,
+    ``,
+    `#### 【Windows PowerShell】`,
+    `$body = @{ command = "uname -a"; timeout_seconds = 30 } | ConvertTo-Json`,
+    `Invoke-RestMethod -Method Post -Uri "${r.exec_url}" -ContentType "application/json" -Body $body`,
   ].join("\n");
 });
-function openShare() {
+
+async function openShare() {
   shareResult.value = null;
+  showPreview.value = false;
   showShare.value = true;
+  if (!serverInfo.value) {
+    try {
+      const { data } = await api.get(`/servers/${route.params.id}`);
+      serverInfo.value = data;
+    } catch { /* ignore */ }
+  }
   void loadShares();
 }
+
 async function loadShares() {
   try {
     shareLinks.value = await listShareLinks(route.params.id as string);
   } catch { /* ignore */ }
 }
+
 async function createShare() {
   const ttl = shareForm.value.ttl === -1 ? shareForm.value.customTTL : shareForm.value.ttl;
   if (!ttl || ttl < 60 || ttl > 86400) { ElMessage.warning("有效期填 60~86400 秒"); return; }
@@ -366,18 +535,30 @@ async function createShare() {
     shareResult.value = await createShareLink(route.params.id as string, {
       label: shareForm.value.label.trim(), ttl_seconds: ttl, max_uses: shareForm.value.maxUses || 0,
     });
-    ElMessage.success("链接已生成，复制后发给 AI");
     void loadShares();
+    await nextTick();
+    if (await copyText(aiGuide.value)) {
+      ElNotification({
+        title: "已自动复制到剪贴板",
+        message: "临时链接与 AI 使用说明已生成并自动复制，可直接粘贴发给 AI！",
+        type: "success",
+        duration: 4500,
+      });
+    } else {
+      ElMessage.success("临时链接已生成，请点击一键复制发给 AI");
+    }
   } catch (e) {
     ElMessage.error(errMsg(e));
   } finally {
     creating.value = false;
   }
 }
+
 async function copyStr(s: string) {
-  if (await copyText(s)) ElMessage.success("已复制");
+  if (await copyText(s)) ElMessage.success("已复制到剪贴板");
   else ElMessage.error("复制失败，请手动选择复制");
 }
+
 async function revokeShare(row: ShareLink) {
   try {
     await ElMessageBox.confirm(`撤销远程链接「${row.label || row.id}」？AI 将立即无法使用。`, "确认撤销", { type: "warning", confirmButtonText: "撤销", cancelButtonText: "取消" });
@@ -390,17 +571,27 @@ async function revokeShare(row: ShareLink) {
     ElMessage.error(errMsg(e));
   }
 }
+
 function fmtExp(row: ShareLink): string {
   return fmtTime(row.expires_at);
 }
+
 function fmtUses(row: ShareLink): string {
   return `${row.used_count}/${row.max_uses === 0 ? "∞" : row.max_uses}`;
 }
+
 function fmtShareState(row: ShareLink): string {
   if (row.revoked_at) return "已撤销";
   if (new Date(row.expires_at).getTime() < Date.now()) return "已过期";
   if (row.max_uses > 0 && row.used_count >= row.max_uses) return "已用完";
   return "有效";
+}
+
+function getShareStatusType(row: ShareLink): "" | "success" | "warning" | "info" | "danger" {
+  if (row.revoked_at) return "danger";
+  if (new Date(row.expires_at).getTime() < Date.now()) return "info";
+  if (row.max_uses > 0 && row.used_count >= row.max_uses) return "warning";
+  return "success";
 }
 onMounted(open);
 onActivated(() => {
@@ -439,11 +630,124 @@ onUnmounted(() => {
 .conn-status .dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
 .conn-status.on { color: var(--ok); }
 .conn-status.on .dot { background: var(--ok); box-shadow: 0 0 6px rgba(22, 163, 74, 0.4); }
-.sresult { margin-top: 12px; border: 1px dashed var(--border); border-radius: 8px; padding: 10px 12px; }
-.warnline { color: #b54708; margin: 0 0 8px; }
-.srow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.srow > span { flex-shrink: 0; width: 64px; font-size: 13px; }
-.scurl { background: var(--term-bg); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+.share-dialog :deep(.el-dialog__body) {
+  padding-top: 8px;
+}
+.form-row-compact {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.compact-item {
+  flex: 1;
+  margin-bottom: 12px;
+}
+.ttl-wrap, .uses-wrap {
+  display: flex;
+  align-items: center;
+}
+.gen-btn-wrap {
+  margin-top: 2px;
+  margin-bottom: 4px;
+}
+.share-card {
+  margin-top: 14px;
+  background: var(--brand-bg);
+  border: 1px solid var(--brand);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.share-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.share-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--brand);
+}
+.icon-bot {
+  color: var(--brand);
+}
+.share-meta-badges {
+  display: flex;
+  gap: 6px;
+}
+.share-actions {
+  display: flex;
+  flex-direction: column;
+}
+.copy-main-btn {
+  width: 100%;
+  font-weight: 600;
+  font-size: 14px;
+  height: 42px;
+  letter-spacing: 0.3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25);
+}
+.share-sub-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.divider-dot {
+  color: var(--ink-3);
+  opacity: 0.5;
+}
+.preview-box {
+  margin-top: 4px;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+}
+.preview-label {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+.preview-textarea :deep(.el-textarea__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--surface);
+  color: var(--ink);
+}
+.share-history-section {
+  margin-top: 6px;
+}
+.share-history-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+.count-badge {
+  background: var(--hover);
+  color: var(--ink-3);
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-weight: normal;
+}
+.share-table {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
 .term { flex: 1; min-width: 0; background: var(--term-bg); border-radius: 14px; padding: 14px; border: 1px solid var(--border); }
 .term-fullscreen {
   position: fixed !important;
