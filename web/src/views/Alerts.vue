@@ -20,7 +20,7 @@
   </el-alert>
   <div class="card">
     <el-table :data="rows" v-loading="loading">
-      <el-table-column label="级别" width="90">
+      <el-table-column label="级别" width="110">
         <template #default="{ row }"><span class="st" :class="row.status === 'firing' ? 'bad' : 'ok'">{{ kindName(row.kind) }}</span></template>
       </el-table-column>
       <el-table-column label="服务器" width="200">

@@ -254,7 +254,7 @@ func (a *App) Router() *gin.Engine {
 	// One-key installers + agent binaries (self-hosted, no GitHub needed).
 	r.GET("/install-agent.sh", a.serveInstallAgent)
 	r.GET("/install-master.sh", a.serveInstallMaster)
-	r.GET("/dl/:name", a.serveDownload)
+	r.Match([]string{"GET", "HEAD"}, "/dl/:name", a.serveDownload)
 
 	api := r.Group("/api/v1")
 	api.POST("/login", a.handleLogin)

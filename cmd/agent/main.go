@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/example/server-panel/internal/agent"
+	"github.com/example/server-panel/internal/proto"
 )
 
-// version 构建注入：Makefile 按 git describe 传入。
-var version = "dev"
+// version 构建注入：Makefile 按 git describe 传入，默认对齐 proto.AgentVersion。
+var version = proto.AgentVersion
 
 func main() {
 	var (

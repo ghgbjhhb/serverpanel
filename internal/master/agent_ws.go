@@ -136,6 +136,9 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				"status": "online",
 			})
 			a.schedulePush(serverID)
+			if !versionOlderThan(rp.AgentVer, proto.AgentVersion) {
+				a.resolveAlertSub(serverID, "apply", "upgrade")
+			}
 			// 版本漂移即推升级包（节流+开关见 auto_upgrade.go）：master 重启断连后
 			// 全员重连即全量覆盖，是自动升级的主触发路径。
 			a.maybeAutoUpgrade(c, serverID, rp)

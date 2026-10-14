@@ -76,7 +76,7 @@ func newUpgradeManager(watchdog bool) (*upgradeManager, error) {
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
-		client: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		client: &http.Client{Timeout: 6 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
 				return fmt.Errorf("upgrade redirect must remain on the same origin")
 			}
@@ -366,7 +366,7 @@ func (m *upgradeManager) apply(binURL, expected string) error {
 	if strings.TrimSpace(string(pid)) != strconv.Itoa(os.Getpid()) {
 		return fmt.Errorf("upgrade must run in the managed Agent service")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, binURL, nil)
 	if e != nil {
