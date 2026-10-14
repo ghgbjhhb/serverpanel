@@ -50,8 +50,8 @@
       <RingGauge :val="clusterMemPct" :size="54" :stroke-width="5" />
       <div class="kpi-info">
         <div class="kpi-title">集群内存总用量</div>
-        <div class="kpi-value"><b>{{ clusterMemPct.toFixed(1) }}</b><span class="sub">%</span></div>
-        <div class="kpi-desc">{{ fmtBytes(clusterMemUsed) }} / {{ fmtBytes(clusterMemTotal) }}</div>
+        <div class="kpi-value"><b class="kpi-num">{{ clusterMemPct.toFixed(1) }}</b><span class="sub">%</span></div>
+        <div class="kpi-desc"><b>{{ fmtBytes(clusterMemUsed) }}</b> / {{ fmtBytes(clusterMemTotal) }}</div>
       </div>
     </div>
 
@@ -62,10 +62,10 @@
       <div class="kpi-info">
         <div class="kpi-title">实时网络总速率</div>
         <div class="kpi-value net-speed">
-          <span title="下行总带宽">↓ {{ fmtBps(clusterRxBps) }}</span>
-          <span title="上行总带宽">↑ {{ fmtBps(clusterTxBps) }}</span>
+          <span class="speed-box down" title="下行总带宽"><span class="arrow down-arr">↓</span> <b>{{ fmtBps(clusterRxBps) }}</b></span>
+          <span class="speed-box up" title="上行总带宽"><span class="arrow up-arr">↑</span> <b>{{ fmtBps(clusterTxBps) }}</b></span>
         </div>
-        <div class="kpi-desc">备份：{{ backupText }}</div>
+        <div class="kpi-desc">快照备份：{{ backupText }}</div>
       </div>
     </div>
   </div>
@@ -185,9 +185,15 @@
 
           <!-- 实时网络速率与负载 -->
           <div class="card-network">
-            <span class="net-item" title="实时下行速率">↓ {{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</span>
-            <span class="net-item" title="实时上行速率">↑ {{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</span>
-            <span class="net-item load" title="1分钟平均系统负载">负载 {{ (s.last_metrics.load1 ?? 0).toFixed(2) }}</span>
+            <span class="net-item down" title="实时下行速率">
+              <span class="arrow down-arr">↓</span> <b>{{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</b>
+            </span>
+            <span class="net-item up" title="实时上行速率">
+              <span class="arrow up-arr">↑</span> <b>{{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</b>
+            </span>
+            <span class="net-item load" title="1分钟平均系统负载">
+              <span class="load-lbl">负载</span> <b>{{ (s.last_metrics.load1 ?? 0).toFixed(2) }}</b>
+            </span>
           </div>
 
           <!-- 底栏：开机时间与心跳 -->
@@ -284,21 +290,21 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="实时速率" min-width="150">
+      <el-table-column label="实时速率" min-width="155">
         <template #default="{ row }">
           <div v-if="row.status === 'online' && row.last_metrics" class="table-net mono">
-            <span>↓ {{ fmtBps(row.last_metrics.net_rx_bps ?? 0) }}</span>
-            <span>↑ {{ fmtBps(row.last_metrics.net_tx_bps ?? 0) }}</span>
+            <span class="net-row"><span class="arrow down-arr">↓</span> <b>{{ fmtBps(row.last_metrics.net_rx_bps ?? 0) }}</b></span>
+            <span class="net-row"><span class="arrow up-arr">↑</span> <b>{{ fmtBps(row.last_metrics.net_tx_bps ?? 0) }}</b></span>
           </div>
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
 
-      <el-table-column label="负载" width="75">
+      <el-table-column label="负载" width="80">
         <template #default="{ row }">
-          <span v-if="row.status === 'online' && row.last_metrics" class="mono">
+          <b v-if="row.status === 'online' && row.last_metrics" class="mono table-load-val">
             {{ (row.last_metrics.load1 ?? 0).toFixed(2) }}
-          </span>
+          </b>
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
@@ -724,11 +730,55 @@ onUnmounted(() => {
 .kpi-icon-wrap.info { background: var(--info-bg); color: var(--brand); }
 .kpi-icon { width: 22px; height: 22px; }
 .kpi-info { flex: 1; min-width: 0; }
-.kpi-title { font-size: 12px; color: var(--ink-3); font-weight: 500; }
-.kpi-value { font-size: 20px; font-weight: 700; color: var(--ink); margin: 2px 0; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 4px; }
-.kpi-value .sub { font-size: 12px; color: var(--ink-3); font-weight: 400; }
-.kpi-value.net-speed { font-size: 13px; font-weight: 600; flex-direction: column; gap: 0; }
-.kpi-desc { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi-title { font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.kpi-value {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--ink);
+  margin: 3px 0 2px;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.kpi-value .sub {
+  font-size: 13px;
+  color: var(--ink-3);
+  font-weight: 600;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.kpi-value.net-speed {
+  font-size: 14px;
+  display: flex;
+  flex-direction: row;
+  gap: 14px;
+  align-items: center;
+}
+.kpi-value.net-speed .speed-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13.5px;
+}
+.kpi-value.net-speed .speed-box b {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.kpi-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi-desc b {
+  color: var(--ink);
+  font-weight: 700;
+}
 
 /* 过滤工具条 */
 .control-bar {
@@ -879,19 +929,29 @@ onUnmounted(() => {
   margin: 6px 0 4px;
 }
 .ip-tag {
-  font-size: 12px;
-  color: var(--ink-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
   background: var(--hover);
-  padding: 2px 7px;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
   border-radius: 6px;
   cursor: copy;
+  transition: all .15s ease;
 }
-.ip-tag:hover { color: var(--brand); background: var(--brand-bg); }
+.ip-tag:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--brand-bg);
+}
 .group-tag {
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--ink-2);
   background: rgba(100, 116, 139, 0.12);
-  padding: 1px 6px;
+  border: 1px solid rgba(100, 116, 139, 0.2);
+  padding: 1px 7px;
   border-radius: 5px;
 }
 .note-box {
@@ -899,14 +959,14 @@ onUnmounted(() => {
   color: var(--ink-2);
   background: var(--hover);
   border-radius: 6px;
-  padding: 2px 8px;
+  padding: 3px 8px;
   margin-bottom: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
 }
-.note-box.empty { color: var(--ink-3); opacity: 0.8; }
+.note-box.empty { color: var(--ink-3); opacity: 0.9; }
 
 /* 资源进度条 */
 .metrics-block {
@@ -918,20 +978,22 @@ onUnmounted(() => {
 .metric-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 10px;
+  font-size: 13px;
 }
 .m-label {
-  width: 28px;
-  color: var(--ink-3);
-  font-weight: 500;
+  width: 32px;
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 12.5px;
 }
 .m-bar-wrap {
   flex: 1;
-  height: 6px;
+  height: 8px;
   background: var(--hover);
   border-radius: 99px;
   overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 [data-theme="dark"] .m-bar-wrap { background: rgba(255, 255, 255, 0.08); }
 .m-bar {
@@ -943,11 +1005,21 @@ onUnmounted(() => {
 .m-bar.warm { background: var(--warn); }
 .m-bar.hot { background: var(--bad); }
 .m-val {
-  width: 38px;
+  min-width: 44px;
   text-align: right;
-  font-weight: 600;
+  font-weight: 700;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   color: var(--ink);
+}
+.m-val.text-bad {
+  color: #dc2626;
+  font-weight: 800;
+}
+.m-val.text-warn {
+  color: #d97706;
+  font-weight: 800;
 }
 
 /* 实时网络与底栏 */
@@ -956,20 +1028,44 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
+  padding: 7px 10px;
+  background: var(--hover);
+  border-radius: 8px;
   font-size: 12px;
-  color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
-.net-item { display: inline-flex; align-items: center; gap: 2px; }
+.net-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.net-item .arrow {
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1;
+}
+.down-arr { color: #2563eb; }
+.up-arr { color: #8b5cf6; }
+.net-item b {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--ink);
+}
+.load-lbl {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+}
 .card-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 11px;
+  justify-content: space-between;
+  margin-top: 7px;
+  padding: 0 4px;
+  font-size: 11.5px;
   color: var(--ink-3);
+  font-weight: 500;
 }
 .foot-dot { opacity: 0.5; }
 .offline-placeholder {
@@ -987,14 +1083,22 @@ onUnmounted(() => {
 .compact-table :deep(.el-table__row) { cursor: pointer; }
 .table-name-wrap { display: flex; flex-direction: column; }
 .table-name { display: flex; align-items: center; gap: 6px; }
-.table-name strong { font-size: 14px; color: var(--ink); }
+.table-name strong { font-size: 14px; font-weight: 600; color: var(--ink); }
 .table-name:hover strong { color: var(--brand); }
-.table-ip { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
-.table-note-mini { color: var(--ink-3); opacity: 0.8; }
-.badge-alert-mini { font-size: 10px; color: var(--bad); background: var(--bad-bg); border-radius: 4px; padding: 0 4px; }
+.table-ip {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-top: 2px;
+}
+.table-note-mini { color: var(--ink-3); font-weight: 400; opacity: 0.85; }
+.badge-alert-mini { font-size: 10px; color: var(--bad); background: var(--bad-bg); border-radius: 4px; padding: 0 4px; font-weight: 600; }
 .table-metric { display: flex; align-items: center; gap: 8px; }
-.table-metric .m-val { width: 34px; text-align: left; }
-.table-net { display: flex; flex-direction: column; font-size: 12px; gap: 1px; color: var(--ink-2); }
+.table-metric .m-val { min-width: 40px; text-align: left; }
+.table-net { display: flex; flex-direction: column; font-size: 12px; gap: 2px; }
+.table-net .net-row { display: inline-flex; align-items: center; gap: 4px; }
+.table-net b { font-size: 12px; font-weight: 700; color: var(--ink); }
+.table-load-val { font-size: 13px; font-weight: 700; color: var(--ink); }
 .table-actions { display: flex; gap: 2px; }
 
 /* 辅助语义颜色 */
