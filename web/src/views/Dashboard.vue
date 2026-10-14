@@ -766,7 +766,7 @@ onUnmounted(() => {
 /* 网格卡片布局 */
 .server-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 14px;
 }
 .server-card {
@@ -1032,7 +1032,6 @@ onUnmounted(() => {
 /* 响应式适配 */
 @media (max-width: 1200px) {
   .cluster-kpis { grid-template-columns: repeat(2, 1fr); }
-  .server-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 768px) {
   .cluster-kpis { grid-template-columns: 1fr; }

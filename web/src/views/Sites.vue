@@ -101,7 +101,7 @@ async function remove(s: Site) {
 </script>
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
-.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
 .scard { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: all .2s ease; }
 .scard:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--card-shadow-hover); }
 .stop { display: flex; align-items: center; gap: 10px; }

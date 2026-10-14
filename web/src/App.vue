@@ -226,7 +226,7 @@ onUnmounted(() => {
 .alertpill { display: flex; align-items: center; gap: 6px; border: none; background: rgba(239, 68, 68, 0.12); color: #dc2626; border-radius: 99px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 500; transition: background 0.15s; }
 .alertpill:hover { background: rgba(239, 68, 68, 0.2); }
 .pico { width: 15px; height: 15px; }
-main { padding: 24px 32px 48px; max-width: 1320px; }
+main { padding: 24px 32px 48px; width: 100%; box-sizing: border-box; }
 .user { cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 500; padding: 4px 8px; border-radius: 8px; transition: background 0.15s; }
 .user:hover { background: var(--hover); }
 .burger { display: none; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 4px 10px; cursor: pointer; color: var(--ink); }
