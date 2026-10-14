@@ -31,18 +31,6 @@
     </button>
   </div>
 
-  <div v-if="attention.length" class="attention-block">
-    <h3 class="sech">需要处理（{{ attention.length }}）</h3>
-    <div class="card list">
-      <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
-        <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
-        <span class="name">{{ s.name }}<span class="muted"> · {{ s.ipv4 || s.hostname || '—' }}</span></span>
-        <span class="muted why">{{ whyOf(s) }}</span>
-        <span class="go">处理 ›</span>
-      </div>
-    </div>
-  </div>
-
   <div class="sec-bar">
     <h3 class="sech">服务器摘要（{{ shownServers.length }}/{{ servers.length }}）</h3>
     <div class="dash-filters">
@@ -89,6 +77,29 @@
     </div>
   </div>
   <div v-else class="card"><el-empty :description="servers.length ? '没有匹配的服务器' : '还没有服务器，先添加第一台'" /></div>
+
+  <div v-if="attention.length" class="attention-block">
+    <div class="attention-header" @click="attentionCollapsed = !attentionCollapsed">
+      <div class="attention-title">
+        <span class="bad-dot"></span>
+        <strong>需要处理（{{ attention.length }}）</strong>
+        <span class="muted tip-text">{{ attentionCollapsed ? '已默认折叠，点击展开查看' : '点击收起' }}</span>
+      </div>
+      <el-button link size="small" type="primary" class="toggle-btn">
+        {{ attentionCollapsed ? '展开查看 ▾' : '收起 ▴' }}
+      </el-button>
+    </div>
+    <el-collapse-transition>
+      <div v-show="!attentionCollapsed" class="card list" style="margin-top:8px">
+        <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
+          <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
+          <span class="name">{{ s.name }}<span class="muted"> · {{ s.ipv4 || s.hostname || '—' }}</span></span>
+          <span class="muted why">{{ whyOf(s) }}</span>
+          <span class="go">处理 ›</span>
+        </div>
+      </div>
+    </el-collapse-transition>
+  </div>
   <el-dialog v-model="renShow" title="重命名" width="400px">
     <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
     <template #footer>
@@ -120,6 +131,7 @@ const alerts = ref<AlertItem[]>([]);
 const firingCount = ref(0);
 const backupText = ref("—");
 const backupOk = ref(true);
+const attentionCollapsed = ref(true);
 let t1 = 0;
 // 秒级时钟：心跳“x秒前”每秒推进（与服务器列表页同机制）。
 const now = ref(Date.now());
@@ -292,8 +304,37 @@ onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
 .sicon { width: 28px; height: 28px; }
 .sicon.ok { color: var(--ok); }
 .sicon.bad { color: var(--bad); }
-.sicon.warn { color: var(--warn); }
-.attention-block { margin: 18px 0 8px; }
+.attention-block { margin: 24px 0 12px; }
+.attention-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: 10px;
+  padding: 12px 18px;
+  cursor: pointer;
+  transition: all .2s ease;
+}
+.attention-header:hover {
+  border-color: var(--brand);
+}
+.attention-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bad-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--bad);
+}
+.tip-text {
+  font-size: 12px;
+  margin-left: 6px;
+}
 .sech { font-size: 13px; color: var(--ink-3); font-weight: 600; margin: 0 0 10px; }
 .sec-bar { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 10px; flex-wrap: wrap; gap: 8px; }
 .dash-filters { display: flex; align-items: center; gap: 8px; }

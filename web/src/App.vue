@@ -25,6 +25,10 @@
       <button class="nav" title="退出" @click="logout">
         <LogOut class="nico" /><span v-if="!collapsed || isMobile" class="nlabel">退出</span>
       </button>
+      <div class="side-version" :class="{ compact: collapsed && !isMobile }" :title="`构建版本 ${buildVersion}`">
+        <span v-if="!collapsed || isMobile">版本</span>
+        <code>{{ buildVersion }}</code>
+      </div>
     </aside>
     <div class="body">
       <header class="top">
@@ -63,6 +67,7 @@ const router = useRouter();
 const route = useRoute();
 const uname = ref(localStorage.getItem("username") || "admin");
 const firing = ref(0);
+const buildVersion = ref("读取中");
 const collapsed = ref(false);
 const mobileOpen = ref(false);
 const isMobile = ref(false);
@@ -116,6 +121,16 @@ async function pingAlerts() {
   if (document.hidden) return;
   try { const { data } = await api.get("/alerts"); firing.value = data.firing ?? (data.items ?? []).length; } catch { /* ignore */ }
 }
+async function loadBuildVersion() {
+  try {
+    const { data } = await api.get("/version");
+    buildVersion.value = typeof data?.build === "string" && data.build.trim()
+      ? data.build.trim()
+      : (data?.master ? `v${data.master}` : "未知");
+  } catch {
+    buildVersion.value = "未知";
+  }
+}
 function logout() {
   localStorage.removeItem("token");
   localStorage.removeItem("must_change");
@@ -142,6 +157,7 @@ onMounted(() => {
   onResize();
   window.addEventListener("resize", onResize);
   pingAlerts(); t = window.setInterval(pingAlerts, 30000);
+  void loadBuildVersion();
   void syncTimezone();
   window.addEventListener("storage", onStorage);
 });
@@ -169,6 +185,33 @@ onUnmounted(() => {
 .nlabel { flex: 1; }
 .badge { font-style: normal; font-size: 11px; background: var(--bad); color: #fff; border-radius: 99px; padding: 0 7px; line-height: 18px; }
 .sp { flex: 1; }
+.side-version {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 10px 10px 0;
+  border-top: 1px solid var(--card-border);
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.side-version code {
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side.mini .side-version {
+  justify-content: center;
+  padding: 10px 0 0;
+}
+.side.mini .side-version code {
+  font-size: 8px;
+  letter-spacing: -.03em;
+}
 .body { flex: 1; min-width: 0; }
 .top { display: flex; align-items: center; gap: 12px; padding: 12px 32px; background: var(--top-bg); border-bottom: 1px solid var(--card-border); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 5; }
 .crumbs { font-size: 13px; font-weight: 500; color: var(--ink-2); }
