@@ -1,38 +1,180 @@
 <template>
-  <div v-if="s">
-    <div class="kpis">
-      <div class="kpi"><small>CPU</small><b :class="heat(cpu)">{{ cpu.toFixed(0) }}%</b></div>
-      <div class="kpi"><small>内存</small><b :class="heat(mem)">{{ mem.toFixed(0) }}%</b></div>
-      <div class="kpi"><small>磁盘</small><b :class="heat(disk)">{{ disk.toFixed(0) }}%</b></div>
-      <div class="kpi"><small>网络</small><b class="net">↓ {{ lm ? fmtBps(lm.net_rx_bps) : "—" }}<br>↑ {{ lm ? fmtBps(lm.net_tx_bps) : "—" }}</b></div>
+  <div v-if="s" class="detail-container">
+    <!-- 主机硬件与系统规格画卷 -->
+    <div class="card host-spec-card">
+      <div class="spec-grid">
+        <div class="spec-item">
+          <span class="spec-label">公网 IPv4</span>
+          <div class="spec-val-row mono">
+            <span class="spec-ip" @click="copy(s.ipv4 || '')" title="点击复制">{{ s.ipv4 || "—" }}</span>
+            <button v-if="s.ipv4" class="copy-btn" @click="copy(s.ipv4)" title="复制 IP">⎘</button>
+          </div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">系统与架构</span>
+          <div class="spec-val" :title="s.os || '—'">{{ s.os || "Linux" }} <span class="tag-arch">{{ s.arch || "amd64" }}</span></div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">处理器规格</span>
+          <div class="spec-val" :title="s.cpu_model || '—'">
+            {{ s.cpu_cores ? `${s.cpu_cores} 核` : '—' }}
+            <span v-if="s.cpu_model" class="sub-text">({{ s.cpu_model }})</span>
+          </div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">物理内存总量</span>
+          <div class="spec-val mono">{{ s.mem_total ? fmtBytes(s.mem_total) : "—" }}</div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">开机运行时间</span>
+          <div class="spec-val">{{ fmtUptime(s.boot_time) }}</div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">Agent 版本</span>
+          <div class="spec-val mono">
+            <span class="agent-tag">v{{ s.agent_version || "—" }}</span>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="card" style="margin-top:14px">
+
+    <!-- 4 大核心资源指标卡片 -->
+    <div class="metric-kpis">
+      <!-- CPU 卡片 -->
+      <div class="kpi-box">
+        <RingGauge :val="cpu" :size="64" :stroke-width="6" />
+        <div class="kpi-detail">
+          <div class="kpi-name">CPU 使用率</div>
+          <div class="kpi-main" :class="heat(cpu)">{{ cpu.toFixed(1) }}%</div>
+          <div class="kpi-sub mono" title="1 / 5 / 15 分钟平均负载">
+            负载 {{ lm ? `${lm.load1.toFixed(2)} / ${lm.load5.toFixed(2)}` : "—" }}
+          </div>
+        </div>
+      </div>
+
+      <!-- 内存卡片 -->
+      <div class="kpi-box">
+        <RingGauge :val="mem" :size="64" :stroke-width="6" />
+        <div class="kpi-detail">
+          <div class="kpi-name">内存占用</div>
+          <div class="kpi-main" :class="heat(mem)">{{ mem.toFixed(1) }}%</div>
+          <div class="kpi-sub mono">
+            {{ lm ? `${fmtBytes(lm.mem_used)} / ${fmtBytes(lm.mem_total)}` : "—" }}
+          </div>
+        </div>
+      </div>
+
+      <!-- 磁盘卡片 -->
+      <div class="kpi-box">
+        <RingGauge :val="disk" :size="64" :stroke-width="6" />
+        <div class="kpi-detail">
+          <div class="kpi-name">系统根盘</div>
+          <div class="kpi-main" :class="heat(disk)">{{ disk.toFixed(1) }}%</div>
+          <div class="kpi-sub mono">
+            {{ rootDisk ? `${fmtBytes(rootDisk.used)} / ${fmtBytes(rootDisk.total)}` : "—" }}
+          </div>
+        </div>
+      </div>
+
+      <!-- 实时网络与累计卡片 -->
+      <div class="kpi-box">
+        <div class="net-icon-wrap">
+          <Activity class="net-icon" />
+        </div>
+        <div class="kpi-detail">
+          <div class="kpi-name">实时网络速率</div>
+          <div class="kpi-net-speed mono">
+            <span class="rx">↓ {{ lm ? fmtBps(lm.net_rx_bps) : "—" }}</span>
+            <span class="tx">↑ {{ lm ? fmtBps(lm.net_tx_bps) : "—" }}</span>
+          </div>
+          <div class="kpi-sub mono" title="累计网络流量">
+            累计 ↓{{ lm ? fmtBytes(lm.net_total_rx) : "—" }} ↑{{ lm ? fmtBytes(lm.net_total_tx) : "—" }}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 历史监控图表 -->
+    <div class="card chart-card">
       <div class="chart-head">
-        <h3>历史曲线</h3>
+        <div class="chart-title">
+          <h3>性能趋势图</h3>
+          <span class="muted">实时指标与历史波动监测</span>
+        </div>
         <div class="chart-radios">
           <el-radio-group v-model="metricType" size="small" @change="draw">
-            <el-radio-button label="cpu_mem">CPU / 内存</el-radio-button>
-            <el-radio-button label="load">系统负载</el-radio-button>
-            <el-radio-button label="net">网络速率</el-radio-button>
+            <el-radio-button label="cpu_mem">CPU 与内存</el-radio-button>
+            <el-radio-button label="load">系统平均负载</el-radio-button>
+            <el-radio-button label="net">网络速率吞吐</el-radio-button>
           </el-radio-group>
-          <el-radio-group v-model="range" size="small" style="margin-left:12px" @change="draw">
-            <el-radio-button label="1h" /><el-radio-button label="6h" /><el-radio-button label="24h" /><el-radio-button label="7d" />
+          <el-radio-group v-model="range" size="small" style="margin-left:10px" @change="draw">
+            <el-radio-button label="1h">1小时</el-radio-button>
+            <el-radio-button label="6h">6小时</el-radio-button>
+            <el-radio-button label="24h">24小时</el-radio-button>
+            <el-radio-button label="7d">7天</el-radio-button>
           </el-radio-group>
         </div>
       </div>
-      <div ref="chart" style="height:240px"></div>
+      <div ref="chart" style="height:250px; width:100%"></div>
     </div>
-    <div class="two">
-      <div class="card"><h3>磁盘</h3>
-        <el-table :data="lm?.disks ?? []" size="small" v-loading="loading"><el-table-column prop="path" label="挂载" /><el-table-column label="已用/总量"><template #default="{ row }">{{ fmtBytes(row.used) }} / {{ fmtBytes(row.total) }}</template></el-table-column><el-table-column label="使用率"><template #default="{ row }">{{ row.usage.toFixed(0) }}%</template></el-table-column></el-table>
+
+    <!-- 下半区：磁盘挂载分布 + 服务/进程 -->
+    <div class="detail-two-col">
+      <!-- 磁盘挂载列表 -->
+      <div class="card sub-card">
+        <div class="card-title-bar">
+          <h3>磁盘挂载点</h3>
+          <span class="muted">{{ (lm?.disks ?? []).length }} 个挂载分区</span>
+        </div>
+        <el-table :data="lm?.disks ?? []" size="small" v-loading="loading">
+          <el-table-column prop="path" label="挂载路径" min-width="100" />
+          <el-table-column label="已用 / 总量" min-width="120">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtBytes(row.used) }} / {{ fmtBytes(row.total) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="使用率" width="130">
+            <template #default="{ row }">
+              <div class="disk-bar-wrap">
+                <span class="disk-val mono" :class="heat(row.usage)">{{ row.usage.toFixed(0) }}%</span>
+                <div class="m-bar-bg">
+                  <div class="m-bar-fill" :class="heat(row.usage)" :style="{ width: Math.min(row.usage, 100) + '%' }"></div>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
         <el-empty v-if="!loading && !(lm?.disks ?? []).length" description="暂无磁盘数据" />
       </div>
-      <el-collapse class="mores" v-model="openSecs">
-        <el-collapse-item title="服务状态" name="svc">
+
+      <!-- 服务状态与进程切换卡 -->
+      <div class="card sub-card">
+        <div class="card-title-bar">
+          <div class="tab-switch">
+            <button class="switch-btn" :class="{ on: activeTab === 'svc' }" @click="activeTab = 'svc'">
+              服务状态 ({{ svcRows.length }})
+            </button>
+            <button class="switch-btn" :class="{ on: activeTab === 'proc' }" @click="activeTab = 'proc'">
+              进程 Top ({{ (lm?.procs ?? []).length }})
+            </button>
+          </div>
+        </div>
+
+        <!-- 服务状态列表 -->
+        <div v-show="activeTab === 'svc'">
           <el-table :data="svcRows" size="small" v-loading="loading">
-            <el-table-column prop="name" label="服务" />
-            <el-table-column label="状态" width="80"><template #default="{ row }"><span class="st" :class="row.ok ? 'ok' : 'bad'">{{ row.status }}</span></template></el-table-column>
-            <el-table-column label="操作" width="160">
+            <el-table-column prop="name" label="服务名称" min-width="120" />
+            <el-table-column label="运行状态" width="90">
+              <template #default="{ row }">
+                <span class="st" :class="row.ok ? 'ok' : 'bad'">{{ row.status }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="150" align="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'restart')">重启</el-button>
                 <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'start')">启动</el-button>
@@ -40,84 +182,102 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-if="!loading && !svcRows.length" description="暂无服务数据" />
-        </el-collapse-item>
-        <el-collapse-item title="进程 Top" name="proc">
+          <el-empty v-if="!loading && !svcRows.length" description="暂无服务上报数据" />
+        </div>
+
+        <!-- 进程 Top 列表 -->
+        <div v-show="activeTab === 'proc'">
           <el-table :data="lm?.procs ?? []" size="small" v-loading="loading">
             <el-table-column prop="pid" label="PID" width="70" />
-            <el-table-column prop="name" label="进程" min-width="120" show-overflow-tooltip />
-            <el-table-column label="CPU%" width="70"><template #default="{ row }">{{ row.cpu.toFixed(1) }}</template></el-table-column>
-            <el-table-column label="MEM%" width="70"><template #default="{ row }">{{ row.mem.toFixed(1) }}</template></el-table-column>
-            <el-table-column label="操作" width="65">
+            <el-table-column prop="name" label="进程名" min-width="120" show-overflow-tooltip />
+            <el-table-column label="CPU" width="75">
+              <template #default="{ row }"><span class="mono">{{ row.cpu.toFixed(1) }}%</span></template>
+            </el-table-column>
+            <el-table-column label="内存" width="75">
+              <template #default="{ row }"><span class="mono">{{ row.mem.toFixed(1) }}%</span></template>
+            </el-table-column>
+            <el-table-column label="操作" width="65" align="right">
               <template #default="{ row }">
                 <el-button link type="danger" size="small" @click="killProc(row)">结束</el-button>
               </template>
             </el-table-column>
           </el-table>
           <el-empty v-if="!loading && !(lm?.procs ?? []).length" description="暂无进程数据" />
-        </el-collapse-item>
-      </el-collapse>
+        </div>
+      </div>
     </div>
-    <el-collapse style="margin-top:14px">
-      <el-collapse-item title="主机详情" name="host">
-        <el-descriptions :column="3" border size="small">
-          <el-descriptions-item label="主机名">{{ s.hostname || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="IPv4">{{ s.ipv4 || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="IPv6">{{ s.ipv6 || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="系统">{{ s.os || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="架构">{{ s.arch || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="Agent">{{ s.agent_version || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="CPU 型号">{{ s.cpu_model || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="核数">{{ s.cpu_cores || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="内存">{{ s.mem_total ? fmtBytes(s.mem_total) : "—" }}</el-descriptions-item>
-          <el-descriptions-item label="运行时间">{{ fmtUptime(s.boot_time) }}</el-descriptions-item>
-          <el-descriptions-item label="负载">{{ lm ? `${lm.load1.toFixed(2)} / ${lm.load5.toFixed(2)} / ${lm.load15.toFixed(2)}` : "—" }}</el-descriptions-item>
-          <el-descriptions-item label="累计流量">{{ lm ? "↑ " + fmtBytes(lm.net_total_tx) + "  ↓ " + fmtBytes(lm.net_total_rx) : "—" }}</el-descriptions-item>
-          <el-descriptions-item label="心跳">{{ fmtTime(s.last_heartbeat) }}</el-descriptions-item>
-          <el-descriptions-item label="分组">{{ s.group || "—" }}</el-descriptions-item>
-          <el-descriptions-item label="备注">{{ s.note || "—" }}</el-descriptions-item>
-        </el-descriptions>
-      </el-collapse-item>
-    </el-collapse>
   </div>
+
   <div v-else-if="error" class="card"><el-empty description="加载失败，请刷新重试" /></div>
-  <div v-else class="card"><el-empty description="加载中…" /></div>
+  <div v-else class="card"><el-empty description="正在读取服务器实时监控…" /></div>
 </template>
+
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { Activity } from "lucide-vue-next";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { api, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type MetricRow, type Server } from "../api";
+import { api, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type MetricRow, type Server } from "../api";
 import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
+import RingGauge from "../components/RingGauge.vue";
+
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
+
 const route = useRoute();
 const { server: s, reload, error } = useServer(() => route.params.id as string);
 const loading = ref(true);
-// openSecs 次级信息默认折叠：磁盘常显，服务/进程按需展开。
-const openSecs = ref<string[]>([]);
+
+const activeTab = ref<"svc" | "proc">("svc");
 const chart = ref<HTMLDivElement>();
 const range = ref("24h");
 const metricType = ref<"cpu_mem" | "load" | "net">("cpu_mem");
 let ch: echarts.ECharts | null = null;
 let liveTimer = 0;
 let chartTimer = 0;
+
 const lm = computed(() => s.value?.last_metrics);
 const cpu = computed(() => lm.value?.cpu_usage ?? 0);
 const mem = computed(() => (s.value ? memPct(s.value) : 0));
-function pseudoFS(fs: string) { return ["squashfs", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "fuse.snapfuse"].includes(fs); }
+
+function pseudoFS(fs: string) {
+  return ["squashfs", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "fuse.snapfuse"].includes(fs);
+}
+
+const rootDisk = computed(() => {
+  const ds = (lm.value?.disks ?? []).filter((d) => !pseudoFS(d.fstype));
+  return ds.find((d) => d.path === "/") || ds[0] || null;
+});
+
 const disk = computed(() => {
+  if (rootDisk.value) return rootDisk.value.usage;
   const ds = (lm.value?.disks ?? []).filter((d) => !pseudoFS(d.fstype));
   if (!ds.length) return 0;
-  const root = ds.find((d) => d.path === "/");
-  return root ? root.usage : Math.max(...ds.map((d) => d.usage));
+  return Math.max(...ds.map((d) => d.usage));
 });
-const svcRows = computed(() => Object.entries(lm.value?.services ?? {}).map(([name, status]) => ({ name, status, ok: status === "active" || status === "running" })));
-function heat(n: number) { return n >= 90 ? "hot" : n >= 80 ? "warm" : ""; }
+
+const svcRows = computed(() =>
+  Object.entries(lm.value?.services ?? {}).map(([name, status]) => ({
+    name,
+    status,
+    ok: status === "active" || status === "running"
+  }))
+);
+
+function heat(n: number) {
+  return n >= 90 ? "hot" : n >= 75 ? "warm" : "";
+}
+
+async function copy(text: string) {
+  if (!text) return;
+  await copyText(text);
+  ElMessage.success("已复制到剪贴板");
+}
+
 async function load() {
   loading.value = true;
   await reload();
@@ -133,7 +293,9 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
       confirmButtonText: "确定",
       cancelButtonText: "取消"
     });
-  } catch { return; }
+  } catch {
+    return;
+  }
   svcBusy.value = name;
   try {
     const res = await runExecAndWait(s.value!.id, `systemctl ${act} ${name}`);
@@ -157,7 +319,9 @@ async function killProc(row: { pid: number; name: string }) {
       confirmButtonText: "结束进程",
       cancelButtonText: "取消"
     });
-  } catch { return; }
+  } catch {
+    return;
+  }
   try {
     const res = await runExecAndWait(s.value!.id, `kill -9 ${row.pid}`);
     if (res.ok) {
@@ -180,17 +344,37 @@ async function draw() {
 
     if (metricType.value === "cpu_mem") {
       ch.setOption({
-        tooltip: { trigger: "axis" }, legend: {}, grid: { left: 44, right: 12, top: 30, bottom: 24 },
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "var(--ink-2)" } },
+        grid: { left: 44, right: 14, top: 32, bottom: 24 },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value", max: 100 },
         series: [
-          { name: "CPU%", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +r.cpu_usage.toFixed(1)), lineStyle: { color: "#4f46e5", width: 2 }, areaStyle: { color: "#4f46e522" } },
-          { name: "内存%", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +r.memory_usage.toFixed(1)), lineStyle: { color: "#10b981", width: 2 } }
+          {
+            name: "CPU 使用率%",
+            type: "line",
+            smooth: true,
+            showSymbol: false,
+            data: rows.map((r) => +r.cpu_usage.toFixed(1)),
+            lineStyle: { color: "#4f46e5", width: 2 },
+            areaStyle: { color: "rgba(79, 70, 229, 0.12)" }
+          },
+          {
+            name: "内存占用%",
+            type: "line",
+            smooth: true,
+            showSymbol: false,
+            data: rows.map((r) => +r.memory_usage.toFixed(1)),
+            lineStyle: { color: "#10b981", width: 2 },
+            areaStyle: { color: "rgba(16, 185, 129, 0.08)" }
+          }
         ]
       }, true);
     } else if (metricType.value === "load") {
       ch.setOption({
-        tooltip: { trigger: "axis" }, legend: {}, grid: { left: 44, right: 12, top: 30, bottom: 24 },
+        tooltip: { trigger: "axis" },
+        legend: { textStyle: { color: "var(--ink-2)" } },
+        grid: { left: 44, right: 14, top: 32, bottom: 24 },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value" },
         series: [
@@ -200,7 +384,6 @@ async function draw() {
         ]
       }, true);
     } else {
-      // 网络速率 Rx/Tx (bps)
       const rxRates: number[] = [];
       const txRates: number[] = [];
       for (let i = 0; i < rows.length; i++) {
@@ -229,62 +412,320 @@ async function draw() {
           trigger: "axis",
           valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
         },
-        legend: {}, grid: { left: 56, right: 12, top: 30, bottom: 24 },
+        legend: { textStyle: { color: "var(--ink-2)" } },
+        grid: { left: 56, right: 14, top: 32, bottom: 24 },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value", axisLabel: { formatter: (v: number) => fmtBytes(v) + "/s" } },
         series: [
-          { name: "下行 Rx", type: "line", smooth: true, showSymbol: false, data: rxRates, lineStyle: { color: "#4f46e5", width: 2 }, areaStyle: { color: "#4f46e522" } },
-          { name: "上行 Tx", type: "line", smooth: true, showSymbol: false, data: txRates, lineStyle: { color: "#10b981", width: 2 } }
+          { name: "下行 Rx", type: "line", smooth: true, showSymbol: false, data: rxRates, lineStyle: { color: "#4f46e5", width: 2 }, areaStyle: { color: "rgba(79, 70, 229, 0.12)" } },
+          { name: "上行 Tx", type: "line", smooth: true, showSymbol: false, data: txRates, lineStyle: { color: "#10b981", width: 2 }, areaStyle: { color: "rgba(16, 185, 129, 0.08)" } }
         ]
       }, true);
     }
   } catch {
-    /* 指标接口偶发失败不应中断自动刷新 */
+    /* 指标接口偶发失败不应中断 */
   }
 }
-function onResize() { ch?.resize(); }
-// 初始加载失败后重试成功时，需要补建 chart（避免 ch 恒为 null 导致永不绘制）。
+
+function onResize() {
+  ch?.resize();
+}
+
 watch(s, async () => {
   if (!s.value || ch) return;
   await nextTick();
-  if (chart.value) { ch = echarts.init(chart.value); resizeObs?.observe(chart.value); void draw(); }
+  if (chart.value) {
+    ch = echarts.init(chart.value);
+    resizeObs?.observe(chart.value);
+    void draw();
+  }
 });
+
 let resizeObs: ResizeObserver | null = null;
 if (typeof ResizeObserver !== "undefined") {
   resizeObs = new ResizeObserver(() => ch?.resize());
 }
+
 onMounted(async () => {
   await load();
   await nextTick();
-  if (chart.value) { ch = echarts.init(chart.value); resizeObs?.observe(chart.value); }
+  if (chart.value) {
+    ch = echarts.init(chart.value);
+    resizeObs?.observe(chart.value);
+  }
   await draw();
   liveTimer = window.setInterval(load, 15000);
   chartTimer = window.setInterval(draw, 60000);
   window.addEventListener("resize", onResize);
 });
-onUnmounted(() => { window.clearInterval(liveTimer); window.clearInterval(chartTimer); window.removeEventListener("resize", onResize); resizeObs?.disconnect(); ch?.dispose(); });
+
+onUnmounted(() => {
+  window.clearInterval(liveTimer);
+  window.clearInterval(chartTimer);
+  window.removeEventListener("resize", onResize);
+  resizeObs?.disconnect();
+  ch?.dispose();
+});
 </script>
+
 <style scoped>
-.chart-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
-.chart-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
-.chart-radios { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 2px; }
-.kpi { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 16px 20px; transition: all .2s ease; }
-.kpi:hover { transform: translateY(-1px); box-shadow: var(--card-shadow-hover); }
-.kpi small { color: var(--ink-3); font-size: 12px; font-weight: 500; }
-.kpi b { display: block; font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.kpi b.warm { color: var(--warn); }
-.kpi b.hot { color: var(--bad); }
-.kpi b.net { font-size: 14px; line-height: 1.45; font-weight: 600; margin-top: 6px; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; align-items: start; }
-.mores { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 6px 20px; }
-.mores :deep(.el-collapse-item__header) { font-weight: 600; font-size: 13px; color: var(--ink-2); border-bottom-color: rgba(0, 0, 0, 0.04); }
-.mores :deep(.el-collapse-item__wrap) { border-bottom: 0; }
-@media (max-width: 900px) {
-  .kpis { grid-template-columns: 1fr 1fr; }
-  .two { grid-template-columns: 1fr; }
+.detail-container { display: flex; flex-direction: column; gap: 14px; }
+
+/* 主机规格条卡 */
+.host-spec-card {
+  padding: 14px 20px;
 }
-@media (max-width: 600px) {
-  .kpis { grid-template-columns: 1fr; }
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 16px;
+}
+.spec-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.spec-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+.spec-val-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.spec-ip {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: copy;
+}
+.spec-ip:hover { color: var(--brand); }
+.copy-btn {
+  background: none;
+  border: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.copy-btn:hover { color: var(--brand); }
+.spec-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tag-arch {
+  font-size: 11px;
+  background: var(--hover);
+  color: var(--ink-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 500;
+  margin-left: 4px;
+}
+.sub-text {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-left: 2px;
+}
+.agent-tag {
+  background: var(--brand-bg);
+  color: var(--brand);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+/* 4 大核心 KPI 卡片 */
+.metric-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+.kpi-box {
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  transition: all .2s ease;
+}
+.kpi-box:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--card-shadow-hover);
+}
+.kpi-detail {
+  flex: 1;
+  min-width: 0;
+}
+.kpi-name {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.kpi-main {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  margin: 2px 0;
+}
+.kpi-main.warm { color: var(--warn); }
+.kpi-main.hot { color: var(--bad); }
+.kpi-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.net-icon-wrap {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: var(--info-bg);
+  color: var(--brand);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.net-icon { width: 24px; height: 24px; }
+.kpi-net-speed {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 2px 0;
+}
+.kpi-net-speed .rx { color: var(--brand); }
+.kpi-net-speed .tx { color: var(--ok); }
+
+/* 趋势图卡片 */
+.chart-card {
+  padding: 16px 20px;
+}
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chart-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.chart-title .muted {
+  font-size: 11px;
+}
+.chart-radios {
+  display: flex;
+  align-items: center;
+}
+
+/* 磁盘与服务/进程二分栏 */
+.detail-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.sub-card {
+  padding: 16px 18px;
+}
+.card-title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.card-title-bar h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.disk-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.disk-val {
+  width: 32px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.disk-val.warm { color: var(--warn); }
+.disk-val.hot { color: var(--bad); }
+.m-bar-bg {
+  flex: 1;
+  height: 6px;
+  background: var(--hover);
+  border-radius: 99px;
+  overflow: hidden;
+}
+[data-theme="dark"] .m-bar-bg { background: rgba(255, 255, 255, 0.08); }
+.m-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--brand);
+}
+.m-bar-fill.warm { background: var(--warn); }
+.m-bar-fill.hot { background: var(--bad); }
+
+/* Tab 切换按纽 */
+.tab-switch {
+  display: flex;
+  gap: 4px;
+  background: var(--hover);
+  padding: 2px;
+  border-radius: 8px;
+}
+.switch-btn {
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 500;
+  transition: all .15s;
+}
+.switch-btn:hover { color: var(--ink); }
+.switch-btn.on {
+  background: var(--surface);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+/* 响应式适配 */
+@media (max-width: 1100px) {
+  .spec-grid { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .metric-kpis { grid-template-columns: repeat(2, 1fr); }
+  .detail-two-col { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .spec-grid { grid-template-columns: 1fr 1fr; }
+  .metric-kpis { grid-template-columns: 1fr; }
+  .chart-head { flex-direction: column; align-items: stretch; }
+  .chart-radios { flex-direction: column; align-items: stretch; gap: 6px; }
+  .chart-radios .el-radio-group { margin-left: 0 !important; }
 }
 </style>

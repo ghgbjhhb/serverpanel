@@ -49,8 +49,11 @@
       <el-table-column label="心跳" width="120" sortable :sort-method="(a: Server, b: Server) => (new Date(a.last_heartbeat || 0).getTime()) - (new Date(b.last_heartbeat || 0).getTime())">
         <template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="80" fixed="right">
+      <el-table-column label="操作" width="180" fixed="right">
         <template #default="{ row }">
+          <el-button v-if="row.status === 'online'" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
+          <el-button v-if="row.status === 'online'" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/files`)">文件</el-button>
+          <el-button link type="info" size="small" @click.stop="$router.push(`/servers/${row.id}`)">详情</el-button>
           <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
         </template>
       </el-table-column>

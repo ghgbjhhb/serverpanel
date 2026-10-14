@@ -1,40 +1,98 @@
 <template>
-  <PageHead title="总览" desc="多服务器实时监控与集群资源总览">
+  <PageHead title="总览" desc="集群实时监控与服务器资源全景">
     <template #icon><LayoutDashboard class="hicon" /></template>
-    <template #actions><el-button type="primary" @click="$router.push('/servers')">＋ 添加服务器</el-button></template>
+    <template #actions>
+      <el-button size="small" :loading="refreshing" @click="handleRefresh">刷新</el-button>
+      <el-button type="primary" size="small" @click="$router.push('/servers')">＋ 添加服务器</el-button>
+    </template>
   </PageHead>
 
-  <StatusBanner v-if="failed" level="error" title="服务器列表加载失败"
-    :detail="'本页数据可能过时，请检查网络。'">
-    <template #actions><el-button size="small" @click="refresh">重试</el-button></template>
+  <!-- 离线/异常系统横幅 -->
+  <StatusBanner v-if="failed" level="error" title="服务器列表加载失败" detail="数据可能过时，请检查网络后刷新重试。">
+    <template #actions><el-button size="small" @click="handleRefresh">重试</el-button></template>
   </StatusBanner>
   <StatusBanner v-else-if="offline.length" level="error" title="有机器离线"
-    :detail="`${offline.length} 台：${offline.slice(0, 3).map((s) => s.name).join('、')}${offline.length > 3 ? '…' : ''}`">
-    <template #actions><el-button size="small" @click="$router.push('/servers')">去查看</el-button></template>
-  </StatusBanner>
-  <StatusBanner v-else-if="firingCount" level="warn" title="有进行中告警" :detail="`${firingCount} 条未处理`">
-    <template #actions><el-button size="small" @click="$router.push('/alerts')">去处理</el-button></template>
+    :detail="`${offline.length} 台服务器已离线：${offline.slice(0, 3).map((s) => s.name).join('、')}${offline.length > 3 ? '…' : ''}`">
+    <template #actions><el-button size="small" @click="filterStatus = 'offline'">筛选离线机器</el-button></template>
   </StatusBanner>
 
-  <div class="stats">
-    <button class="stat" @click="$router.push('/servers')">
-      <Server class="sicon ok" /><div><b>{{ online }} / {{ total }}</b><small>在线 / 总数</small></div>
-    </button>
-    <button class="stat" @click="$router.push('/alerts')">
-      <ShieldAlert class="sicon" :class="firingCount ? 'bad' : 'ok'" /><div><b>{{ firingCount }}</b><small>进行中告警</small></div>
-    </button>
-    <button class="stat" @click="$router.push('/servers')">
-      <WifiOff class="sicon" :class="offline.length ? 'bad' : 'ok'" /><div><b>{{ offline.length }}</b><small>离线机器</small></div>
-    </button>
-    <button class="stat" @click="$router.push('/backups')">
-      <DatabaseBackup class="sicon" :class="backupOk ? 'ok' : 'warn'" /><div><b>{{ backupText }}</b><small>距上次备份</small></div>
-    </button>
+  <!-- 集群宏观大盘 KPI -->
+  <div class="cluster-kpis">
+    <div class="kpi-card" :class="{ alert: firingCount > 0, offline: offline.length > 0 }" @click="$router.push('/alerts')">
+      <div class="kpi-icon-wrap" :class="firingCount ? 'bad' : offline.length ? 'warn' : 'ok'">
+        <ShieldAlert v-if="firingCount" class="kpi-icon" />
+        <WifiOff v-else-if="offline.length" class="kpi-icon" />
+        <Server v-else class="kpi-icon" />
+      </div>
+      <div class="kpi-info">
+        <div class="kpi-title">集群状态</div>
+        <div class="kpi-value">
+          <b>{{ online }}</b><span class="sub">/ {{ total }} 在线</span>
+        </div>
+        <div class="kpi-desc">
+          <span v-if="firingCount" class="text-bad">{{ firingCount }} 条活跃告警</span>
+          <span v-else-if="offline.length" class="text-warn">{{ offline.length }} 台机器离线</span>
+          <span v-else class="text-ok">所有系统运行正常</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <RingGauge :val="clusterCpu" :size="54" :stroke-width="5" />
+      <div class="kpi-info">
+        <div class="kpi-title">集群平均 CPU</div>
+        <div class="kpi-value"><b>{{ clusterCpu.toFixed(1) }}</b><span class="sub">%</span></div>
+        <div class="kpi-desc">共 {{ online }} 台在线节点计算</div>
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <RingGauge :val="clusterMemPct" :size="54" :stroke-width="5" />
+      <div class="kpi-info">
+        <div class="kpi-title">集群内存总用量</div>
+        <div class="kpi-value"><b>{{ clusterMemPct.toFixed(1) }}</b><span class="sub">%</span></div>
+        <div class="kpi-desc">{{ fmtBytes(clusterMemUsed) }} / {{ fmtBytes(clusterMemTotal) }}</div>
+      </div>
+    </div>
+
+    <div class="kpi-card" @click="$router.push('/traffic')">
+      <div class="kpi-icon-wrap info">
+        <Activity class="kpi-icon" />
+      </div>
+      <div class="kpi-info">
+        <div class="kpi-title">实时网络总速率</div>
+        <div class="kpi-value net-speed">
+          <span title="下行总带宽">↓ {{ fmtBps(clusterRxBps) }}</span>
+          <span title="上行总带宽">↑ {{ fmtBps(clusterTxBps) }}</span>
+        </div>
+        <div class="kpi-desc">备份：{{ backupText }}</div>
+      </div>
+    </div>
   </div>
 
-  <div class="sec-bar">
-    <h3 class="sech">服务器摘要（{{ shownServers.length }}/{{ servers.length }}）</h3>
-    <div class="dash-filters">
-      <el-input v-model="searchQ" size="small" placeholder="搜索名称/IP/备注" clearable style="width:170px" />
+  <!-- 工具过滤栏与视图切换 -->
+  <div class="control-bar">
+    <div class="status-pills">
+      <button class="spill" :class="{ on: filterStatus === 'all' }" @click="filterStatus = 'all'">
+        全部 ({{ servers.length }})
+      </button>
+      <button class="spill" :class="{ on: filterStatus === 'online' }" @click="filterStatus = 'online'">
+        <span class="pdot ok"></span> 在线 ({{ online }})
+      </button>
+      <button v-if="firingCount" class="spill bad-pill" :class="{ on: filterStatus === 'alert' }" @click="filterStatus = 'alert'">
+        <span class="pdot bad"></span> 告警 ({{ firingCount }})
+      </button>
+      <button v-if="offline.length" class="spill bad-pill" :class="{ on: filterStatus === 'offline' }" @click="filterStatus = 'offline'">
+        <span class="pdot bad"></span> 离线 ({{ offline.length }})
+      </button>
+    </div>
+
+    <div class="filters-right">
+      <el-input v-model="searchQ" size="small" placeholder="搜索名称 / IP / 备注" clearable style="width:170px" />
+      <el-select v-if="allGroups.length" v-model="selectedGroup" size="small" placeholder="全部分组" clearable style="width:115px">
+        <el-option label="全部分组" value="" />
+        <el-option v-for="g in allGroups" :key="g" :label="`${g} (${groupCount(g)})`" :value="g" />
+      </el-select>
       <el-select v-model="sortBy" size="small" style="width:120px">
         <el-option label="默认排序" value="default" />
         <el-option label="CPU 降序" value="cpu_desc" />
@@ -42,42 +100,228 @@
         <el-option label="磁盘 降序" value="disk_desc" />
         <el-option label="名称 升序" value="name_asc" />
       </el-select>
+      <!-- 视图模式切换 -->
+      <el-radio-group v-model="viewMode" size="small" @change="saveViewMode">
+        <el-radio-button label="grid" title="网格卡片视图"><LayoutGrid class="view-icon" /></el-radio-button>
+        <el-radio-button label="table" title="紧凑表格视图"><ListFilter class="view-icon" /></el-radio-button>
+      </el-radio-group>
     </div>
   </div>
-  <div v-if="allGroups.length" class="group-pills">
-    <button class="gpill" :class="{ on: !selectedGroup }" @click="selectedGroup = ''">全部 ({{ servers.length }})</button>
-    <button v-for="g in allGroups" :key="g" class="gpill" :class="{ on: selectedGroup === g }" @click="selectedGroup = g">
-      {{ g }} ({{ groupCount(g) }})
-    </button>
-  </div>
-  <div v-if="shownServers.length" class="cards">
-    <div v-for="s in shownServers" :key="s.id" class="scard" @click="$router.push(`/servers/${s.id}`)">
-      <div class="stop">
-        <span class="dot" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
-        <strong class="sname">{{ s.name || s.hostname || s.id }}</strong>
-        <el-button link size="small" class="renbtn" title="改名" @click.stop="startRename(s)">✎</el-button>
-        <span v-if="firingIds.has(s.id)" class="warntag">告警</span>
-        <span v-if="failedIds.has(s.id)" class="warntag gray">下发失败</span>
-      </div>
-      <div class="muted meta">{{ s.ipv4 || s.hostname || '—' }}<template v-if="s.group"> · {{ s.group }}</template></div>
-      <div class="note" :class="{ empty: !s.note }" @click.stop="startNote(s)" :title="s.note || '添加备注'">{{ s.note || '＋ 添加备注' }}</div>
-      <template v-if="s.status === 'online' && s.last_metrics">
-        <div class="bar"><span>CPU {{ cpuOf(s).toFixed(0) }}%</span><Meter :val="cpuOf(s)" /></div>
-        <div class="bar"><span>内存 {{ memOf(s).toFixed(0) }}%</span><Meter :val="memOf(s)" /></div>
-        <div class="bar"><span>磁盘 {{ diskOf(s).toFixed(0) }}%</span><Meter :val="diskOf(s)" /></div>
-        <div class="net">
-          <span>↓ {{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</span>
-          <span>↑ {{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</span>
-          <span>负载 {{ (s.last_metrics.load1 ?? 0).toFixed(2) }}</span>
-        </div>
-        <div class="traf">{{ trafficText(s.id) }}</div>
-        <div class="muted foot">运行 {{ fmtUptime(s.boot_time) }} · 心跳 {{ agoTs(s.last_heartbeat) }}</div>
-      </template>
-      <div v-else class="muted foot">离线 · 最后心跳 {{ fmtTime(s.last_heartbeat) }}</div>
-    </div>
-  </div>
-  <div v-else class="card"><el-empty :description="servers.length ? '没有匹配的服务器' : '还没有服务器，先添加第一台'" /></div>
 
+  <!-- 网格卡片视图 -->
+  <div v-if="viewMode === 'grid'">
+    <div v-if="shownServers.length" class="server-grid">
+      <div
+        v-for="s in shownServers"
+        :key="s.id"
+        class="server-card"
+        :class="{
+          'has-alert': firingIds.has(s.id),
+          'is-offline': s.status !== 'online'
+        }"
+        @click="$router.push(`/servers/${s.id}`)"
+      >
+        <!-- 卡片头部 -->
+        <div class="card-head">
+          <div class="title-line">
+            <span class="status-dot" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
+            <strong class="server-name" :title="s.name || s.hostname || s.id">{{ s.name || s.hostname || s.id }}</strong>
+            <button class="ren-btn" title="修改名称" @click.stop="startRename(s)">✎</button>
+          </div>
+          <!-- 快捷操作区 -->
+          <div class="quick-actions" @click.stop>
+            <button v-if="s.status === 'online'" class="qbtn" title="直接打开 SSH 终端" @click="openTerminal(s.id)">
+              <TerminalSquare class="qico" />
+            </button>
+            <button v-if="s.status === 'online'" class="qbtn" title="浏览文件管理" @click="openFiles(s.id)">
+              <FolderTree class="qico" />
+            </button>
+            <span v-if="firingIds.has(s.id)" class="badge-alert">告警</span>
+            <span v-if="failedIds.has(s.id)" class="badge-fail">下发失败</span>
+          </div>
+        </div>
+
+        <!-- IP 与备注 -->
+        <div class="meta-row">
+          <span class="ip-tag mono" @click.stop="copyIp(s.ipv4 || s.hostname || '')" title="点击复制 IP">
+            {{ s.ipv4 || s.hostname || '—' }}
+          </span>
+          <span v-if="s.group" class="group-tag">{{ s.group }}</span>
+        </div>
+        <div class="note-box" :class="{ empty: !s.note }" @click.stop="startNote(s)" :title="s.note || '点击添加备注'">
+          {{ s.note || '＋ 备注' }}
+        </div>
+
+        <!-- 在线状态资源指标 -->
+        <template v-if="s.status === 'online' && s.last_metrics">
+          <div class="metrics-block">
+            <!-- CPU 胶囊 -->
+            <div class="metric-row">
+              <span class="m-label">CPU</span>
+              <div class="m-bar-wrap">
+                <div class="m-bar" :class="barColor(cpuOf(s))" :style="{ width: Math.min(cpuOf(s), 100) + '%' }"></div>
+              </div>
+              <span class="m-val" :class="textColor(cpuOf(s))">{{ cpuOf(s).toFixed(0) }}%</span>
+            </div>
+
+            <!-- 内存 胶囊 -->
+            <div class="metric-row">
+              <span class="m-label">内存</span>
+              <div class="m-bar-wrap">
+                <div class="m-bar" :class="barColor(memOf(s))" :style="{ width: Math.min(memOf(s), 100) + '%' }"></div>
+              </div>
+              <span class="m-val" :class="textColor(memOf(s))">{{ memOf(s).toFixed(0) }}%</span>
+            </div>
+
+            <!-- 磁盘 胶囊 -->
+            <div class="metric-row">
+              <span class="m-label">磁盘</span>
+              <div class="m-bar-wrap">
+                <div class="m-bar" :class="barColor(diskOf(s))" :style="{ width: Math.min(diskOf(s), 100) + '%' }"></div>
+              </div>
+              <span class="m-val" :class="textColor(diskOf(s))">{{ diskOf(s).toFixed(0) }}%</span>
+            </div>
+          </div>
+
+          <!-- 实时网络速率与负载 -->
+          <div class="card-network">
+            <span class="net-item" title="实时下行速率">↓ {{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</span>
+            <span class="net-item" title="实时上行速率">↑ {{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</span>
+            <span class="net-item load" title="1分钟平均系统负载">负载 {{ (s.last_metrics.load1 ?? 0).toFixed(2) }}</span>
+          </div>
+
+          <!-- 底栏：开机时间与心跳 -->
+          <div class="card-foot">
+            <span class="foot-time">开机 {{ fmtUptime(s.boot_time) }}</span>
+            <span class="foot-dot">·</span>
+            <span class="foot-heartbeat">{{ agoTs(s.last_heartbeat) }}</span>
+          </div>
+        </template>
+
+        <!-- 离线展示 -->
+        <div v-else class="offline-placeholder">
+          <WifiOff class="offline-icon" />
+          <span>离线 · 最后心跳 {{ fmtTime(s.last_heartbeat) }}</span>
+        </div>
+      </div>
+    </div>
+    <div v-else class="card empty-card">
+      <el-empty :description="servers.length ? '没有匹配的服务器，试试清空搜索' : '还没有服务器，先添加第一台'" />
+    </div>
+  </div>
+
+  <!-- 紧凑表格视图（高密度横向对比） -->
+  <div v-else class="card table-card">
+    <el-table
+      :data="shownServers"
+      class="compact-table"
+      style="width:100%"
+      @row-click="(s: Srv) => $router.push(`/servers/${s.id}`)"
+    >
+      <el-table-column label="状态" width="80">
+        <template #default="{ row }">
+          <span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">
+            {{ row.status === 'online' ? '在线' : '离线' }}
+          </span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="名称 / IP" min-width="190">
+        <template #default="{ row }">
+          <div class="table-name-wrap">
+            <div class="table-name">
+              <strong>{{ row.name || row.hostname || row.id }}</strong>
+              <span v-if="firingIds.has(row.id)" class="badge-alert-mini">告警</span>
+            </div>
+            <div class="table-ip mono">
+              {{ row.ipv4 || row.hostname || '—' }}
+              <span v-if="row.note" class="table-note-mini">· {{ row.note }}</span>
+            </div>
+          </div>
+        </template>
+      </el-table-column>
+
+      <el-table-column prop="group" label="分组" width="95">
+        <template #default="{ row }">
+          <span v-if="row.group" class="group-tag">{{ row.group }}</span>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="CPU" width="130" sortable :sort-method="(a: Srv, b: Srv) => cpuOf(a) - cpuOf(b)">
+        <template #default="{ row }">
+          <div v-if="row.status === 'online'" class="table-metric">
+            <span class="m-val" :class="textColor(cpuOf(row))">{{ cpuOf(row).toFixed(0) }}%</span>
+            <div class="m-bar-wrap">
+              <div class="m-bar" :class="barColor(cpuOf(row))" :style="{ width: Math.min(cpuOf(row), 100) + '%' }"></div>
+            </div>
+          </div>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="内存" width="145" sortable :sort-method="(a: Srv, b: Srv) => memOf(a) - memOf(b)">
+        <template #default="{ row }">
+          <div v-if="row.status === 'online'" class="table-metric">
+            <span class="m-val" :class="textColor(memOf(row))">{{ memOf(row).toFixed(0) }}%</span>
+            <div class="m-bar-wrap">
+              <div class="m-bar" :class="barColor(memOf(row))" :style="{ width: Math.min(memOf(row), 100) + '%' }"></div>
+            </div>
+          </div>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="磁盘" width="130" sortable :sort-method="(a: Srv, b: Srv) => diskOf(a) - diskOf(b)">
+        <template #default="{ row }">
+          <div v-if="row.status === 'online'" class="table-metric">
+            <span class="m-val" :class="textColor(diskOf(row))">{{ diskOf(row).toFixed(0) }}%</span>
+            <div class="m-bar-wrap">
+              <div class="m-bar" :class="barColor(diskOf(row))" :style="{ width: Math.min(diskOf(row), 100) + '%' }"></div>
+            </div>
+          </div>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="实时速率" min-width="150">
+        <template #default="{ row }">
+          <div v-if="row.status === 'online' && row.last_metrics" class="table-net mono">
+            <span>↓ {{ fmtBps(row.last_metrics.net_rx_bps ?? 0) }}</span>
+            <span>↑ {{ fmtBps(row.last_metrics.net_tx_bps ?? 0) }}</span>
+          </div>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="负载" width="75">
+        <template #default="{ row }">
+          <span v-if="row.status === 'online' && row.last_metrics" class="mono">
+            {{ (row.last_metrics.load1 ?? 0).toFixed(2) }}
+          </span>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="心跳" width="105">
+        <template #default="{ row }">
+          <span class="muted mono" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="操作" width="130" fixed="right">
+        <template #default="{ row }">
+          <div class="table-actions" @click.stop>
+            <el-button v-if="row.status === 'online'" link type="primary" size="small" @click="openTerminal(row.id)">终端</el-button>
+            <el-button v-if="row.status === 'online'" link type="primary" size="small" @click="openFiles(row.id)">文件</el-button>
+            <el-button link type="info" size="small" @click="$router.push(`/servers/${row.id}`)">详情</el-button>
+          </div>
+        </template>
+      </el-table-column>
+    </el-table>
+  </div>
+
+  <!-- 需要处理（折叠收起区） -->
   <div v-if="attention.length" class="attention-block">
     <div class="attention-header" @click="attentionCollapsed = !attentionCollapsed">
       <div class="attention-title">
@@ -85,7 +329,7 @@
         <strong>需要处理（{{ attention.length }}）</strong>
         <span class="muted tip-text">{{ attentionCollapsed ? '已默认折叠，点击展开查看' : '点击收起' }}</span>
       </div>
-      <el-button link size="small" type="primary" class="toggle-btn">
+      <el-button link size="small" type="primary">
         {{ attentionCollapsed ? '展开查看 ▾' : '收起 ▴' }}
       </el-button>
     </div>
@@ -100,43 +344,73 @@
       </div>
     </el-collapse-transition>
   </div>
-  <el-dialog v-model="renShow" title="重命名" width="400px">
+
+  <!-- 重命名弹窗 -->
+  <el-dialog v-model="renShow" title="重命名服务器" width="400px">
     <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
     <template #footer>
       <el-button @click="renShow = false">取消</el-button>
       <el-button type="primary" :loading="renBusy" @click="confirmRename">保存</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="noteShow" title="服务器备注" width="440px">
-    <el-input v-model="noteText" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="如：生产环境 / 负责人 / 到期时间，备注与名称相互独立" />
+
+  <!-- 备注弹窗 -->
+  <el-dialog v-model="noteShow" title="修改服务器备注" width="440px">
+    <el-input v-model="noteText" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="如：生产环境 / 业务说明 / 到期时间" />
     <template #footer>
       <el-button @click="noteShow = false">取消</el-button>
       <el-button type="primary" :loading="noteBusy" @click="confirmNote">保存</el-button>
     </template>
   </el-dialog>
 </template>
+
 <script setup lang="ts">
-// 总览：异常驱动 + 每机摘要卡（1Panel 风格）。列表接口自带 last_metrics，
-// 摘要零额外请求；旧集群 24h 图需拉 N 台历史，已砍掉。
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { DatabaseBackup, LayoutDashboard, Server, ShieldAlert, WifiOff } from "lucide-vue-next";
-import { api, ago, errMsg, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type AlertItem, type Server as Srv } from "../api";
+import {
+  Activity, FolderTree, LayoutDashboard, LayoutGrid, ListFilter,
+  Server, ShieldAlert, TerminalSquare, WifiOff
+} from "lucide-vue-next";
+import {
+  api, ago, copyText, errMsg, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct,
+  type AlertItem, type Server as Srv
+} from "../api";
 import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
-import Meter from "../components/Meter.vue";
+import RingGauge from "../components/RingGauge.vue";
 import { useServers } from "../composables/useServers";
+
+const router = useRouter();
 const { servers, refresh, failed } = useServers();
 const alerts = ref<AlertItem[]>([]);
 const firingCount = ref(0);
 const backupText = ref("—");
-const backupOk = ref(true);
 const attentionCollapsed = ref(true);
-let t1 = 0;
-// 秒级时钟：心跳“x秒前”每秒推进（与服务器列表页同机制）。
+const refreshing = ref(false);
+
+const viewMode = ref<"grid" | "table">(
+  (localStorage.getItem("dash_view_mode") as "grid" | "table") || "grid"
+);
+function saveViewMode(m: "grid" | "table") {
+  localStorage.setItem("dash_view_mode", m);
+}
+
+// 筛选与排序
+const searchQ = ref("");
+const filterStatus = ref<"all" | "online" | "alert" | "offline">("all");
+const selectedGroup = ref("");
+const sortBy = ref("default");
+
+// 秒级时钟推进心跳
 const now = ref(Date.now());
 let clock = 0;
-function agoTs(s: string) { void now.value; return ago(s); }
+let t1 = 0;
+function agoTs(s: string) {
+  void now.value;
+  return ago(s);
+}
+
 const total = computed(() => servers.value.length);
 const online = computed(() => servers.value.filter((s) => s.status === "online").length);
 const offline = computed(() => servers.value.filter((s) => s.status !== "online"));
@@ -148,32 +422,39 @@ const failedIds = computed(() => {
   }
   return m;
 });
-// attention 严重度排序：离线 > 有 firing 告警 > 下发失败。
-const attention = computed(() => {
-  const rank = (s: Srv) => (s.status !== "online" ? 0 : firingIds.value.has(s.id) ? 1 : 2);
-  return servers.value.filter((s) => s.status !== "online" || firingIds.value.has(s.id) || failedIds.value.has(s.id))
-    .sort((a, b) => rank(a) - rank(b));
-});
-function whyOf(s: Srv): string {
-  const w: string[] = [];
-  if (s.status !== "online") w.push("离线");
-  if (firingIds.value.has(s.id)) w.push("有告警");
-  if (failedIds.value.has(s.id)) w.push("下发失败");
-  return w.join(" · ");
-}
-function cpuOf(s: Srv) { return s.last_metrics?.cpu_usage ?? 0; }
-function memOf(s: Srv) { return memPct(s); }
-function pseudoFS(fs: string) { return ["squashfs", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "fuse.snapfuse"].includes(fs); }
-function diskOf(s: Srv) {
-  const ds = (s.last_metrics?.disks ?? []).filter((d) => !pseudoFS(d.fstype));
-  if (!ds.length) return 0;
-  const root = ds.find((d) => d.path === "/");
-  return root ? root.usage : Math.max(...ds.map((d) => d.usage));
-}
 
-const searchQ = ref("");
-const selectedGroup = ref("");
-const sortBy = ref("default");
+// 计算集群宏观聚合指标
+const onlineServers = computed(() => servers.value.filter((s) => s.status === "online" && s.last_metrics));
+
+const clusterCpu = computed(() => {
+  const list = onlineServers.value;
+  if (!list.length) return 0;
+  const sum = list.reduce((acc, s) => acc + (s.last_metrics?.cpu_usage ?? 0), 0);
+  return sum / list.length;
+});
+
+const clusterMemUsed = computed(() => {
+  return onlineServers.value.reduce((acc, s) => acc + (s.last_metrics?.mem_used ?? 0), 0);
+});
+
+const clusterMemTotal = computed(() => {
+  return onlineServers.value.reduce((acc, s) => acc + (s.last_metrics?.mem_total ?? 0), 0);
+});
+
+const clusterMemPct = computed(() => {
+  if (clusterMemTotal.value <= 0) return 0;
+  return (clusterMemUsed.value / clusterMemTotal.value) * 100;
+});
+
+const clusterRxBps = computed(() => {
+  return onlineServers.value.reduce((acc, s) => acc + (s.last_metrics?.net_rx_bps ?? 0), 0);
+});
+
+const clusterTxBps = computed(() => {
+  return onlineServers.value.reduce((acc, s) => acc + (s.last_metrics?.net_tx_bps ?? 0), 0);
+});
+
+// 分组处理
 const allGroups = computed(() => {
   const gs = new Set<string>();
   for (const s of servers.value) {
@@ -181,18 +462,72 @@ const allGroups = computed(() => {
   }
   return Array.from(gs);
 });
+
 function groupCount(g: string) {
   return servers.value.filter((s) => s.group === g).length;
 }
+
+function pseudoFS(fs: string) {
+  return ["squashfs", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "fuse.snapfuse"].includes(fs);
+}
+
+function cpuOf(s: Srv) {
+  return s.last_metrics?.cpu_usage ?? 0;
+}
+
+function memOf(s: Srv) {
+  return memPct(s);
+}
+
+function diskOf(s: Srv) {
+  const ds = (s.last_metrics?.disks ?? []).filter((d) => !pseudoFS(d.fstype));
+  if (!ds.length) return 0;
+  const root = ds.find((d) => d.path === "/");
+  return root ? root.usage : Math.max(...ds.map((d) => d.usage));
+}
+
+function barColor(val: number): string {
+  if (val >= 90) return "hot";
+  if (val >= 75) return "warm";
+  return "ok";
+}
+
+function textColor(val: number): string {
+  if (val >= 90) return "text-bad";
+  if (val >= 75) return "text-warn";
+  return "";
+}
+
+// 过滤后的服务器列表
 const shownServers = computed(() => {
   let list = servers.value.slice();
+
+  // 状态筛选
+  if (filterStatus.value === "online") {
+    list = list.filter((s) => s.status === "online");
+  } else if (filterStatus.value === "alert") {
+    list = list.filter((s) => firingIds.value.has(s.id));
+  } else if (filterStatus.value === "offline") {
+    list = list.filter((s) => s.status !== "online");
+  }
+
+  // 搜索
   const q = searchQ.value.trim().toLowerCase();
   if (q) {
-    list = list.filter((s) => (s.name || s.hostname || s.id).toLowerCase().includes(q) || (s.ipv4 || "").toLowerCase().includes(q) || (s.note || "").toLowerCase().includes(q));
+    list = list.filter(
+      (s) =>
+        (s.name || s.hostname || s.id).toLowerCase().includes(q) ||
+        (s.ipv4 || "").toLowerCase().includes(q) ||
+        (s.note || "").toLowerCase().includes(q)
+    );
   }
+
+  // 分组筛选
   if (selectedGroup.value) {
     list = list.filter((s) => s.group === selectedGroup.value);
   }
+
+  // 排序
   if (sortBy.value === "cpu_desc") {
     list.sort((a, b) => cpuOf(b) - cpuOf(a));
   } else if (sortBy.value === "mem_desc") {
@@ -204,60 +539,97 @@ const shownServers = computed(() => {
   }
   return list;
 });
-// 流量汇总：一次拉全（/traffic/summary），卡片按 server_id 取今日/累计。
-interface TrafSum { server_id: string; today_rx_bytes: string; today_tx_bytes: string; total_rx_bytes: string; total_tx_bytes: string }
-const traf = ref(new Map<string, TrafSum>());
-function bytesOf(v: string): string {
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? fmtBytes(n) : "—";
+
+// 需要处理列表
+const attention = computed(() => {
+  const rank = (s: Srv) => (s.status !== "online" ? 0 : firingIds.value.has(s.id) ? 1 : 2);
+  return servers.value
+    .filter((s) => s.status !== "online" || firingIds.value.has(s.id) || failedIds.value.has(s.id))
+    .sort((a, b) => rank(a) - rank(b));
+});
+
+function whyOf(s: Srv): string {
+  const w: string[] = [];
+  if (s.status !== "online") w.push("离线");
+  if (firingIds.value.has(s.id)) w.push("有活跃告警");
+  if (failedIds.value.has(s.id)) w.push("下发配置失败");
+  return w.join(" · ");
 }
-function trafficText(id: string): string {
-  const t = traf.value.get(id);
-  if (!t) return "流量 今日 — · 累计 —";
-  return `流量 今日 ↓${bytesOf(t.today_rx_bytes)} ↑${bytesOf(t.today_tx_bytes)} · 累计 ↓${bytesOf(t.total_rx_bytes)} ↑${bytesOf(t.total_tx_bytes)}`;
+
+// 快捷操作
+function openTerminal(id: string) {
+  router.push(`/servers/${id}/terminal`);
 }
-async function loadTraffic() {
+
+function openFiles(id: string) {
+  router.push(`/servers/${id}/files`);
+}
+
+async function copyIp(ip: string) {
+  if (!ip) return;
+  await copyText(ip);
+  ElMessage.success(`已复制 IP: ${ip}`);
+}
+
+async function handleRefresh() {
+  refreshing.value = true;
   try {
-    const { data } = await api.get("/traffic/summary");
-    traf.value = new Map((data.items ?? []).map((t: TrafSum) => [t.server_id, t]));
-  } catch { /* ignore：卡片显示 — */ }
+    await refresh();
+    await loadSide();
+  } finally {
+    refreshing.value = false;
+  }
 }
-// 卡片改名（与服务器列表页同接口，只改 name）。
+
+// 重命名
 const renShow = ref(false);
 const renId = ref("");
 const renName = ref("");
 const renBusy = ref(false);
+
 function startRename(s: Srv) {
-  renId.value = s.id; renName.value = s.name || "";
+  renId.value = s.id;
+  renName.value = s.name || "";
   renShow.value = true;
 }
+
 async function confirmRename() {
   const name = renName.value.trim();
-  if (!name) { ElMessage.warning("名称不能为空"); return; }
+  if (!name) {
+    ElMessage.warning("名称不能为空");
+    return;
+  }
   renBusy.value = true;
   try {
     await api.patch(`/servers/${renId.value}`, { name });
-    renShow.value = false; await refresh();
+    renShow.value = false;
+    await refresh();
+    ElMessage.success("名称已修改");
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "重命名失败"));
   } finally {
     renBusy.value = false;
   }
 }
-// 备注与名称相互独立：PATCH {note}，空字符串即清空。
+
+// 备注
 const noteShow = ref(false);
 const noteId = ref("");
 const noteText = ref("");
 const noteBusy = ref(false);
+
 function startNote(s: Srv) {
-  noteId.value = s.id; noteText.value = s.note || "";
+  noteId.value = s.id;
+  noteText.value = s.note || "";
   noteShow.value = true;
 }
+
 async function confirmNote() {
   noteBusy.value = true;
   try {
     await api.patch(`/servers/${noteId.value}`, { note: noteText.value.trim() });
-    noteShow.value = false; await refresh();
+    noteShow.value = false;
+    await refresh();
     ElMessage.success("备注已保存");
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "保存失败"));
@@ -265,45 +637,372 @@ async function confirmNote() {
     noteBusy.value = false;
   }
 }
+
+// 加载告警与备份
 async function loadSide() {
   try {
     const a = await api.get("/alerts");
     alerts.value = a.data.items ?? [];
     firingCount.value = a.data.firing ?? alerts.value.length;
-  } catch { alerts.value = []; firingCount.value = 0; }
+  } catch {
+    alerts.value = [];
+    firingCount.value = 0;
+  }
+
   try {
     const b = await api.get("/backups");
     const items = b.data.items ?? [];
     if (items.length) {
       const d = Date.now() - new Date(items[0].created_at).getTime();
       const h = Math.floor(d / 3600000);
-      backupText.value = h < 1 ? "刚备份" : h < 24 ? `${h}小时前` : `${Math.floor(h / 24)}天前`;
-      backupOk.value = h < 24 * 3;
+      backupText.value = h < 1 ? "刚刚" : h < 24 ? `${h}小时前` : `${Math.floor(h / 24)}天前`;
     } else {
       backupText.value = "从未备份";
-      backupOk.value = false;
     }
-  } catch { backupText.value = "—"; }
+  } catch {
+    backupText.value = "—";
+  }
 }
+
 onMounted(async () => {
   await loadSide();
-  void loadTraffic();
   t1 = window.setInterval(loadSide, 15000);
-  // 心跳“x秒前”只需 10s 刷新一次：每秒更新会让整组服务器卡片跟着重渲染。
-  clock = window.setInterval(() => { now.value = Date.now(); }, 10000);
+  clock = window.setInterval(() => {
+    now.value = Date.now();
+  }, 10000);
 });
-onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
+
+onUnmounted(() => {
+  window.clearInterval(t1);
+  window.clearInterval(clock);
+});
 </script>
+
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 8px; }
-.stat { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; text-align: left; color: var(--ink); transition: all .2s ease; }
-.stat:hover { border-color: var(--brand); transform: translateY(-1px); box-shadow: var(--card-shadow-hover); }
-.stat b { font-size: 22px; display: block; font-weight: 700; letter-spacing: -0.02em; }
-.stat small { color: var(--ink-3); font-size: 12px; margin-top: 2px; }
-.sicon { width: 28px; height: 28px; }
-.sicon.ok { color: var(--ok); }
-.sicon.bad { color: var(--bad); }
+
+/* 集群大盘宏观 KPI */
+.cluster-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.kpi-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: 12px;
+  padding: 16px 18px;
+  cursor: pointer;
+  transition: all .2s ease;
+}
+.kpi-card:hover {
+  border-color: var(--brand);
+  transform: translateY(-1px);
+  box-shadow: var(--card-shadow-hover);
+}
+.kpi-card.alert {
+  border-color: rgba(220, 38, 38, 0.4);
+  background: linear-gradient(to bottom right, var(--surface), var(--bad-bg));
+}
+.kpi-icon-wrap {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.kpi-icon-wrap.ok { background: var(--ok-bg); color: var(--ok); }
+.kpi-icon-wrap.bad { background: var(--bad-bg); color: var(--bad); }
+.kpi-icon-wrap.warn { background: var(--warn-bg); color: var(--warn); }
+.kpi-icon-wrap.info { background: var(--info-bg); color: var(--brand); }
+.kpi-icon { width: 22px; height: 22px; }
+.kpi-info { flex: 1; min-width: 0; }
+.kpi-title { font-size: 12px; color: var(--ink-3); font-weight: 500; }
+.kpi-value { font-size: 20px; font-weight: 700; color: var(--ink); margin: 2px 0; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 4px; }
+.kpi-value .sub { font-size: 12px; color: var(--ink-3); font-weight: 400; }
+.kpi-value.net-speed { font-size: 13px; font-weight: 600; flex-direction: column; gap: 0; }
+.kpi-desc { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 过滤工具条 */
+.control-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.status-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.spill {
+  border: 1px solid var(--card-border);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  color: var(--ink-2);
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all .15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.spill:hover { border-color: var(--brand); color: var(--brand); }
+.spill.on { background: var(--brand-bg); color: var(--brand); font-weight: 600; border-color: var(--brand); }
+.spill.bad-pill.on { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
+.pdot { width: 6px; height: 6px; border-radius: 99px; }
+.pdot.ok { background: var(--ok); }
+.pdot.bad { background: var(--bad); }
+.filters-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.view-icon { width: 14px; height: 14px; }
+
+/* 网格卡片布局 */
+.server-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.server-card {
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: 12px;
+  padding: 16px 18px;
+  cursor: pointer;
+  transition: all .2s ease;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.server-card:hover {
+  border-color: var(--brand);
+  transform: translateY(-2px);
+  box-shadow: var(--card-shadow-hover);
+}
+.server-card.has-alert {
+  border-color: rgba(220, 38, 38, 0.5);
+  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
+}
+.server-card.is-offline {
+  opacity: 0.75;
+}
+
+/* 卡片头部 */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+.status-dot.ok { background: var(--ok); box-shadow: 0 0 0 2px var(--ok-bg); }
+.status-dot.bad { background: var(--bad); }
+.server-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.server-card:hover .server-name { color: var(--brand); }
+.ren-btn {
+  opacity: 0;
+  background: none;
+  border: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 2px;
+  transition: opacity .15s;
+}
+.server-card:hover .ren-btn { opacity: 1; }
+.quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.qbtn {
+  background: var(--hover);
+  border: none;
+  border-radius: 6px;
+  padding: 4px 6px;
+  cursor: pointer;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  transition: all .15s;
+}
+.qbtn:hover { background: var(--brand-bg); color: var(--brand); }
+.qico { width: 14px; height: 14px; }
+.badge-alert {
+  font-size: 11px;
+  background: var(--bad-bg);
+  color: var(--bad);
+  border: 1px solid var(--bad);
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-weight: 500;
+}
+.badge-fail {
+  font-size: 11px;
+  background: var(--hover);
+  color: var(--ink-3);
+  padding: 1px 7px;
+  border-radius: 99px;
+}
+
+/* IP 与分组与备注 */
+.meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+.ip-tag {
+  font-size: 12px;
+  color: var(--ink-3);
+  background: var(--hover);
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: copy;
+}
+.ip-tag:hover { color: var(--brand); background: var(--brand-bg); }
+.group-tag {
+  font-size: 11px;
+  color: var(--ink-2);
+  background: rgba(100, 116, 139, 0.12);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.note-box {
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--hover);
+  border-radius: 6px;
+  padding: 2px 8px;
+  margin-bottom: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.note-box.empty { color: var(--ink-3); opacity: 0.8; }
+
+/* 资源进度条 */
+.metrics-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.metric-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.m-label {
+  width: 28px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.m-bar-wrap {
+  flex: 1;
+  height: 6px;
+  background: var(--hover);
+  border-radius: 99px;
+  overflow: hidden;
+}
+[data-theme="dark"] .m-bar-wrap { background: rgba(255, 255, 255, 0.08); }
+.m-bar {
+  height: 100%;
+  border-radius: 99px;
+  transition: width .3s ease;
+}
+.m-bar.ok { background: var(--brand); }
+.m-bar.warm { background: var(--warn); }
+.m-bar.hot { background: var(--bad); }
+.m-val {
+  width: 38px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* 实时网络与底栏 */
+.card-network {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.net-item { display: inline-flex; align-items: center; gap: 2px; }
+.card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.foot-dot { opacity: 0.5; }
+.offline-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  padding: 24px 0 12px;
+}
+.offline-icon { width: 18px; height: 18px; color: var(--bad); }
+
+/* 表格视图样式 */
+.table-card { padding: 8px 16px; }
+.compact-table :deep(.el-table__row) { cursor: pointer; }
+.table-name-wrap { display: flex; flex-direction: column; }
+.table-name { display: flex; align-items: center; gap: 6px; }
+.table-name strong { font-size: 14px; color: var(--ink); }
+.table-name:hover strong { color: var(--brand); }
+.table-ip { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.table-note-mini { color: var(--ink-3); opacity: 0.8; }
+.badge-alert-mini { font-size: 10px; color: var(--bad); background: var(--bad-bg); border-radius: 4px; padding: 0 4px; }
+.table-metric { display: flex; align-items: center; gap: 8px; }
+.table-metric .m-val { width: 34px; text-align: left; }
+.table-net { display: flex; flex-direction: column; font-size: 12px; gap: 1px; color: var(--ink-2); }
+.table-actions { display: flex; gap: 2px; }
+
+/* 辅助语义颜色 */
+.text-ok { color: var(--ok); }
+.text-warn { color: var(--warn); }
+.text-bad { color: var(--bad); font-weight: 600; }
+
+/* 折叠处理列表 */
 .attention-block { margin: 24px 0 12px; }
 .attention-header {
   display: flex;
@@ -317,31 +1016,10 @@ onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
   cursor: pointer;
   transition: all .2s ease;
 }
-.attention-header:hover {
-  border-color: var(--brand);
-}
-.attention-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.bad-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 99px;
-  background: var(--bad);
-}
-.tip-text {
-  font-size: 12px;
-  margin-left: 6px;
-}
-.sech { font-size: 13px; color: var(--ink-3); font-weight: 600; margin: 0 0 10px; }
-.sec-bar { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 10px; flex-wrap: wrap; gap: 8px; }
-.dash-filters { display: flex; align-items: center; gap: 8px; }
-.group-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
-.gpill { border: 1px solid var(--card-border); background: var(--surface); box-shadow: var(--card-shadow); color: var(--ink-2); font-size: 12px; padding: 4px 12px; border-radius: 99px; cursor: pointer; transition: all .15s; }
-.gpill:hover { border-color: var(--brand); color: var(--brand); }
-.gpill.on { background: var(--brand-bg); color: var(--brand); font-weight: 600; border-color: var(--brand); }
+.attention-header:hover { border-color: var(--brand); }
+.attention-title { display: flex; align-items: center; gap: 8px; }
+.bad-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--bad); }
+.tip-text { font-size: 12px; margin-left: 6px; }
 .list { padding: 4px 24px; }
 .row { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
 .row:last-child { border: 0; }
@@ -350,31 +1028,16 @@ onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
 .name .muted { font-weight: 400; margin-left: 6px; }
 .why { font-size: 12px; }
 .go { color: var(--brand); font-size: 13px; white-space: nowrap; }
-.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.scard { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: all .2s ease; }
-.scard:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--card-shadow-hover); }
-.stop { display: flex; align-items: center; gap: 8px; }
-.dot { width: 9px; height: 9px; border-radius: 99px; flex-shrink: 0; }
-.dot.ok { background: var(--ok); }
-.dot.bad { background: var(--bad); }
-.sname { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.renbtn { opacity: 0; margin-left: 2px; }
-.scard:hover .renbtn { opacity: 1; }
-.warntag { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 99px; padding: 0 8px; white-space: nowrap; }
-.warntag.gray { color: var(--ink-3); border-color: var(--border); }
-.meta { font-size: 12px; margin: 6px 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note { font-size: 12px; color: var(--ink-2); background: var(--hover); border-radius: 6px; padding: 3px 8px; margin-bottom: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.note.empty { color: var(--ink-3); }
-.bar { margin-top: 8px; }
-.bar span { font-size: 12px; color: var(--ink-2); }
-.net { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; margin-top: 10px; font-variant-numeric: tabular-nums; }
-.traf { font-size: 12px; color: var(--ink-2); margin-top: 6px; font-variant-numeric: tabular-nums; }
-.foot { font-size: 12px; margin-top: 8px; }
-@media (max-width: 1100px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 860px) {
-  .stats { grid-template-columns: 1fr 1fr; }
-  .cards { grid-template-columns: 1fr; }
-  .row { flex-wrap: wrap; }
-  .name { flex-basis: 100%; }
+
+/* 响应式适配 */
+@media (max-width: 1200px) {
+  .cluster-kpis { grid-template-columns: repeat(2, 1fr); }
+  .server-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 768px) {
+  .cluster-kpis { grid-template-columns: 1fr; }
+  .server-grid { grid-template-columns: 1fr; }
+  .control-bar { flex-direction: column; align-items: stretch; }
+  .filters-right { justify-content: space-between; }
 }
 </style>
