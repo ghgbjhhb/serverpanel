@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="我的服务" desc="常用网址导航：点卡片新标签打开，存本机浏览器">
+  <PageHead title="我的服务" desc="常用服务与网址快捷直达">
     <template #icon><Globe class="hicon" /></template>
     <template #actions><el-button type="primary" @click="openAdd">＋ 添加网址</el-button></template>
   </PageHead>
@@ -18,7 +18,7 @@
       </div>
     </div>
   </div>
-  <div v-else class="card"><el-empty description="还没有收藏的网址，点右上添加（如面板、探针、博客）" /></div>
+  <div v-else class="card"><el-empty description="暂无收藏网址，点击右上角添加" /></div>
   <el-dialog v-model="show" :title="ed.id ? '编辑网址' : '添加网址'" width="440px">
     <el-form :model="ed" label-width="52px">
       <el-form-item label="名称" required><el-input v-model="ed.name" maxlength="30" show-word-limit placeholder="如：探针" /></el-form-item>
@@ -93,7 +93,7 @@ function save() {
 }
 async function remove(s: Site) {
   try {
-    await ElMessageBox.confirm(`删除导航「${s.name}」？`, "确认", { type: "warning" });
+    await ElMessageBox.confirm(`删除导航「${s.name}」？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
   sites.value = sites.value.filter((x) => x.id !== s.id);
   persist();
@@ -102,14 +102,14 @@ async function remove(s: Site) {
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.scard { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; cursor: pointer; }
-.scard:hover { border-color: var(--brand); }
+.scard { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: all .2s ease; }
+.scard:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--card-shadow-hover); }
 .stop { display: flex; align-items: center; gap: 10px; }
-.favicon { width: 32px; height: 32px; border-radius: 9px; background: var(--brand-bg); color: var(--brand); font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0; }
-.sname { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.url { font-size: 12px; margin: 6px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sops { display: flex; gap: 2px; margin-top: 8px; }
+.favicon { width: 34px; height: 34px; border-radius: 9px; background: var(--brand-bg); color: var(--brand); font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
+.sname { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.url { font-size: 12px; margin: 8px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
+.note { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.sops { display: flex; gap: 2px; margin-top: 10px; }
 @media (max-width: 1100px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
 </style>

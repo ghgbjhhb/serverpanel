@@ -6,7 +6,7 @@ import "time"
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.5.0"
+	AgentVersion    = "0.6.2"
 )
 
 // Agent -> Master message types.
@@ -17,6 +17,9 @@ const (
 	MsgExecResult = "exec_result"
 	MsgLogChunk   = "log_chunk"
 	MsgTerminal   = "terminal"
+	// MsgExecChunk 流式命令输出块（share 链接 SSE 实时返回，0.6.0+）：
+	// Agent 边跑边发，Done=true 为最后一块（Exit 为进程退出码）。
+	MsgExecChunk   = "exec_chunk"
 	MsgApplyResult = "apply_result"
 	// MsgDockerViewResult carries the read-only container snapshot reply.
 	MsgDockerViewResult = "docker_view_result"
@@ -44,6 +47,10 @@ const (
 	// CmdFileOp 文件管理操作（0.5.0+）：list/read/write/mkdir/rename/delete，
 	// 经 trace rendezvous 回传，单文件内容上限 2MB（base64 传输）。
 	CmdFileOp = "file_op"
+	// CmdExecStream 流式执行一次命令（0.6.0+，share 临时链接用）：
+	// 与 CmdExec 同语义（Agent 身份执行，多为 root），区别是 Agent 边跑边按
+	// session 回传 MsgExecChunk，Master 以 SSE 实时转给 HTTP 调用方。
+	CmdExecStream = "exec_stream"
 )
 
 // FileOpPayload 文件管理操作请求（Master -> Agent）。Path/Path2 均须绝对路径。
@@ -95,6 +102,33 @@ type LogChunkPayload struct {
 	Data    string `json:"data,omitempty"`
 	Done    bool   `json:"done,omitempty"`
 	Err     string `json:"err,omitempty"`
+}
+
+// ExecStreamPayload Master -> Agent 的流式执行请求。Op: start | stop。
+// Timeout 单次执行秒数：0=默认 30s；Agent 侧钳制到 5..60s。
+type ExecStreamPayload struct {
+	Session string `json:"session"`
+	Op      string `json:"op"`
+	Script  string `json:"script,omitempty"`
+	Timeout int    `json:"timeout,omitempty"`
+}
+
+// ExecChunkPayload Agent -> Master 的一块命令输出；Done=true 为最后一块。
+// Seq 数据块全局自增序号（从 1 起，重组/验丢用）；Bytes 已转发字节总数；
+// Limit 输出上限字节；Signal 进程被信号杀死时的信号名（unix，如 SIGKILL）；
+// DurationMs 整次执行耗时毫秒；Exit 进程退出码（-1=被超时/超限/外部停止杀掉）。
+type ExecChunkPayload struct {
+	Session    string `json:"session"`
+	Data       string `json:"data,omitempty"`
+	Seq        int    `json:"seq,omitempty"`
+	Done       bool   `json:"done,omitempty"`
+	Err        string `json:"err,omitempty"`
+	Exit       int    `json:"exit,omitempty"`
+	Signal     string `json:"signal,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	Bytes      int    `json:"bytes,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
 // Envelope is the common frame; unknown types are ignored for forward compat.

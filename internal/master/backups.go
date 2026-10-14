@@ -135,6 +135,16 @@ func (a *App) handleDownloadBackup(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "snapshot file unavailable"})
 		return
 	}
+	// 备份是含全部凭证的 DB 全量，下载是最高价值外泄面——必须落审计。
+	uid, _ := c.Get("uid")
+	var uidU uint
+	if u, ok := uid.(uint); ok {
+		uidU = u
+	}
+	a.DB.Create(&AuditLog{UserID: uidU, ServerID: "",
+		Action: "GET /backups/:id/download", Target: b.Filename,
+		IP: c.ClientIP(), Status: "ok", Detail: "download snapshot",
+		CreatedAt: time.Now()})
 	c.FileAttachment(p, name)
 }
 func (a *App) deleteSnapshotLocked(b Backup) error {

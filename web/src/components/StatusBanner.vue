@@ -1,5 +1,5 @@
 <template>
-  <div v-if="items.length" class="banner" :class="level">
+  <div class="banner" :class="level">
     <component :is="icon" class="bicon" />
     <div class="bbody">
       <b>{{ title }}</b>
@@ -10,15 +10,14 @@
 </template>
 <script setup lang="ts">
 // 状态横幅：error(红)/warn(黄)/info(蓝)，一眼定级，用于详情页顶与总览异常。
+// 组件本身不再根据 items 控制可见性——显示/隐藏由调用方的 v-if 决定。
 import { computed } from "vue";
 import { AlertTriangle, Info, OctagonX } from "lucide-vue-next";
 const props = defineProps<{
   level: "error" | "warn" | "info";
   title: string;
   detail?: string;
-  items?: unknown[];
 }>();
-const items = computed(() => props.items ?? [1]);
 const icon = computed(() => (props.level === "error" ? OctagonX : props.level === "warn" ? AlertTriangle : Info));
 </script>
 <style scoped>

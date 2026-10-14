@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -184,9 +183,10 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 		s.TelegramChatID = strings.TrimSpace(in.TelegramChatID)
 	}
 	if s.WebhookURL != "" {
-		u, e := url.Parse(s.WebhookURL)
-		if e != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Fragment != "" {
-			c.JSON(400, gin.H{"error": "invalid webhook URL"})
+		// 复用严格校验：阻止 http://127.0.0.1 / 169.254.169.254 / RFC1918 内网
+		// 探测面（之前的 scheme 校验放行这些；严格校验本应复用 Settings 同款）。
+		if err := validateWebhookURL(s.WebhookURL); err != nil {
+			c.JSON(400, gin.H{"error": "invalid or internal webhook URL"})
 			return
 		}
 	}
@@ -273,37 +273,51 @@ func (a *App) CheckMaintenance(tlsCertPath string) {
 
 func (a *App) autoBackupOnce(now time.Time) error {
 	backupMu.Lock()
-	defer backupMu.Unlock()
 	maintenanceSettingsMu.Lock()
-	defer maintenanceSettingsMu.Unlock()
 	cfg, err := a.maintenanceConfig()
 	if err != nil {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
 		return err
 	}
 	day := now.Format("2006-01-02")
 	if !cfg.AutoBackupEnabled || cfg.LastBackupDay >= day || now.Format("15:04") < cfg.BackupTime {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
 		return nil
 	}
 	snap, err := a.createSnapshotLocked(true)
 	if err != nil {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
 		return err
 	}
 	if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Update("last_backup_day", day).Error; err != nil {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
 		return err
 	}
 	if err := a.pruneAutoBackupsLocked(cfg.BackupKeep); err != nil {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
 		return err
 	}
-	// 快照与保留策略落定后再外推：推送失败不影响本地备份链路，只记录结果。
-	if cfg.OffsiteEnabled && cfg.OffsiteTarget != "" {
-		p := filepath.Join(a.backupDir(), snap.Filename)
-		ok := offsitePush(p, cfg.OffsiteTarget)
+	offsiteTarget := cfg.OffsiteTarget
+	offsiteEnabled := cfg.OffsiteEnabled && offsiteTarget != ""
+	snapFile := snap.Filename
+	backupMu.Unlock()
+	maintenanceSettingsMu.Unlock()
+	// rclone 外推可能长达 10 分钟，绝不能占着 backupMu——否则全站备份
+	// 下载/删除/恢复接口都在 Lock() 上等。快照已落定后才做，与本地链分离。
+	if offsiteEnabled {
+		p := filepath.Join(a.backupDir(), snapFile)
+		ok := offsitePush(p, offsiteTarget)
 		now := time.Now()
 		if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Updates(map[string]any{"last_offsite_at": now, "last_offsite_ok": ok}).Error; err != nil {
 			logHub("offsite status persist failed: " + err.Error())
 		}
 		if !ok {
-			return errors.New("offsite push failed: " + snap.Filename)
+			return errors.New("offsite push failed: " + snapFile)
 		}
 	}
 	return nil

@@ -24,6 +24,10 @@ export const AUDIT_ACTION_ZH: Record<string, string> = {
   "POST /api/v1/servers/:id/exec": "下发执行脚本",
   "terminal open": "打开终端",
   "terminal close": "关闭终端",
+  // 远程链接（share 临时访问）
+  "POST /api/v1/servers/:id/share-links": "创建远程链接",
+  "DELETE /api/v1/servers/:id/share-links/:linkID": "撤销远程链接",
+  "POST /s/:token/exec": "远程链接执行命令",
   // 文件
   "PUT /api/v1/servers/:id/files/content": "写入文件",
   "POST /api/v1/servers/:id/files/mkdir": "新建目录",
@@ -65,7 +69,7 @@ export const AUDIT_ACTION_ZH: Record<string, string> = {
 export const AUDIT_GROUPS: { label: string; actions: string[] }[] = [
   { label: "登录与安全", actions: ["POST /api/v1/login", "POST /api/v1/password", "POST /api/v1/mfa/setup", "POST /api/v1/mfa/enable", "POST /api/v1/mfa/disable", "POST /api/v1/mfa/recovery-codes"] },
   { label: "服务器", actions: ["POST /api/v1/servers", "PATCH /api/v1/servers/:id", "DELETE /api/v1/servers/:id", "POST /api/v1/servers/:id/restart", "POST /api/v1/servers/:id/upgrade", "POST /api/v1/servers/:id/token-reset", "POST /api/v1/servers/:id/tokens/rotate", "POST /api/v1/servers/:id/tokens/:tokenID/revoke"] },
-  { label: "命令与终端", actions: ["POST /api/v1/servers/:id/exec", "terminal open", "terminal close"] },
+  { label: "命令与终端", actions: ["POST /api/v1/servers/:id/exec", "terminal open", "terminal close", "POST /api/v1/servers/:id/share-links", "DELETE /api/v1/servers/:id/share-links/:linkID", "POST /s/:token/exec"] },
   { label: "文件", actions: ["PUT /api/v1/servers/:id/files/content", "POST /api/v1/servers/:id/files/mkdir", "POST /api/v1/servers/:id/files/rename", "DELETE /api/v1/servers/:id/files"] },
   { label: "日志", actions: ["POST /api/v1/servers/:id/logs", "logs open", "logs close"] },
   { label: "防火墙", actions: ["POST /api/v1/servers/:id/firewall/rules", "PUT /api/v1/servers/:id/firewall/rules/:ruleID", "DELETE /api/v1/servers/:id/firewall/rules/:ruleID", "POST /api/v1/servers/:id/firewall/reload"] },
@@ -91,8 +95,8 @@ export function auditActionLabel(action: string): string {
 export function auditDetailLabel(action: string, detail: string): string {
   const d = (detail || "").trim();
   if (!d) return "—";
-  if (action === "POST /api/v1/servers/:id/exec" || action === "POST /servers/:id/exec") {
-    const sha = d.match(/^sha=([0-9a-f]+)\s+len=(\d+)$/);
+  if (action === "POST /api/v1/servers/:id/exec" || action === "POST /servers/:id/exec" || action === "POST /s/:token/exec") {
+    const sha = d.match(/^share exec sha=([0-9a-f]+)\s+len=(\d+)$/) || d.match(/^sha=([0-9a-f]+)\s+len=(\d+)$/);
     if (sha) return `脚本指纹 ${sha[1].slice(0, 12)}…（${sha[2]} 字节，原文不存）`;
     const len = d.match(/^exec len=(\d+)$/);
     if (len) return `下发脚本（请求 ${len[1]} 字节）`;

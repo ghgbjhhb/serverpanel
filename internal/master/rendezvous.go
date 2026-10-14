@@ -13,10 +13,11 @@ var errPendingFull = errors.New("too many pending commands")
 // (not deleted on Resolve) so a poll arriving after completion still
 // hits; stale slots are reaped by age.
 type pendingReq struct {
-	once sync.Once
-	done chan struct{}
-	res  json.RawMessage
-	at   time.Time
+	serverID string
+	once     sync.Once
+	done     chan struct{}
+	res      json.RawMessage
+	at      time.Time
 }
 
 // resolveReq fulfills a slot; late polls still see the result.

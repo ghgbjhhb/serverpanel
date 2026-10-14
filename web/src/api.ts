@@ -29,6 +29,27 @@ export async function wsLogsURL(serverID: string, session: string): Promise<stri
   return wsURL("logs", serverID, session, await wsTicket(serverID, "logs"));
 }
 
+// 远程链接（share 临时访问）：终端页创建，给 AI 一条带有效期的命令执行 URL。
+export interface ShareLink {
+  id: number; server_id: string; label: string;
+  expires_at: string; max_uses: number; used_count: number;
+  last_used_at: string | null; revoked_at: string | null; created_at: string;
+}
+export interface ShareLinkCreated {
+  id: number; label: string; exec_url: string; info_url: string;
+  expires_at: string; max_uses: number;
+}
+export async function createShareLink(serverID: string, opts: { label: string; ttl_seconds: number; max_uses: number }): Promise<ShareLinkCreated> {
+  const { data } = await api.post(`/servers/${serverID}/share-links`, opts);
+  return data as ShareLinkCreated;
+}
+export async function listShareLinks(serverID: string): Promise<ShareLink[]> {
+  const { data } = await api.get(`/servers/${serverID}/share-links`);
+  return (data?.links ?? []) as ShareLink[];
+}
+export async function revokeShareLink(serverID: string, linkID: number): Promise<void> {
+  await api.delete(`/servers/${serverID}/share-links/${linkID}`);
+}
 // downloadBackup 鉴权下载：Authorization 头 + blob，避免 token 进 URL 落日志。
 export async function downloadBackup(id: number, filename: string): Promise<void> {
   const r = await api.get(`/backups/${id}/download`, { responseType: "blob" });

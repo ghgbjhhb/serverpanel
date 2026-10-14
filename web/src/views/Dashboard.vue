@@ -1,10 +1,14 @@
 <template>
-  <PageHead title="总览" desc="每台服务器的实时摘要：状态、负载、网络，点卡片进入详情">
+  <PageHead title="总览" desc="多服务器实时监控与集群资源总览">
     <template #icon><LayoutDashboard class="hicon" /></template>
     <template #actions><el-button type="primary" @click="$router.push('/servers')">＋ 添加服务器</el-button></template>
   </PageHead>
 
-  <StatusBanner v-if="offline.length" level="error" title="有机器离线"
+  <StatusBanner v-if="failed" level="error" title="服务器列表加载失败"
+    :detail="'本页数据可能过时，请检查网络。'">
+    <template #actions><el-button size="small" @click="refresh">重试</el-button></template>
+  </StatusBanner>
+  <StatusBanner v-else-if="offline.length" level="error" title="有机器离线"
     :detail="`${offline.length} 台：${offline.slice(0, 3).map((s) => s.name).join('、')}${offline.length > 3 ? '…' : ''}`">
     <template #actions><el-button size="small" @click="$router.push('/servers')">去查看</el-button></template>
   </StatusBanner>
@@ -27,20 +31,39 @@
     </button>
   </div>
 
-  <h3 class="sech">需要处理（{{ attention.length }}）</h3>
-  <div class="card list">
-    <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
-      <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
-      <span class="name">{{ s.name }}<span class="muted"> · {{ s.ipv4 || s.hostname || '—' }}</span></span>
-      <span class="muted why">{{ whyOf(s) }}</span>
-      <span class="go">处理 ›</span>
+  <div v-if="attention.length" class="attention-block">
+    <h3 class="sech">需要处理（{{ attention.length }}）</h3>
+    <div class="card list">
+      <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
+        <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
+        <span class="name">{{ s.name }}<span class="muted"> · {{ s.ipv4 || s.hostname || '—' }}</span></span>
+        <span class="muted why">{{ whyOf(s) }}</span>
+        <span class="go">处理 ›</span>
+      </div>
     </div>
-    <el-empty v-if="!attention.length" description="一切正常，没有需要处理的事 🎉" />
   </div>
 
-  <h3 class="sech">服务器摘要（{{ servers.length }}）</h3>
-  <div v-if="servers.length" class="cards">
-    <div v-for="s in servers" :key="s.id" class="scard" @click="$router.push(`/servers/${s.id}`)">
+  <div class="sec-bar">
+    <h3 class="sech">服务器摘要（{{ shownServers.length }}/{{ servers.length }}）</h3>
+    <div class="dash-filters">
+      <el-input v-model="searchQ" size="small" placeholder="搜索名称/IP/备注" clearable style="width:170px" />
+      <el-select v-model="sortBy" size="small" style="width:120px">
+        <el-option label="默认排序" value="default" />
+        <el-option label="CPU 降序" value="cpu_desc" />
+        <el-option label="内存 降序" value="mem_desc" />
+        <el-option label="磁盘 降序" value="disk_desc" />
+        <el-option label="名称 升序" value="name_asc" />
+      </el-select>
+    </div>
+  </div>
+  <div v-if="allGroups.length" class="group-pills">
+    <button class="gpill" :class="{ on: !selectedGroup }" @click="selectedGroup = ''">全部 ({{ servers.length }})</button>
+    <button v-for="g in allGroups" :key="g" class="gpill" :class="{ on: selectedGroup === g }" @click="selectedGroup = g">
+      {{ g }} ({{ groupCount(g) }})
+    </button>
+  </div>
+  <div v-if="shownServers.length" class="cards">
+    <div v-for="s in shownServers" :key="s.id" class="scard" @click="$router.push(`/servers/${s.id}`)">
       <div class="stop">
         <span class="dot" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
         <strong class="sname">{{ s.name || s.hostname || s.id }}</strong>
@@ -53,6 +76,7 @@
       <template v-if="s.status === 'online' && s.last_metrics">
         <div class="bar"><span>CPU {{ cpuOf(s).toFixed(0) }}%</span><Meter :val="cpuOf(s)" /></div>
         <div class="bar"><span>内存 {{ memOf(s).toFixed(0) }}%</span><Meter :val="memOf(s)" /></div>
+        <div class="bar"><span>磁盘 {{ diskOf(s).toFixed(0) }}%</span><Meter :val="diskOf(s)" /></div>
         <div class="net">
           <span>↓ {{ fmtBps(s.last_metrics.net_rx_bps ?? 0) }}</span>
           <span>↑ {{ fmtBps(s.last_metrics.net_tx_bps ?? 0) }}</span>
@@ -64,7 +88,7 @@
       <div v-else class="muted foot">离线 · 最后心跳 {{ fmtTime(s.last_heartbeat) }}</div>
     </div>
   </div>
-  <div v-else class="card"><el-empty description="还没有服务器，先添加第一台" /></div>
+  <div v-else class="card"><el-empty :description="servers.length ? '没有匹配的服务器' : '还没有服务器，先添加第一台'" /></div>
   <el-dialog v-model="renShow" title="重命名" width="400px">
     <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
     <template #footer>
@@ -91,7 +115,7 @@ import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import Meter from "../components/Meter.vue";
 import { useServers } from "../composables/useServers";
-const { servers, refresh } = useServers();
+const { servers, refresh, failed } = useServers();
 const alerts = ref<AlertItem[]>([]);
 const firingCount = ref(0);
 const backupText = ref("—");
@@ -127,6 +151,47 @@ function whyOf(s: Srv): string {
 }
 function cpuOf(s: Srv) { return s.last_metrics?.cpu_usage ?? 0; }
 function memOf(s: Srv) { return memPct(s); }
+function pseudoFS(fs: string) { return ["squashfs", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "fuse.snapfuse"].includes(fs); }
+function diskOf(s: Srv) {
+  const ds = (s.last_metrics?.disks ?? []).filter((d) => !pseudoFS(d.fstype));
+  if (!ds.length) return 0;
+  const root = ds.find((d) => d.path === "/");
+  return root ? root.usage : Math.max(...ds.map((d) => d.usage));
+}
+
+const searchQ = ref("");
+const selectedGroup = ref("");
+const sortBy = ref("default");
+const allGroups = computed(() => {
+  const gs = new Set<string>();
+  for (const s of servers.value) {
+    if (s.group && s.group.trim()) gs.add(s.group.trim());
+  }
+  return Array.from(gs);
+});
+function groupCount(g: string) {
+  return servers.value.filter((s) => s.group === g).length;
+}
+const shownServers = computed(() => {
+  let list = servers.value.slice();
+  const q = searchQ.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter((s) => (s.name || s.hostname || s.id).toLowerCase().includes(q) || (s.ipv4 || "").toLowerCase().includes(q) || (s.note || "").toLowerCase().includes(q));
+  }
+  if (selectedGroup.value) {
+    list = list.filter((s) => s.group === selectedGroup.value);
+  }
+  if (sortBy.value === "cpu_desc") {
+    list.sort((a, b) => cpuOf(b) - cpuOf(a));
+  } else if (sortBy.value === "mem_desc") {
+    list.sort((a, b) => memOf(b) - memOf(a));
+  } else if (sortBy.value === "disk_desc") {
+    list.sort((a, b) => diskOf(b) - diskOf(a));
+  } else if (sortBy.value === "name_asc") {
+    list.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+  }
+  return list;
+});
 // 流量汇总：一次拉全（/traffic/summary），卡片按 server_id 取今日/累计。
 interface TrafSum { server_id: string; today_rx_bytes: string; today_tx_bytes: string; total_rx_bytes: string; total_tx_bytes: string }
 const traf = ref(new Map<string, TrafSum>());
@@ -212,22 +277,30 @@ onMounted(async () => {
   await loadSide();
   void loadTraffic();
   t1 = window.setInterval(loadSide, 15000);
-  clock = window.setInterval(() => { now.value = Date.now(); }, 1000);
+  // 心跳“x秒前”只需 10s 刷新一次：每秒更新会让整组服务器卡片跟着重渲染。
+  clock = window.setInterval(() => { now.value = Date.now(); }, 10000);
 });
 onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
 </script>
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 6px; }
-.stat { display: flex; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; cursor: pointer; text-align: left; color: var(--ink); }
-.stat:hover { border-color: var(--brand); }
-.stat b { font-size: 22px; display: block; }
-.stat small { color: var(--ink-3); font-size: 12px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 8px; }
+.stat { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; text-align: left; color: var(--ink); transition: all .2s ease; }
+.stat:hover { border-color: var(--brand); transform: translateY(-1px); box-shadow: var(--card-shadow-hover); }
+.stat b { font-size: 22px; display: block; font-weight: 700; letter-spacing: -0.02em; }
+.stat small { color: var(--ink-3); font-size: 12px; margin-top: 2px; }
 .sicon { width: 28px; height: 28px; }
 .sicon.ok { color: var(--ok); }
 .sicon.bad { color: var(--bad); }
 .sicon.warn { color: var(--warn); }
-.sech { font-size: 13px; color: var(--ink-3); font-weight: 500; margin: 18px 0 8px; }
+.attention-block { margin: 18px 0 8px; }
+.sech { font-size: 13px; color: var(--ink-3); font-weight: 600; margin: 0 0 10px; }
+.sec-bar { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 10px; flex-wrap: wrap; gap: 8px; }
+.dash-filters { display: flex; align-items: center; gap: 8px; }
+.group-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.gpill { border: 1px solid var(--card-border); background: var(--surface); box-shadow: var(--card-shadow); color: var(--ink-2); font-size: 12px; padding: 4px 12px; border-radius: 99px; cursor: pointer; transition: all .15s; }
+.gpill:hover { border-color: var(--brand); color: var(--brand); }
+.gpill.on { background: var(--brand-bg); color: var(--brand); font-weight: 600; border-color: var(--brand); }
 .list { padding: 4px 24px; }
 .row { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
 .row:last-child { border: 0; }
@@ -237,13 +310,13 @@ onUnmounted(() => { window.clearInterval(t1); window.clearInterval(clock); });
 .why { font-size: 12px; }
 .go { color: var(--brand); font-size: 13px; white-space: nowrap; }
 .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.scard { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; cursor: pointer; }
-.scard:hover { border-color: var(--brand); }
+.scard { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: all .2s ease; }
+.scard:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--card-shadow-hover); }
 .stop { display: flex; align-items: center; gap: 8px; }
 .dot { width: 9px; height: 9px; border-radius: 99px; flex-shrink: 0; }
 .dot.ok { background: var(--ok); }
 .dot.bad { background: var(--bad); }
-.sname { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sname { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .renbtn { opacity: 0; margin-left: 2px; }
 .scard:hover .renbtn { opacity: 1; }
 .warntag { font-size: 11px; color: var(--bad); border: 1px solid var(--bad); border-radius: 99px; padding: 0 8px; white-space: nowrap; }

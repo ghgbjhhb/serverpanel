@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="转发总览" desc="各机器的 realm 端口转发与 frp 映射汇总，点机器进入单机配置">
+  <PageHead title="转发总览" desc="各服务器端口转发与映射概览">
     <template #icon><Network class="hicon" /></template>
     <template #actions><el-button type="primary" @click="openAdd">＋ 新增转发</el-button><el-button :loading="loading" @click="load">刷新</el-button></template>
   </PageHead>
@@ -20,10 +20,12 @@
         <template #default="{ row }"><span class="muted">{{ row.sample || "—" }}</span></template>
       </el-table-column>
       <el-table-column label="操作" width="120">
-        <template #default="{ row }"><el-button size="small" @click="$router.push(`/servers/${row.server_id}/realm`)">去配置</el-button></template>
+        <template #default="{ row }"><el-button link type="primary" @click="$router.push(`/servers/${row.server_id}/realm`)">配置</el-button></template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="!loading && !rows.length" description="暂无转发配置，去某台机器新增" />
+    <el-empty v-if="!loading && !rows.length" description="暂无转发配置">
+      <el-button type="primary" @click="openAdd">＋ 新增转发</el-button>
+    </el-empty>
   </div>
   <el-dialog v-model="show" title="新增转发" width="440px">
     <el-form :model="ed" :rules="rules" ref="formRef" label-width="70px">
@@ -38,7 +40,7 @@
       <el-form-item label="协议"><el-select v-model="ed.protocol"><el-option value="tcp" /><el-option value="udp" /></el-select></el-form-item>
       <el-form-item label="启用"><el-switch v-model="ed.enabled" /></el-form-item>
     </el-form>
-    <p class="muted">保存即下发；目标未装 realm 时去其端口转发页一键安装。</p>
+    <p class="muted">保存后自动下发并应用转发规则。</p>
     <template #footer><el-button type="primary" :loading="busy" @click="save">保存下发</el-button></template>
   </el-dialog>
 </template>

@@ -24,6 +24,10 @@ type Config struct {
 
 var errConnLost = errors.New("connection lost")
 
+// dockerSem 限制并发的 Docker 快照采集数，防止洪泛 CmdDockerView 起成千
+// goroutine 各调 docker CLI 把 Agent 拖死。
+var dockerSem = make(chan struct{}, 2)
+
 // Agent persistent client: register -> heartbeat/metrics loop -> commands.
 type Agent struct {
 	cfg Config
@@ -94,7 +98,8 @@ func (a *Agent) once() error {
 
 	connectedAt := time.Now()
 	var receivedPong atomic.Bool
-	healthMarked := false
+	var healthMarked atomic.Bool
+	var healthPending atomic.Bool
 	_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	conn.SetPongHandler(func(string) error {
 		receivedPong.Store(true)
@@ -135,13 +140,18 @@ func (a *Agent) once() error {
 				return err
 			}
 			// A dial/register write alone is not a health acknowledgement.
-			if !healthMarked && UpgradeTransportAllowed(a.cfg.Master) && receivedPong.Load() && time.Since(connectedAt) >= 30*time.Second {
+		// 升级成功确认：放到 goroutine 跑——它持包级 upgradeMu，若在主循环里
+		// 同步调用会阻塞 ping ticker，导致 >80s 的升级被判"断连回滚"。
+		if !healthMarked.Load() && UpgradeTransportAllowed(a.cfg.Master) && receivedPong.Load() && time.Since(connectedAt) >= 30*time.Second && healthPending.CompareAndSwap(false, true) {
+			go func() {
+				defer healthPending.Store(false)
 				if err := MarkUpgradeHealthy(); err != nil {
 					log.Printf("agent: upgrade health acknowledgement: %v", err)
 				} else {
-					healthMarked = true
+					healthMarked.Store(true)
 				}
-			}
+			}()
+		}
 		case <-ping.C:
 			if err := w.write(websocket.PingMessage, nil); err != nil {
 				return err
@@ -185,20 +195,26 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 			var p struct {
 				Rules []FirewallRule `json:"rules"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
-			replyApply(w, a.cfg.ServerID, "firewall", ApplyFirewall(p.Rules))
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			go replyApply(w, a.cfg.ServerID, "firewall", ApplyFirewall(p.Rules))
 		case proto.CmdApplyRealm:
 			var p struct {
 				TOML string `json:"toml"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
-			replyApply(w, a.cfg.ServerID, "realm", ApplyRealm(p.TOML))
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			go replyApply(w, a.cfg.ServerID, "realm", ApplyRealm(p.TOML))
 		case proto.CmdApplyFRP:
 			var p struct {
 				TOML string `json:"toml"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
-			replyApply(w, a.cfg.ServerID, "frp", ApplyFRP(p.TOML))
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			go replyApply(w, a.cfg.ServerID, "frp", ApplyFRP(p.TOML))
 		case proto.CmdUpgrade:
 			var p struct {
 				URL    string `json:"url"`
@@ -235,36 +251,59 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 			_ = json.Unmarshal(env.Payload, &p)
 			// 流式日志：start 异步起流、stop 停流，都不阻塞读循环。
 			HandleLogs(w, a.cfg.ServerID, p)
+		case proto.CmdExecStream:
+			var p proto.ExecStreamPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			// 流式命令（share 临时链接 SSE）：start 异步起流、stop 停流，不阻塞读循环。
+			HandleExecStream(w, a.cfg.ServerID, p)
 		case proto.CmdDockerView:
 			var p struct {
 				TraceID string `json:"trace_id"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
-			go func() {
-				snap, err := DockerSnapshot()
-				payload := map[string]any{}
-				if err != nil {
-					payload["status"], payload["error"] = "fail", err.Error()
-				} else {
-					payload["status"], payload["snapshot"] = "ok", snap
-				}
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			// 快照采集是较重的 docker 子进程轮询，用小信号量防止洪泛下
+			// 成千 goroutine 各调 docker CLI 卡死双核 agent。
+			select {
+			case dockerSem <- struct{}{}:
+				go func() {
+					defer func() { <-dockerSem }()
+					snap, err := DockerSnapshot()
+					payload := map[string]any{}
+					if err != nil {
+						payload["status"], payload["error"] = "fail", err.Error()
+					} else {
+						payload["status"], payload["snapshot"] = "ok", snap
+					}
+					b, _ := json.Marshal(proto.Envelope{
+						Version: "1", Type: proto.MsgDockerViewResult, ServerID: a.cfg.ServerID,
+						TraceID: p.TraceID, Payload: payload,
+					})
+					_ = w.write(websocket.TextMessage, b)
+				}()
+			default:
 				b, _ := json.Marshal(proto.Envelope{
 					Version: "1", Type: proto.MsgDockerViewResult, ServerID: a.cfg.ServerID,
-					TraceID: p.TraceID, Payload: payload,
+					TraceID: p.TraceID, Payload: map[string]any{"status": "busy", "error": "too many snapshots"},
 				})
 				_ = w.write(websocket.TextMessage, b)
-			}()
+			}
 		case proto.CmdApplyServices:
 			var p struct {
 				Services []string `json:"services"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
 			SetWatchlist(p.Services)
 		case proto.CmdApplyCerts:
 			var p struct {
 				Domains []string `json:"domains"`
 			}
-			_ = json.Unmarshal(env.Payload, &p)
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
 			SetCertDomains(p.Domains)
 		case proto.CmdFileOp:
 			var p proto.FileOpPayload

@@ -26,6 +26,7 @@ type Hub struct {
 	agents   map[string]*AgentConn
 	termSubs map[string]map[chan []byte]struct{}
 	logsSubs map[string]map[chan []byte]struct{}
+	execSubs map[string]map[chan []byte]struct{}
 	pendMu   sync.Mutex
 	pending  map[string]*pendingReq
 	lastReap time.Time
@@ -47,6 +48,7 @@ func NewHub() *Hub {
 		agents:   map[string]*AgentConn{},
 		termSubs: map[string]map[chan []byte]struct{}{},
 		logsSubs: map[string]map[chan []byte]struct{}{},
+		execSubs: map[string]map[chan []byte]struct{}{},
 		pending:  map[string]*pendingReq{},
 		live:     map[string]json.RawMessage{},
 	}
@@ -212,17 +214,30 @@ func (h *Hub) Send(serverID, msgType string, payload any) error {
 	return h.write(ac, b)
 }
 
+// pendingCountLocked 统计某服务器未回执的 trace 数（调用方已持 pendMu）。
+func (h *Hub) pendingCountLocked(serverID string) int {
+	n := 0
+	for _, p := range h.pending {
+		if p.serverID == serverID {
+			n++
+		}
+	}
+	return n
+}
+
 // SendTrace sends a command and registers a pending slot for its回执.
 // Returns the trace ID for polling. Slots are capped: full returns 429 upstream.
 func (h *Hub) SendTrace(serverID, msgType string, payload map[string]any) (string, error) {
 	max, _ := h.pendingLimit()
 	h.pendMu.Lock()
-	if len(h.pending) >= max {
+	// 限额按 serverID 分桶：一台不回执的 Agent 不能挤占全站 trace 预算，
+	// 否则它会让所有服务器的 exec/文件/容器接口一起 429。
+	if cnt := h.pendingCountLocked(serverID); cnt >= max {
 		h.pendMu.Unlock()
 		return "", errPendingFull
 	}
 	trace := uuid.NewString()
-	h.pending[trace] = &pendingReq{done: make(chan struct{}), at: time.Now()}
+	h.pending[trace] = &pendingReq{serverID: serverID, done: make(chan struct{}), at: time.Now()}
 	h.pendMu.Unlock()
 	// 拷贝调用方 map 后再注入 trace_id，避免调用方复用 map 导致 data race。
 	cp := make(map[string]any, len(payload)+1)
@@ -356,27 +371,64 @@ func (h *Hub) LogSubCount(session string) int {
 	return len(h.logsSubs[session])
 }
 
+// SubscribeExec 订阅一路流式命令输出（与日志同构的 fanout，供 share 链接 SSE 用）。
+func (h *Hub) SubscribeExec(session string) (<-chan []byte, func()) {
+	ch := make(chan []byte, 256)
+	h.mu.Lock()
+	m, ok := h.execSubs[session]
+	if !ok {
+		m = map[chan []byte]struct{}{}
+		h.execSubs[session] = m
+	}
+	m[ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		if m, ok := h.execSubs[session]; ok {
+			delete(m, ch)
+			close(ch)
+			if len(m) == 0 {
+				delete(h.execSubs, session)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+// ExecSubCount 返回流式命令会话订阅者数。
+func (h *Hub) ExecSubCount(session string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.execSubs[session])
+}
+
+// PublishExec fans Agent exec chunks out to SSE subscribers.
+func (h *Hub) PublishExec(session string, data []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for ch := range h.execSubs[session] {
+		select {
+		case ch <- data:
+		default:
+		}
+	}
+}
+
 // NotifyLogsOffline Agent 掉线时向该机全部日志订阅者广播结束帧，
 // 浏览器据此停掉"跟随中"的状态，而不是无限等下一块。
 func (h *Hub) NotifyLogsOffline(serverID string) {
 	h.mu.RLock()
-	var targets []chan []byte
-	for sess, m := range h.logsSubs {
-		if strings.HasPrefix(sess, serverID+"-") {
-			for ch := range m {
-				targets = append(targets, ch)
-			}
-		}
-	}
-	h.mu.RUnlock()
-	if len(targets) == 0 {
-		return
-	}
+	defer h.mu.RUnlock()
 	msg, _ := json.Marshal(proto.LogChunkPayload{Done: true, Err: "agent offline"})
-	for _, ch := range targets {
-		select {
-		case ch <- msg:
-		default:
+	for sess, m := range h.logsSubs {
+		if !strings.HasPrefix(sess, serverID+"-") {
+			continue
+		}
+		for ch := range m {
+			select {
+			case ch <- msg:
+			default:
+			}
 		}
 	}
 }

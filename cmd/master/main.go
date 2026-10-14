@@ -30,7 +30,8 @@ func main() {
 		cors = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
 		tlsAddr = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
 		tlsCert = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
-		tlsKey  = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
+		tlsKey = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
+		noAutoUp = flag.String("auto-upgrade", os.Getenv("AUTO_UPGRADE"), "agent auto upgrade on version drift (1/true default, 0/false to disable)")
 	)
 	flag.Parse()
 	if *secret == "" {
@@ -44,6 +45,10 @@ func main() {
 	cfg.JWTSecret = *secret
 	cfg.PublicBase = *pubBase
 	cfg.BuildVersion = version
+	switch v := strings.ToLower(strings.TrimSpace(*noAutoUp)); v {
+	case "0", "false", "no", "off", "disable", "disabled":
+		cfg.AutoUpgrade = false
+	}
 	if v := strings.TrimSpace(*trusted); v != "" {
 		for _, p := range strings.Split(v, ",") {
 			if p = strings.TrimSpace(p); p != "" {

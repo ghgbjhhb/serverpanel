@@ -1,25 +1,19 @@
 <template>
-  <PageHead title="Docker 容器" desc="只读容器列表 / 状态 / 资源占用（无任何容器写操作或命令执行）">
+  <PageHead title="Docker 容器" desc="容器状态监控与生命周期管理">
     <template #actions>
-      <el-select v-model="sid" placeholder="选择服务器" filterable aria-label="服务器" style="width:220px">
+      <el-select v-model="sid" placeholder="选择服务器" filterable aria-label="服务器" style="width:220px" @change="refresh">
         <el-option v-for="s in servers" :key="s.id" :label="`${s.name || s.hostname || s.id}（${s.status === 'online' ? '在线' : '离线'}）`" :value="s.id" :disabled="s.status !== 'online'" />
       </el-select>
       <el-button type="primary" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
     </template>
   </PageHead>
-  <el-collapse class="caliber">
-    <el-collapse-item title="视图范围说明" name="scope">
-      <p>只读快照：ID、名称、镜像、状态、健康、启动时间、重启次数、端口映射与资源行。不含环境变量、启动命令、挂载与标签等敏感字段。</p>
-    </el-collapse-item>
-  </el-collapse>
   <div v-if="dockerProblem !== 'other' && error" class="dockact">
     <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
     <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
     <el-button v-if="installing" @click="showProgress">安装进度</el-button>
-    <span class="muted">目标需 root；安装走系统软件源，约 1-3 分钟，后台执行。</span>
   </div>
-  <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon />
-  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+  <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
+  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-bottom:12px" />
   <div class="card table-wrap">
     <el-table v-loading="loading" :data="rows" empty-text="该机器没有容器或尚未采集" stripe>
       <el-table-column label="容器" min-width="230">
@@ -42,10 +36,26 @@
         <template #default="{ row }">{{ row.stats ? `${row.stats.NetIO} · ${row.stats.BlockIO}` : "—" }}</template>
       </el-table-column>
       <el-table-column label="端口映射" min-width="190">
-        <template #default="{ row }"><span v-if="portText(row)">{{ portText(row) }}</span><span v-else class="muted">无</span></template>
+        <template #default="{ row }">
+          <span v-if="portItems(row).length" class="ports-wrap">
+            <template v-for="(p, pi) in portItems(row)" :key="pi">
+              <a v-if="p.url" :href="p.url" target="_blank" class="port-link" :title="`打开 ${p.url}`">{{ p.text }}</a>
+              <span v-else class="port-text">{{ p.text }}</span>
+            </template>
+          </span>
+          <span v-else class="muted">无</span>
+        </template>
       </el-table-column>
       <el-table-column label="启动时间（UTC）" min-width="170"><template #default="{ row }">{{ utc(row.started_at) }}</template></el-table-column>
-      <el-table-column prop="restart_count" label="重启" width="70" align="right" />
+      <el-table-column prop="restart_count" label="重启" width="60" align="right" />
+      <el-table-column label="操作" width="170" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'restart')">重启</el-button>
+          <el-button v-if="row.state !== 'running'" link type="success" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'start')">启动</el-button>
+          <el-button v-if="row.state === 'running'" link type="danger" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'stop')">停止</el-button>
+          <el-button link size="small" @click="viewLogs(row)">日志</el-button>
+        </template>
+      </el-table-column>
     </el-table>
   </div>
   <p v-if="snapshot" class="muted">采集时间（UTC）：{{ utc(snapshot.collected_at) }}<template v-if="snapshot.truncated"> · 容器数超过 {{ rows.length }}，列表已截断</template></p>
@@ -56,6 +66,17 @@
     <template #footer>
       <el-button :loading="logBusy" @click="showProgress">刷新</el-button>
       <el-button type="primary" @click="logShow = false; refresh()">刷新快照</el-button>
+    </template>
+  </el-dialog>
+  <el-dialog v-model="cLogShow" :title="`容器日志 · ${cLogName}`" width="68%" destroy-on-close>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <span class="muted">最近 200 行日志（docker logs --tail 200）</span>
+      <el-button size="small" :loading="cLogLoading" @click="fetchContainerLogs(cLogId)">刷新日志</el-button>
+    </div>
+    <el-input v-model="cLogText" type="textarea" :rows="18" readonly class="mono" />
+    <template #footer>
+      <el-button @click="cLogShow = false">关闭</el-button>
+      <el-button type="primary" @click="copyStr(cLogText)">复制日志</el-button>
     </template>
   </el-dialog>
 </template>
@@ -129,16 +150,108 @@ async function showProgress() {
     logBusy.value = false;
   }
 }
+const curServer = computed(() => servers.value.find(s => s.id === sid.value));
+const cBusy = ref<string>("");
+const cLogShow = ref(false);
+const cLogName = ref("");
+const cLogId = ref("");
+const cLogText = ref("");
+const cLogLoading = ref(false);
+
+interface PortItem {
+  text: string;
+  url?: string;
+}
+
+function portItems(row: Container): PortItem[] {
+  const entries = Object.entries(row.ports || {});
+  if (!entries.length) return [];
+  const res: PortItem[] = [];
+  const hostIp = curServer.value?.ipv4 || "127.0.0.1";
+  for (const [containerPort, list] of entries) {
+    if (!list || !list.length) {
+      res.push({ text: containerPort });
+      continue;
+    }
+    for (const p of list) {
+      const hp = p.HostPort;
+      const text = `${p.HostIp || "0.0.0.0"}:${hp}->${containerPort}`;
+      const proto = containerPort.startsWith("443") ? "https" : "http";
+      const targetHost = p.HostIp && p.HostIp !== "0.0.0.0" && p.HostIp !== "::" ? p.HostIp : hostIp;
+      res.push({
+        text,
+        url: hp ? `${proto}://${targetHost}:${hp}` : undefined,
+      });
+    }
+  }
+  return res;
+}
+
+async function controlContainer(row: Container, action: "restart" | "start" | "stop") {
+  if (!sid.value) return;
+  const actText = action === "restart" ? "重启" : action === "start" ? "启动" : "停止";
+  try {
+    await ElMessageBox.confirm(`确认对容器 “${row.name}” 执行 [${actText}] 操作？`, `${actText}容器`, {
+      type: action === "stop" ? "warning" : "info",
+      confirmButtonText: `确认${actText}`,
+      cancelButtonText: "取消",
+    });
+  } catch { return; }
+
+  cBusy.value = row.id;
+  try {
+    const cmd = `docker ${action} ${row.id}`;
+    const r = await runExecAndWait(sid.value, cmd);
+    if (!r.ok) {
+      ElMessage.error(errMsg(new Error(r.output), `${actText}失败`));
+    } else {
+      ElMessage.success(`容器 “${row.name}” 已${actText}`);
+      void refresh();
+    }
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, `${actText}失败`));
+  } finally {
+    cBusy.value = "";
+  }
+}
+
+async function viewLogs(row: Container) {
+  cLogName.value = row.name;
+  cLogId.value = row.id;
+  cLogText.value = "";
+  cLogShow.value = true;
+  await fetchContainerLogs(row.id);
+}
+
+async function fetchContainerLogs(id: string) {
+  if (!sid.value || !id) return;
+  cLogLoading.value = true;
+  try {
+    const cmd = `docker logs --tail 200 ${id}`;
+    const r = await runExecAndWait(sid.value, cmd);
+    cLogText.value = r.output || "（无日志输出）";
+  } catch (e: unknown) {
+    cLogText.value = errMsg(e, "获取日志失败");
+  } finally {
+    cLogLoading.value = false;
+  }
+}
+
+async function copyStr(text: string) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    ElMessage.success("已复制到剪贴板");
+  } catch {
+    ElMessage.warning("复制失败，请手动选择复制");
+  }
+}
+
 // "docker ps" (without --no-trunc) shows 12 chars; the full 64-char ID is
 // still available in the title tooltip.
 function shortId(id: string): string { return id.length === 64 ? id.slice(0, 12) : id; }
 function stateType(state: string): "success" | "danger" | "warning" | "info" {
   return state === "running" ? "success" : state === "restarting" ? "warning" : state === "dead" ? "danger" : "info";
-}
-function portText(row: Container): string {
-  const entries = Object.entries(row.ports || {});
-  if (!entries.length) return "";
-  return entries.map(([key, list]) => (list || []).map(p => `${p.HostIp || "0.0.0.0"}:${p.HostPort}->${key}`).join(", ")).filter(Boolean).join(" ");
 }
 function utc(value?: string): string { return value && !value.startsWith("0001-") ? new Date(value).toISOString().replace("T", " ").slice(0, 19) : "—"; }
 async function refresh() {
@@ -166,12 +279,13 @@ onMounted(async () => {
 onUnmounted(() => { generation++; controller?.abort(); listController.abort(); });
 </script>
 <style scoped>
-.notice { padding: 14px; background: var(--brand-bg); border-radius: 8px; line-height: 1.7; }
-.caliber { margin-top: 12px; }
-.caliber p { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
-.dockact { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
-.table-wrap { margin-top: 16px; overflow-x: auto; }
+.dockact { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.table-wrap { overflow-x: auto; }
 .mono { font-family: monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }
 .taggap { margin-left: 6px; }
+.ports-wrap { display: flex; flex-direction: column; gap: 3px; }
+.port-link { color: var(--brand, #409eff); text-decoration: none; font-size: 12px; font-family: monospace; }
+.port-link:hover { text-decoration: underline; }
+.port-text { font-size: 12px; font-family: monospace; color: var(--ink-2); }
 </style>

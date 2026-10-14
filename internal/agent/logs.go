@@ -143,14 +143,17 @@ func startLogStream(w *wsConn, serverID string, p proto.FetchLogsPayload) {
 	logsStreams[p.Session] = st
 	logsStreamsMu.Unlock()
 
+	var stopOnce sync.Once
 	stop := func(errMsg string) {
-		logsStreamsMu.Lock()
-		if cur, ok := logsStreams[p.Session]; ok && cur == st {
-			delete(logsStreams, p.Session)
-		}
-		logsStreamsMu.Unlock()
-		cancel()
-		sendLogChunk(w, serverID, p.Session, "", errMsg, true)
+		stopOnce.Do(func() {
+			logsStreamsMu.Lock()
+			if cur, ok := logsStreams[p.Session]; ok && cur == st {
+				delete(logsStreams, p.Session)
+			}
+			logsStreamsMu.Unlock()
+			cancel()
+			sendLogChunk(w, serverID, p.Session, "", errMsg, true)
+		})
 	}
 	defer func() { stop("") }()
 

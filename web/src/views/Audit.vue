@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="操作审计" desc="谁在面板上做了什么：登录、配置下发、备份恢复都在这里">
+  <PageHead title="操作审计" desc="记录登录认证、配置下发与系统变更操作">
     <template #icon><ClipboardList class="hicon" /></template>
     <template #actions>
       <el-select v-model="action" placeholder="全部动作" clearable filterable style="width:220px" @change="reload">
@@ -16,7 +16,6 @@
       <el-table-column type="expand">
         <template #default="{ row }">
           <pre class="raw">{{ JSON.stringify(row, null, 2) }}</pre>
-          <p class="muted">原始记录（调试用）：动作原文为 {{ row.action || "（空）" }}</p>
         </template>
       </el-table-column>
       <el-table-column prop="id" label="ID" width="70" />

@@ -25,22 +25,13 @@ func (a *App) handleUpgradeAgent(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
 	}
-	arch := s.Arch
-	switch arch {
-	case "", "x86_64", "amd64":
-		arch = "amd64"
-	case "aarch64", "arm64":
-		arch = "arm64"
-	}
-	name := "agent-linux-" + arch
 	// The new Agent refuses unhashed upgrades, so hash the served binary
 	// from the same downloads/release directories /dl uses.
-	sum := binaryHash(name)
-	if sum == "" {
+	url, sum, ok := upgradeTarget(publicBase(c), s.Arch)
+	if !ok {
 		c.JSON(503, gin.H{"error": "agent binary not found in downloads/ or release/"})
 		return
 	}
-	url := publicBase(c) + "/dl/" + name
 	if err := a.Hub.Send(c.Param("id"), proto.CmdUpgrade, map[string]any{"url": url, "sha256": sum}); err == errOffline {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline"})
 		return

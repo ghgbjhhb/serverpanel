@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,51 @@ type MFARecoveryCode struct {
 
 var errMFAInvalid = errors.New("invalid or already used verification code")
 var accountAttempts = newBucket(10, time.Minute)
+
+// mfaFailStore OTP 多次失败锁定：同一账号 15 分钟内失败满 5 次即锁定 15 分钟。
+// 之前仅靠可被一键破解的图片验证码兜底，第二因子形同虚设；这里才是硬性额度。
+var mfaFailStore = struct {
+	mu sync.Mutex
+	m  map[string][]time.Time
+}{m: map[string][]time.Time{}}
+
+const mfaFailLimit = 5
+
+func mfaLocked(username, ip string) bool {
+	k := normalizeLimitKey(username) + "\x00" + normalizeLimitKey(ip)
+	mfaFailStore.mu.Lock()
+	defer mfaFailStore.mu.Unlock()
+	now := time.Now()
+	kept := make([]time.Time, 0, len(mfaFailStore.m[k]))
+	for _, t := range mfaFailStore.m[k] {
+		if now.Sub(t) < 15*time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	mfaFailStore.m[k] = kept
+	return len(kept) >= mfaFailLimit
+}
+
+func recordMFAFail(username, ip string) {
+	k := normalizeLimitKey(username) + "\x00" + normalizeLimitKey(ip)
+	mfaFailStore.mu.Lock()
+	defer mfaFailStore.mu.Unlock()
+	now := time.Now()
+	kept := make([]time.Time, 0, len(mfaFailStore.m[k]))
+	for _, t := range mfaFailStore.m[k] {
+		if now.Sub(t) < 15*time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	mfaFailStore.m[k] = append(kept, now)
+}
+
+func clearMFAFail(username, ip string) {
+	k := normalizeLimitKey(username) + "\x00" + normalizeLimitKey(ip)
+	mfaFailStore.mu.Lock()
+	defer mfaFailStore.mu.Unlock()
+	delete(mfaFailStore.m, k)
+}
 
 // totp implements RFC 6238 / RFC 4226 dynamic truncation with HMAC-SHA1.
 // Production uses six digits; eight digits are supported for the RFC test vectors.

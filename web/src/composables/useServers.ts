@@ -1,5 +1,5 @@
 // 共享服务器数据：缓存 + 可见性暂停 + 错误收敛，代替各页各自轮询 /servers。
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { api, type Server } from "../api";
 
 const cache = ref<Server[]>([]);
@@ -75,6 +75,8 @@ export function useServer(getId: () => string) {
       error.value = true;
     }
   }
+  // 切机立即重载：沿用旧数据会让详情头最长 15s 还停留在上一台。
+  watch(getId, () => { s.value = null; error.value = false; void load(); });
   onMounted(() => {
     void load();
     t = window.setInterval(load, 15000);

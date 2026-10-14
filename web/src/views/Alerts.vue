@@ -1,8 +1,8 @@
 <template>
-  <PageHead title="告警" desc="离线、CPU / 内存 / 磁盘超线在此出现；阈值在下方规则区配置">
+  <PageHead title="告警" desc="监控报警事件与全局阈值配置">
     <template #icon><ShieldAlert class="hicon" /></template>
     <template #actions>
-      <el-radio-group v-model="status" size="small" @change="load">
+      <el-radio-group v-model="status" size="small" @change="() => { page = 1; load(); }">
         <el-radio-button label="firing">进行中</el-radio-button>
         <el-radio-button label="resolved">已恢复</el-radio-button>
         <el-radio-button label="acked">已忽略</el-radio-button>
@@ -33,8 +33,8 @@
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
       <el-table-column label="操作" width="170">
         <template #default="{ row }">
-          <el-button v-if="serviceOf(row)" size="small" type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
-          <el-button v-if="row.status === 'firing'" size="small" @click="ack(row)">忽略</el-button>
+          <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
+          <el-button v-if="row.status === 'firing'" link type="info" @click="ack(row)">忽略</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -59,7 +59,7 @@
         <el-button :disabled="!!mutedUntil" @click="setMute(hoursFromNow(2))">静默 2 小时</el-button>
       </el-form-item>
     </el-form>
-    <p class="muted">保存后对全部机器生效；运维前可「静默 2 小时」防轰炸。</p>
+    <p class="muted">规则保存后全局生效；运维前可「静默 2 小时」暂停告警通知。</p>
   </div>
 </template>
 <script setup lang="ts">
@@ -148,6 +148,7 @@ async function fix(row: AlertItem & { server_id: string }) {
 // 告警规则（全局阈值）：从设置页搬来，看和配在同一处。
 const cfg = ref({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, alert_streak: 2, cert_warn_days: 30 });
 const cfgBusy = ref(false);
+const cfgLoaded = ref(false);
 const mutedUntil = ref<string | null>(null);
 function hoursFromNow(h: number): string {
   return new Date(Date.now() + h * 3600000).toISOString();
@@ -159,11 +160,16 @@ async function loadCfg() {
       cpu_warn: data.cpu_warn, mem_warn: data.mem_warn, disk_warn: data.disk_warn,
       alert_streak: data.alert_streak ?? 2, cert_warn_days: data.cert_warn_days ?? 30,
     };
+    cfgLoaded.value = true;
     // 过期静默后端会归一化为 null，这里原样展示。
     mutedUntil.value = data.mute_until ?? null;
-  } catch { /* ignore */ }
+  } catch (e: unknown) {
+    cfgLoaded.value = false; // 规则未加载成功则禁止保存，防止用默认值覆盖真实阈值
+    ElMessage.error(errMsg(e, "规则加载失败，保存已禁用请刷新"));
+  }
 }
 async function saveCfg() {
+  if (!cfgLoaded.value) { ElMessage.warning("规则未加载成功，无法保存"); return; }
   cfgBusy.value = true;
   try {
     const { data } = await api.get("/settings");

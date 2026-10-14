@@ -49,7 +49,7 @@ func SetCertDomains(domains []string) {
 	certsMu.Lock()
 	certDomains, certCache, certCacheAt = out, nil, time.Time{}
 	certsMu.Unlock()
-	if len(out) > 0 {
+	if len(out) > 0 && certProbing.CompareAndSwap(false, true) {
 		go probeCerts()
 	}
 }

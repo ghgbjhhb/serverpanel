@@ -34,6 +34,9 @@ type Config struct {
 	LoginUserLimit int
 	// APILimit 面板 API 按 IP 限流（次/分钟）。
 	APILimit int
+	// AutoUpgrade Agent 自动升级：register 时版本低于 Master 即自动推包
+	//（节流 1 小时/台）。--auto-upgrade / AUTO_UPGRADE 可关，手动口不受影响。
+	AutoUpgrade bool
 }
 
 func DefaultConfig() Config {
@@ -51,5 +54,6 @@ func DefaultConfig() Config {
 		LoginIPLimit: 10,
 		LoginUserLimit: 20,
 		APILimit:     600,
+		AutoUpgrade:  true,
 	}
 }

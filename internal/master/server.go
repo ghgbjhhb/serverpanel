@@ -38,6 +38,8 @@ type App struct {
 	// metricsCh metrics 异步落库队列：WS 读循环只做内存更新，
 	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
 	metricsCh chan metricsJob
+	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
+	upgradeThrottle *upgradeThrottler
 }
 
 type metricsJob struct {
@@ -56,23 +58,39 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 	app := &App{Cfg: cfg, DB: db, Hub: NewHub()}
 	app.limiters = newLimiters(cfg)
 	app.ensureSettings()
-	if err := app.InitTraffic(); err != nil {
-		panic("traffic initialization: " + err.Error())
-	}
+	// InitTraffic 的回填可能扫数万行，不能阻塞到监听器启动之前；
+	// 改后台 goroutine，错误仅记录（由下一次重启/增量刷新继续）。
+	go func() {
+		if err := app.InitTraffic(); err != nil {
+			logHub("traffic init: " + err.Error())
+		}
+	}()
 	app.Hub.ConfigurePending(cfg.PendingMax, cfg.PendingTTL, cfg.PendingReap)
 	q := cfg.MetricsQueue
 	if q <= 0 {
 		q = 4096
 	}
 	app.metricsCh = make(chan metricsJob, q)
+	app.upgradeThrottle = newUpgradeThrottler(autoUpgradeInterval)
 	app.loadStreaks()
 	go app.metricsLoop()
 	return app
 }
 
-// enqueueMetrics 非阻塞入队：队列满则丢弃最旧一条，保证读循环永不阻塞。
-// 丢弃计数可观测，避免监控静默缺数。
+// metricsMaxRaw/metricsMaxMapEntries 限制一帧指标负载：下游 last_metrics 直接
+// 按原文入库，未界的 4MB 帧会被磁盘逐秒累积；Map 无界会膨胀 alert 去抖缓存。
+const (
+	metricsMaxRaw        = 256 << 10
+	metricsMaxMapEntries = 64
+)
+
+// enqueueMetrics 非阻塞入队：超限/超大的帧计为丢弃，保证读循环永不阻塞
+// 且落库不会被畸形帧拖垮。
 func (a *App) enqueueMetrics(job metricsJob) {
+	if len(job.raw) > metricsMaxRaw || len(job.m.ServiceStatus) > metricsMaxMapEntries || len(job.m.CertExpiry) > metricsMaxMapEntries {
+		metricsDropped.Add(1)
+		return
+	}
 	select {
 	case a.metricsCh <- job:
 	default:
@@ -207,6 +225,18 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/files/rename", a.handleFileRename)
 	authed.DELETE("/servers/:id/files", a.handleFileDelete)
 
+	// 远程链接（share 临时访问，0.6.0+）：终端页"复制远程链接"创建，
+	// 给 AI 助手一条带有效期/次数的命令执行 URL，不暴露任何系统凭证。
+	authed.POST("/servers/:id/share-links", a.handleCreateShareLink)
+	authed.GET("/servers/:id/share-links", a.handleListShareLinks)
+	authed.DELETE("/servers/:id/share-links/:linkID", a.handleRevokeShareLink)
+
+	// share 公开端：无 JWT，URL token 即凭证 + 独立严格限流；
+	// 审计由 handler 自行掩码写入，auditMiddleware 对此外缀跳过（防 token 明文进库）。
+	share := api.Group("/s", shareLimitMiddleware())
+	share.GET("/:token", a.handleShareInfo)
+	share.POST("/:token/exec", a.handleShareExec)
+
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)
 	authed.GET("/ws/terminal/:serverID", a.handleBrowserTerminal)
@@ -271,10 +301,11 @@ func (a *App) handleReady(c *gin.Context) {
 // handleVersion 对外版本号：Master/Agent/Proto 三版本统一暴露。
 func (a *App) handleVersion(c *gin.Context) {
 	c.JSON(200, gin.H{
-		"master":   proto.AgentVersion,
-		"agent":    proto.AgentVersion,
-		"protocol": proto.ProtocolVersion,
-		"build":    a.Cfg.BuildVersion,
+		"master":       proto.AgentVersion,
+		"agent":        proto.AgentVersion,
+		"protocol":     proto.ProtocolVersion,
+		"build":        a.Cfg.BuildVersion,
+		"auto_upgrade": a.Cfg.AutoUpgrade,
 	})
 }
 
@@ -422,6 +453,11 @@ func (a *App) auditMiddleware() gin.HandlerFunc {
 		if c.Request.Method == "GET" {
 			return
 		}
+		// share 公开端跳过：token 明文在 URL path 里，handler 已自行掩码审计；
+		// 这里记会把 token 写进 Target，绝不能记。
+		if strings.HasPrefix(c.FullPath(), "/api/v1/s/") {
+			return
+		}
 		uid, _ := c.Get("uid")
 		var userID uint
 		if u, ok := uid.(uint); ok {
@@ -493,6 +529,10 @@ func auditDetail(c *gin.Context) string {
 		return "db restore"
 	case strings.HasSuffix(path, "/token-reset"):
 		return "token reset"
+	case strings.HasSuffix(path, "/share-links") && c.Request.Method == "POST":
+		return "share link create"
+	case strings.Contains(path, "/share-links/"):
+		return "share link revoke"
 	}
 	return ""
 }

@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="日志" desc="实时跟随 / 级别过滤 / 关键词检索，经 Agent 流式采集">
+  <PageHead title="日志" desc="实时日志流与关键词检索">
     <template #icon><ScrollText class="hicon" /></template>
   </PageHead>
   <StatusBanner v-if="s && s.status !== 'online'" level="error" title="机器离线"

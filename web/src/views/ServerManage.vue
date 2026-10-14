@@ -1,60 +1,76 @@
 <template>
-  <div v-if="s">
-    <div class="card">
-      <h3>资料</h3>
-      <el-form label-width="70px" style="max-width:420px" :model="ed">
-        <el-form-item label="名称"><el-input v-model="ed.name" maxlength="60" show-word-limit /></el-form-item>
-        <el-form-item label="分组"><el-input v-model="ed.group" maxlength="40" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="ed.note" maxlength="200" /></el-form-item>
-        <el-form-item><el-button type="primary" :loading="saving" @click="save">保存</el-button></el-form-item>
-      </el-form>
+  <div v-if="s" class="manage-grid">
+    <div class="mcol">
+      <div class="card">
+        <h3>基本资料</h3>
+        <el-form label-width="64px" :model="ed">
+          <el-form-item label="名称"><el-input v-model="ed.name" maxlength="60" show-word-limit /></el-form-item>
+          <el-form-item label="分组"><el-input v-model="ed.group" maxlength="40" placeholder="如：生产环境 / 数据库" /></el-form-item>
+          <el-form-item label="备注"><el-input v-model="ed.note" maxlength="200" placeholder="主机用途或备注" /></el-form-item>
+          <el-form-item><el-button type="primary" :loading="saving" @click="save">保存修改</el-button></el-form-item>
+        </el-form>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h3>监控清单（服务 / 证书）</h3>
+        <el-form label-width="84px">
+          <el-form-item label="监控服务">
+            <el-select v-model="wl.services" multiple filterable allow-create default-first-option
+              placeholder="输入 systemd 服务名回车（如 nginx）" style="width:100%">
+              <el-option v-for="x in serviceSuggestions" :key="x" :label="x" :value="x" />
+            </el-select>
+            <div class="muted" style="margin-top:6px;width:100%">
+              <template v-if="serviceStatuses.length">
+                <span v-for="x in serviceStatuses" :key="x.name" class="svc" :class="x.state">{{ x.name }} · {{ x.state === 'active' ? '运行' : x.state === 'unknown' ? '未知' : '停止' }}</span>
+              </template>
+              <span v-else>暂无上报服务</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="监控证书">
+            <el-select v-model="wl.certs" multiple filterable allow-create default-first-option
+              placeholder="输入域名回车（如 panel.example.com）" style="width:100%">
+              <el-option v-for="x in wl.certs" :key="x" :label="x" :value="x" />
+            </el-select>
+            <div class="muted" style="margin-top:6px;width:100%">
+              <template v-if="certStatuses.length">
+                <span v-for="x in certStatuses" :key="x.domain" class="svc" :class="x.days >= 0 && x.days <= 30 ? 'warn' : 'ok'">{{ x.domain }} · {{ x.days < 0 ? '探测失败' : x.days + '天' }}</span>
+              </template>
+              <span v-else>证书到期时间将自动上报与告警</span>
+            </div>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="wlBusy" @click="saveWatchlist">保存清单</el-button>
+          </el-form-item>
+        </el-form>
+      </div>
     </div>
-    <div class="card" style="margin-top:14px">
-      <h3>Agent</h3>
-      <p class="muted">版本 {{ s.agent_version || "—" }} · 最近下发 {{ s.last_apply || "—" }}</p>
-      <el-button :disabled="s.status !== 'online'" @click="restart">重启 Agent</el-button>
-      <el-button :disabled="s.status !== 'online'" @click="upgrade">升级 Agent</el-button>
-    </div>
-    <div class="card" style="margin-top:14px">
-      <h3>监控清单（服务 / 证书）</h3>
-      <el-form label-width="110px" style="max-width:640px">
-        <el-form-item label="监控的服务">
-          <el-select v-model="wl.services" multiple filterable allow-create default-first-option
-            placeholder="输入 systemd 服务名后回车，如 frps / nginx / xray" style="width:100%">
-            <el-option v-for="x in serviceSuggestions" :key="x" :label="x" :value="x" />
-          </el-select>
-          <div class="muted" style="margin-top:4px;width:100%">
-            当前状态：<template v-if="serviceStatuses.length">
-              <span v-for="x in serviceStatuses" :key="x.name" class="svc" :class="x.state">{{ x.name }}·{{ x.state === 'active' ? '运行' : x.state === 'unknown' ? '未知' : '停止' }}</span>
-            </template>
-            <span v-else>暂无上报（Agent 0.4.0+ 支持自定义清单）</span>
-          </div>
-        </el-form-item>
-        <el-form-item label="监控的证书">
-          <el-select v-model="wl.certs" multiple filterable allow-create default-first-option
-            placeholder="输入站点域名后回车，如 panel.example.com" style="width:100%">
-            <el-option v-for="x in wl.certs" :key="x" :label="x" :value="x" />
-          </el-select>
-          <div class="muted" style="margin-top:4px;width:100%">
-            <template v-if="certStatuses.length">
-              <span v-for="x in certStatuses" :key="x.domain" class="svc" :class="x.days >= 0 && x.days <= 30 ? 'warn' : 'ok'">{{ x.domain }}·{{ x.days < 0 ? '探测失败' : x.days + '天' }}</span>
-            </template>
-            <span v-else>到期剩余天数会显示在此并计入告警（阈值在「告警」页配置）</span>
-          </div>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="wlBusy" @click="saveWatchlist">保存清单</el-button>
-          <span class="muted" style="margin-left:12px">保存即下发到 Agent；服务逐个探测、证书每 5 分钟探测一次</span>
-        </el-form-item>
-      </el-form>
-    </div>
-    <div class="card" style="margin-top:14px">
-      <h3>Agent 凭据</h3>
-      <TokenManager :server-id="sid()" @changed="load" />
-    </div>
-    <div class="card" style="margin-top:14px">
-      <h3>危险操作</h3>
-      <el-button type="danger" @click="remove">从面板删除这台服务器</el-button>
+
+    <div class="mcol">
+      <div class="card">
+        <h3>Agent 状态与维护</h3>
+        <div class="agent-info">
+          <div class="ainfo-row"><span>Agent 版本</span><span class="mono">{{ s.agent_version || "—" }}</span></div>
+          <div class="ainfo-row"><span>最近下发</span><span class="muted">{{ s.last_apply || "—" }}</span></div>
+        </div>
+        <p class="muted autoup-tip">自动升级已启用：检测到旧版本时后台自动分批推流更新。</p>
+        <div class="agent-ops">
+          <el-button :disabled="s.status !== 'online' || !!busy" @click="restart">重启 Agent</el-button>
+          <el-button :disabled="s.status !== 'online' || !!busy" @click="upgrade">手动立即升级</el-button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h3>安全凭据</h3>
+        <TokenManager :server-id="sid()" @changed="load" />
+      </div>
+
+      <div class="card danger-card" style="margin-top:16px">
+        <h3>危险区域</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <el-button type="warning" plain :disabled="s.status !== 'online' || !!busy" @click="rebootHost">重启服务器 (Reboot)</el-button>
+          <el-button type="danger" plain @click="remove">从面板移除此机器</el-button>
+        </div>
+      </div>
     </div>
   </div>
   <div v-else class="card"><el-empty description="加载中…" /></div>
@@ -65,17 +81,23 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, errMsg, type Server } from "../api";
 import TokenManager from "../components/TokenManager.vue";
+import { runExecAndWait } from "../utils/installScripts";
 const route = useRoute();
 const router = useRouter();
 const s = ref<Server | null>(null);
 const ed = ref({ name: "", group: "", note: "" });
 const saving = ref(false);
+const busy = ref("");
 const sid = () => route.params.id as string;
+let edInit = false; // 首载成功才灌入表单，TokenManager 触发的刷新不覆盖手工编辑
 async function load() {
   try {
     const { data } = await api.get(`/servers/${sid()}`);
     s.value = data;
-    ed.value = { name: data.name, group: data.group || "", note: data.note || "" };
+    if (!edInit) {
+      ed.value = { name: data.name, group: data.group || "", note: data.note || "" };
+      edInit = true;
+    }
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "加载失败"));
   }
@@ -85,7 +107,9 @@ async function save() {
   saving.value = true;
   try {
     const { data } = await api.patch(`/servers/${sid()}`, ed.value);
-    s.value = data; ElMessage.success("已保存");
+    s.value = data;
+    ed.value = { name: data.name, group: data.group || "", note: data.note || "" };
+    ElMessage.success("已保存");
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "保存失败"));
   } finally {
@@ -94,40 +118,76 @@ async function save() {
 }
 async function restart() {
   try {
-    await ElMessageBox.confirm("重启该服务器的 Agent？约 5 秒后自动重连。", "确认", { type: "warning" });
+    await ElMessageBox.confirm("重启该服务器的 Agent？约 5 秒后自动重连。", "确认重启", { type: "warning", confirmButtonText: "重启", cancelButtonText: "取消" });
+  } catch { return; }
+  busy.value = "restart";
+  try {
     await api.post(`/servers/${sid()}/restart`);
     ElMessage.success("已下发");
-  } catch (e: unknown) { if (e !== "cancel") ElMessage.error(errMsg(e, "失败")); }
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
+  finally { busy.value = ""; }
 }
 async function upgrade() {
   try {
-    await ElMessageBox.confirm("从 Master 拉取新 Agent 二进制并重启？升级失败时 5 分钟内自动回滚。", "确认", { type: "warning" });
+    await ElMessageBox.confirm("从 Master 拉取新 Agent 二进制并重启？升级失败时 5 分钟内自动回滚。", "确认升级", { type: "warning", confirmButtonText: "升级", cancelButtonText: "取消" });
+  } catch { return; }
+  busy.value = "upgrade";
+  try {
     await api.post(`/servers/${sid()}/upgrade`);
     ElMessage.success("已下发升级");
-  } catch (e: unknown) { if (e !== "cancel") ElMessage.error(errMsg(e, "失败")); }
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
+  finally { busy.value = ""; }
 }
+async function rebootHost() {
+  try {
+    await ElMessageBox.confirm(
+      `确定要重启服务器 ${s.value?.name || sid()} 吗？重启期间所有连接将中断，预计 1~3 分钟后重新上线。`,
+      "高危操作：重启系统",
+      { type: "warning", confirmButtonText: "确认重启服务器", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  busy.value = "reboot";
+  try {
+    await runExecAndWait(sid(), "sudo reboot || reboot");
+    ElMessage.success("已发送重启指令，服务器正在重启...");
+    setTimeout(load, 3000);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "下发重启指令失败"));
+  } finally {
+    busy.value = "";
+  }
+}
+
 async function remove() {
-  await ElMessageBox.confirm(`删除服务器 ${s.value?.name}？Token 与规则一并清除。`, "确认", { type: "warning" });
+  try {
+    await ElMessageBox.confirm(`删除服务器 ${s.value?.name}？Token 与规则一并清除。`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
+  } catch { return; }
+  busy.value = "remove";
   try {
     await api.delete(`/servers/${sid()}?confirm=true`);
     ElMessage.success("已删除");
     router.push("/servers");
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(errMsg(e, "删除失败"));
-  }
+    ElMessage.error(errMsg(e, "删除失败"));
+  } finally { busy.value = ""; }
 }
 
 // 监控清单：服务（systemd is-active）+ 站点证书（TLS 到期探测）。
 const serviceSuggestions = ["nginx", "docker", "sshd", "frps", "frpc", "realm", "xray", "gost", "1panel", "mysql", "redis", "postgres"];
 const wl = ref<{ services: string[]; certs: string[] }>({ services: [], certs: [] });
 const wlBusy = ref(false);
+const wlLoaded = ref(false);
 async function loadWatchlist() {
   try {
     const { data } = await api.get(`/servers/${sid()}/watchlist`);
     wl.value = { services: data.services ?? [], certs: data.certs ?? [] };
-  } catch { /* 模块未启用时静默 */ }
+    wlLoaded.value = true;
+  } catch {
+    wlLoaded.value = false; // 模块未启用或网络失败：保留保存入口的保护
+  }
 }
 async function saveWatchlist() {
+  if (!wlLoaded.value) { ElMessage.warning("清单未能加载成功，请刷新后再保存"); return; }
   wlBusy.value = true;
   try {
     const { data } = await api.put(`/servers/${sid()}/watchlist`, wl.value);
@@ -150,14 +210,26 @@ const certStatuses = computed(() => {
   if (!map) return [];
   return Object.entries(map).map(([domain, days]) => ({ domain, days }));
 });
-onMounted(loadWatchlist);
-onMounted(load);
-onMounted(loadWatchlist);
+onMounted(() => {
+  void loadWatchlist();
+  void load();
+});
 </script>
 <style scoped>
-.svc { display:inline-block; margin:0 10px 4px 0; padding:1px 8px; border-radius:99px; font-size:12px; background: var(--hover); }
-.svc.ok { color: var(--ok); }
+.manage-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; align-items: start; }
+.mcol { display: flex; flex-direction: column; }
+.agent-info { background: var(--bg); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.ainfo-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 4px 0; }
+.autoup-tip { margin: 8px 0 14px; font-size: 12px; line-height: 1.6; }
+.agent-ops { display: flex; gap: 10px; flex-wrap: wrap; }
+.danger-card { border-color: rgba(220, 38, 38, 0.2); }
+.danger-card h3 { color: var(--bad); }
+.svc { display:inline-block; margin:0 8px 4px 0; padding:2px 9px; border-radius:99px; font-size:12px; background: var(--hover); }
+.svc.ok, .svc.active { color: var(--ok); }
 .svc.warn { color: var(--warn); }
 .svc.inactive, .svc.failed { color: var(--bad); }
-.muted { font-size: 12px; }
+.muted { font-size: 12px; color: var(--ink-3); }
+@media (max-width: 900px) {
+  .manage-grid { grid-template-columns: 1fr; }
+}
 </style>

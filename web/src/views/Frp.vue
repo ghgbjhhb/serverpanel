@@ -1,38 +1,38 @@
 <template>
-  <PageHead title="内网穿透" desc="映射绑定到一台 Agent，下发 frpc.toml 并 restart frpc">
+  <PageHead title="内网穿透" desc="基于 FRP 的内网服务公网穿透与映射">
     <template #icon><Cable class="hicon" /></template>
     <template #actions><el-button type="primary" @click="openAdd">＋ 新建映射</el-button></template>
   </PageHead>
   <div class="card">
-    <el-form :inline="true">
-      <el-form-item label="机器">
-        <el-select v-model="sid" clearable placeholder="全部" style="width:220px" @change="load">
-          <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item><el-button :disabled="!sid" :loading="pushing" @click="push">下发到该机器</el-button></el-form-item>
-    </el-form>
+    <div class="filter-bar">
+      <el-select v-model="sid" clearable placeholder="筛选服务器（全部）" style="width:200px" @change="load">
+        <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
+      </el-select>
+      <el-button :disabled="!sid" :loading="pushing" @click="push">下发到该机器</el-button>
+    </div>
     <el-table :data="rows" v-loading="loading">
-      <el-table-column prop="name" label="名称" />
-      <el-table-column prop="type" label="类型" width="90" />
-      <el-table-column label="本地" width="170"><template #default="{ row }">{{ row.local_host }}:{{ row.local_port }}</template></el-table-column>
-      <el-table-column prop="remote_port" label="远端端口" width="100" />
-      <el-table-column label="机器" width="160">
+      <el-table-column prop="name" label="名称" min-width="130" />
+      <el-table-column prop="type" label="类型" width="90">
+        <template #default="{ row }"><el-tag size="small" type="info">{{ row.type }}</el-tag></template>
+      </el-table-column>
+      <el-table-column label="本地地址" min-width="160"><template #default="{ row }">{{ row.local_host }}:{{ row.local_port }}</template></el-table-column>
+      <el-table-column prop="remote_port" label="远端端口" width="110" />
+      <el-table-column label="所属机器" min-width="150">
         <template #default="{ row }">
           <a v-if="row.server_id" class="go" @click.prevent="$router.push(`/servers/${row.server_id}`)">{{ nameOf(row.server_id) }}</a>
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="status" label="状态" width="90" />
-      <el-table-column label="操作" width="180">
+      <el-table-column label="操作" width="140" align="right">
         <template #default="{ row }">
-          <el-button size="small" :disabled="busy" @click="check(row)">拨测</el-button>
-          <el-button size="small" type="danger" :disabled="busy" @click="remove(row)">删除</el-button>
+          <el-button link type="primary" size="small" :disabled="busy" @click="check(row)">拨测</el-button>
+          <el-button link type="danger" size="small" :disabled="busy" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="!loading && !rows.length" description="暂无映射" />
-    <el-input v-if="toml" v-model="toml" type="textarea" :rows="8" readonly class="mono" style="margin-top:12px" />
+    <el-empty v-if="!loading && !rows.length" description="暂无映射配置" />
+    <el-input v-if="toml" v-model="toml" type="textarea" :rows="8" readonly class="mono" style="margin-top:14px" />
   </div>
   <el-dialog v-model="show" title="新建映射" width="440px">
     <el-form :model="ed" :rules="rules" ref="formRef" label-width="90px">
@@ -111,6 +111,9 @@ async function save() {
 }
 async function push() {
   if (!sid.value) return;
+  try {
+    await ElMessageBox.confirm("下发 frpc.toml 并重启 frpc？若配置错误可能中断 frp 隧道。", "确认下发", { type: "warning", confirmButtonText: "下发", cancelButtonText: "取消" });
+  } catch { return; }
   pushing.value = true;
   try {
     await api.post(`/frp/push/${sid.value}`);
@@ -133,12 +136,14 @@ async function check(r: FrpProxy) {
   }
 }
 async function remove(r: FrpProxy) {
-  await ElMessageBox.confirm(`删除映射 ${r.name}？`, "确认", { type: "warning" });
+  try {
+    await ElMessageBox.confirm(`删除映射 ${r.name}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
+  } catch { return; }
   busy.value = true;
   try {
     await api.delete(`/frp/proxies/${r.id}`); load();
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(errMsg(e, "删除失败"));
+    ElMessage.error(errMsg(e, "删除失败"));
   } finally {
     busy.value = false;
   }
@@ -153,4 +158,5 @@ onMounted(load);
 
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
+.filter-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 </style>

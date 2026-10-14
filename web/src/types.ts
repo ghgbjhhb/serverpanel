@@ -15,11 +15,19 @@ export interface Server {
   mem_total: number; boot_time: number; status: string;
   group?: string; note?: string; last_apply?: string;
   last_heartbeat: string; last_metrics?: LiveMetrics;
-  capabilities?: { log_stream?: boolean; files?: boolean };
+  capabilities?: { log_stream?: boolean; files?: boolean; exec_stream?: boolean };
 }
 
 export interface MetricRow {
-  cpu_usage: number; memory_usage: number; created_at: string;
+  cpu_usage: number;
+  memory_usage: number;
+  disk_usage?: number;
+  network_rx?: number;
+  network_tx?: number;
+  load1?: number;
+  load5?: number;
+  load15?: number;
+  created_at: string;
 }
 
 export interface AlertItem {

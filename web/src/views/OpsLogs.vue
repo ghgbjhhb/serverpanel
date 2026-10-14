@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="日志中心" desc="跨机器查日志：先选机器，实时跟随 / 过滤 / 检索，与单机日志同一套能力">
+  <PageHead title="日志中心" desc="实时日志跟随、过滤筛选与关键字检索">
     <template #icon><ScrollText class="hicon" /></template>
     <template #actions>
       <el-select v-model="sid" placeholder="选择机器" style="width:230px" filterable>
@@ -14,7 +14,7 @@
 </template>
 <script setup lang="ts">
 // 全局日志中心：与单机「日志」tab 共用 LogViewer，只是先选机器。
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ScrollText } from "lucide-vue-next";
 import { ago } from "../api";
 import LogViewer from "../components/LogViewer.vue";
@@ -24,9 +24,11 @@ import { useServers } from "../composables/useServers";
 const { servers } = useServers();
 const sid = ref("");
 const current = computed(() => servers.value.find((s) => s.id === sid.value));
-onMounted(() => {
-  const first = servers.value.find((s) => s.status === "online") ?? servers.value[0];
-  if (first) sid.value = first.id;
+// servers 是异步填充的，onMounted 时几乎确定为空——监听到后自动选第一台。
+watch(servers, () => {
+  if (!sid.value && servers.value.length) {
+    sid.value = (servers.value.find((s) => s.status === "online") ?? servers.value[0]).id;
+  }
 });
 </script>
 <style scoped>

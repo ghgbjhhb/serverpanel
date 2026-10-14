@@ -43,7 +43,10 @@ func (a *App) loadSettings() Settings {
 	}
 	var s Settings
 	if err := a.DB.First(&s).Error; err != nil {
-		s = Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone}
+		// 读失败（锁/损坏）绝不缓存默认值：一旦缓存了 ID=0 的 Settings，
+		// 后续 put 会走 Save(INSERT) 造出第二行，且 ensureSettings 的重试
+		// 被缓存短路永远无效。只在成功读取后才固定缓存。
+		return Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone}
 	}
 	normalizeSettings(&s)
 	a.settingsCache.Store(&s)
@@ -144,6 +147,10 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	if cur.ID == 0 {
 		a.ensureSettings()
 		cur = a.loadSettings()
+	}
+	if cur.ID == 0 {
+		c.JSON(500, gin.H{"error": "settings unavailable, db read failed"})
+		return
 	}
 	cur.CPUWarn, cur.MemWarn, cur.DiskWarn = in.CPUWarn, in.MemWarn, in.DiskWarn
 	cur.OfflineSec = in.OfflineSec

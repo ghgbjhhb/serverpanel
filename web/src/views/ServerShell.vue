@@ -1,19 +1,25 @@
 <template>
   <div>
-    <div class="page-head">
-      <h1>
-        <button class="crumb" @click="$router.push('/servers')">服务器</button>
-        <span class="sep">/</span>
-        <el-select :model-value="id" size="small" style="width:220px" filterable @change="switchTo">
+    <div class="shell-head">
+      <div class="head-left">
+        <button class="back-link" title="返回服务器列表" @click="$router.push('/servers')">
+          <ArrowLeft class="back-icon" />
+          <span>服务器</span>
+        </button>
+        <span class="head-sep">/</span>
+        <strong class="server-title">{{ s?.name || s?.hostname || id }}</strong>
+        <span v-if="s" class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
+        <span v-if="s && s.status !== 'online'" class="muted">{{ ago(s.last_heartbeat) }}</span>
+        <span v-if="s" class="server-ip mono">{{ s.ipv4 || s.hostname || s.id }}</span>
+      </div>
+      <div class="head-right">
+        <el-select :model-value="id" size="small" style="width:200px" filterable placeholder="切换机器" @change="switchTo">
           <el-option v-for="x in all" :key="x.id" :label="x.name" :value="x.id">
             <span class="st" :class="x.status === 'online' ? 'ok' : 'bad'">{{ x.status === 'online' ? '在' : '离' }}</span>
             <span style="margin-left:8px">{{ x.name }}</span>
           </el-option>
         </el-select>
-        <span v-if="s" class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
-        <span v-if="s && s.status !== 'online'" class="muted"> {{ ago(s.last_heartbeat) }}</span>
-      </h1>
-      <span class="muted mono" v-if="s">{{ s.ipv4 || s.hostname || s.id }}</span>
+      </div>
     </div>
     <StatusBanner v-if="s && s.status !== 'online'" level="error" title="机器离线"
       :detail="`最后心跳 ${ago(s.last_heartbeat)}，终端/下发不可用`" />
@@ -32,6 +38,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { ArrowLeft } from "lucide-vue-next";
 import { ago } from "../api";
 import { useServer, useServers } from "../composables/useServers";
 import StatusBanner from "../components/StatusBanner.vue";
@@ -70,12 +77,16 @@ function switchTo(nid: string) {
 }
 </script>
 <style scoped>
-.crumb { color: var(--ink-3); cursor: pointer; font-weight: 500; border: 0; background: none; font-size: 20px; font-weight: 700; padding: 0; }
-.crumb:hover { color: var(--brand); }
-.sep { margin: 0 8px; color: var(--ink-3); font-weight: 400; }
-.tabs { display: flex; gap: 4px; margin: -6px 0 18px; border-bottom: 1px solid var(--border); overflow-x: auto; }
-.tab { padding: 8px 14px; cursor: pointer; color: var(--ink-2); border: 0; background: none; font-size: 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
-.tab:hover { color: var(--ink); }
-.tab.on { color: var(--brand); font-weight: 600; border-bottom-color: var(--brand); }
-.page-head h1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.shell-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
+.head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.back-link { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3); cursor: pointer; border: 0; background: none; font-size: 15px; font-weight: 600; padding: 4px 8px; border-radius: 6px; transition: all .15s ease; }
+.back-link:hover { color: var(--brand); background: var(--hover); }
+.back-icon { width: 16px; height: 16px; }
+.head-sep { color: var(--ink-3); opacity: 0.6; font-size: 14px; }
+.server-title { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+.server-ip { font-size: 13px; color: var(--ink-3); background: var(--hover); padding: 2px 8px; border-radius: 6px; }
+.tabs { display: flex; gap: 4px; margin: 12px 0 20px; padding: 4px; background: var(--surface); border: 1px solid var(--card-border); border-radius: 10px; width: fit-content; box-shadow: var(--card-shadow); overflow-x: auto; }
+.tab { padding: 6px 16px; cursor: pointer; color: var(--ink-2); border: 0; background: transparent; font-size: 13px; font-weight: 500; border-radius: 7px; white-space: nowrap; transition: all .15s ease; }
+.tab:hover { color: var(--ink); background: var(--hover); }
+.tab.on { color: var(--brand); background: var(--brand-bg); font-weight: 600; }
 </style>

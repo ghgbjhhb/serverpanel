@@ -24,7 +24,7 @@ func SetWatchlist(services []string) {
 	out := make([]string, 0, len(services))
 	for _, s := range services {
 		s = strings.TrimSpace(s)
-		if s == "" || len(s) > 128 || seen[s] {
+		if s == "" || len(s) > 128 || seen[s] || !logsNameAllow.MatchString(s) {
 			continue
 		}
 		seen[s] = true

@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="服务器" desc="全部机器：点一行进入详情">
+  <PageHead title="服务器" desc="服务器列表与在线健康状态管理">
     <template #icon><ServerIcon class="hicon" /></template>
     <template #actions>
       <div class="filters">
@@ -7,33 +7,48 @@
         <el-select v-model="filt" placeholder="状态" clearable style="width:110px">
           <el-option label="在线" value="online" /><el-option label="离线" value="offline" />
         </el-select>
-        <el-input v-model="grp" placeholder="分组" clearable style="width:140px" />
+        <el-select v-model="grp" placeholder="全部组" clearable filterable style="width:130px">
+          <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
+        </el-select>
         <el-button type="primary" @click="add" :loading="adding">＋ 添加服务器</el-button>
       </div>
     </template>
   </PageHead>
+  <StatusBanner v-if="failed" level="error" title="服务器列表加载失败" detail="本页数据可能过时，请检查网络或刷新重试" />
   <div class="card">
-    <el-empty v-if="!shown.length" description="还没有服务器，添加第一台" />
+    <el-empty v-if="!shown.length" :description="servers.length ? '没有匹配的服务器，试试清空筛选' : '还没有服务器，添加第一台'">
+      <el-button v-if="!servers.length" type="primary" @click="add">＋ 添加服务器</el-button>
+    </el-empty>
     <el-table v-else :data="shown" class="click-rows" style="width:100%" v-loading="loading" @row-click="(r: Server) => $router.push(`/servers/${r.id}`)">
-      <el-table-column label="状态" width="90">
+      <el-table-column label="状态" width="90" sortable :sort-method="(a: Server, b: Server) => a.status.localeCompare(b.status)">
         <template #default="{ row }"><span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span></template>
       </el-table-column>
-      <el-table-column prop="name" label="名称" min-width="170">
+      <el-table-column prop="name" label="名称" min-width="170" sortable :sort-method="(a: Server, b: Server) => (a.name || a.id).localeCompare(b.name || b.id)">
         <template #default="{ row }">
           <span class="nm" @click.stop="startRename(row)">{{ row.name || row.hostname || '—' }}</span>
           <el-button link size="small" class="renbtn" title="重命名" @click.stop="startRename(row)">✎</el-button>
+          <el-tag v-if="isOutdated(row)" size="small" type="warning" class="tag-outdated" title="旧版本 Agent，已计划后台自动静默升级">自动升级中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="group" label="分组" width="100" show-overflow-tooltip />
-      <el-table-column label="IP" min-width="130"><template #default="{ row }"><span class="nowrap">{{ row.ipv4 || '—' }}</span></template></el-table-column>
+      <el-table-column prop="group" label="分组" width="100" show-overflow-tooltip sortable />
+      <el-table-column label="IP" min-width="150">
+        <template #default="{ row }">
+          <span class="nowrap ip-row">
+            {{ row.ipv4 || '—' }}
+            <el-button v-if="row.ipv4" link size="small" class="copybtn" title="复制 IP" @click.stop="copyIp(row.ipv4)">⎘</el-button>
+          </span>
+        </template>
+      </el-table-column>
       <el-table-column prop="os" label="系统" min-width="120" show-overflow-tooltip />
-      <el-table-column label="CPU" width="140">
+      <el-table-column label="CPU" width="140" sortable :sort-method="(a: Server, b: Server) => cpuOf(a) - cpuOf(b)">
         <template #default="{ row }"><Meter :val="cpuOf(row)" /></template>
       </el-table-column>
-      <el-table-column label="内存" width="140">
+      <el-table-column label="内存" width="140" sortable :sort-method="(a: Server, b: Server) => memPct(a) - memPct(b)">
         <template #default="{ row }"><Meter :val="memPct(row)" /></template>
       </el-table-column>
-      <el-table-column label="心跳" width="110"><template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template></el-table-column>
+      <el-table-column label="心跳" width="120" sortable :sort-method="(a: Server, b: Server) => (new Date(a.last_heartbeat || 0).getTime()) - (new Date(b.last_heartbeat || 0).getTime())">
+        <template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
+      </el-table-column>
       <el-table-column label="操作" width="80" fixed="right">
         <template #default="{ row }">
           <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
@@ -75,13 +90,40 @@ import { Server as ServerIcon } from "lucide-vue-next";
 import { api, ago, copyText, errMsg, fmtTime, memPct, type Server } from "../api";
 import Meter from "../components/Meter.vue";
 import PageHead from "../components/PageHead.vue";
+import StatusBanner from "../components/StatusBanner.vue";
 import { useServers } from "../composables/useServers";
 const router = useRouter();
-const { servers, refresh } = useServers();
+const { servers, refresh, failed } = useServers();
 const loading = ref(false);
 const show = ref(false); const cmd = ref(""); const newId = ref("");
 const adding = ref(false);
 const filt = ref(""); const grp = ref(""); const q = ref("");
+const masterVer = ref("");
+const groupOptions = computed(() => {
+  const s = new Set<string>();
+  for (const row of servers.value) {
+    if (row.group && row.group.trim()) s.add(row.group.trim());
+  }
+  return Array.from(s);
+});
+
+function isOutdated(row: Server): boolean {
+  if (!masterVer.value || !row.agent_version || row.status !== "online") return false;
+  const parse = (v: string) => v.split(".").map(n => parseInt(n) || 0);
+  const a = parse(row.agent_version);
+  const m = parse(masterVer.value);
+  for (let i = 0; i < 3; i++) {
+    const av = a[i] || 0;
+    const mv = m[i] || 0;
+    if (av < mv) return true;
+    if (av > mv) return false;
+  }
+  return false;
+}
+
+async function copyIp(ip: string) {
+  if (await copyText(ip)) ElMessage.success(`已复制 IP: ${ip}`);
+}
 // 添加对话框：名称可自定义，默认按当前时间给出建议值。
 const showAdd = ref(false);
 const form = ref({ name: "", group: "" });
@@ -181,6 +223,12 @@ function enter() {
   router.push(`/servers/${newId.value}`);
 }
 onMounted(load);
+onMounted(async () => {
+  try {
+    const { data } = await api.get("/version");
+    masterVer.value = data.agent || "";
+  } catch {}
+});
 onMounted(() => { clock = window.setInterval(() => { now.value = Date.now(); }, 1000); });
 onUnmounted(() => { window.clearInterval(clock); });
 </script>
@@ -192,6 +240,10 @@ onUnmounted(() => { window.clearInterval(clock); });
 .nm:hover { color: var(--brand); text-decoration: underline; }
 .renbtn { opacity: 0; margin-left: 2px; vertical-align: middle; }
 .el-table__row:hover .renbtn { opacity: 1; }
+.ip-row { display: inline-flex; align-items: center; gap: 4px; }
+.copybtn { opacity: 0; padding: 0 4px; font-size: 14px; }
+.el-table__row:hover .copybtn { opacity: 1; }
+.tag-outdated { margin-left: 6px; font-size: 11px; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }

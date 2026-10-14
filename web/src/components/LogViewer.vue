@@ -28,7 +28,7 @@
       <span class="grow"></span>
       <el-button size="small" type="primary" :disabled="!canStart || status === 'connecting' || status === 'streaming'"
         :loading="status === 'connecting'" @click="start">开始</el-button>
-      <el-button size="small" :disabled="status !== 'streaming'" @click="stop">停止</el-button>
+      <el-button size="small" :disabled="status !== 'streaming' && status !== 'connecting'" @click="stop">停止</el-button>
       <el-button size="small" :disabled="!raw.length" @click="clear">清屏</el-button>
       <el-button size="small" :disabled="!raw.length" @click="download">下载</el-button>
     </div>
@@ -70,6 +70,12 @@ const linesN = ref(500);
 const follow = ref(true);
 const levelFilter = ref<"all" | "warn" | "err">("all");
 const keyword = ref("");
+const keywordD = ref(""); // debounce 版：避免每次按键都重算全表
+let kwTimer = 0;
+watch(keyword, (v) => {
+  window.clearTimeout(kwTimer);
+  kwTimer = window.setTimeout(() => { keywordD.value = v; }, 250);
+});
 const autoscroll = ref(true);
 const raw = ref<string[]>([]);
 const status = ref<"idle" | "connecting" | "streaming" | "done" | "error">("idle");
@@ -79,6 +85,7 @@ const viewport = ref<HTMLDivElement>();
 let ws: WebSocket | null = null;
 let carry = "";
 let generation = 0;
+let connTimer = 0;
 
 const servicePresets = ["nginx", "docker", "sshd", "realm", "frpc", "frps", "systemd", "cron", "kernel"];
 const filePresets = [
@@ -118,23 +125,25 @@ function levelOf(t: string): "err" | "warn" | "" {
 function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+const kwRe = computed(() => {
+  const kw = keywordD.value.trim();
+  if (!kw) return null;
+  try { return new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"); } catch { return null; }
+});
 // viewLines 过滤 + 高亮一次性算好；v-html 内容已转义，关键词片段再包 <mark>。
 const viewLines = computed(() => {
   let out = raw.value;
   if (levelFilter.value === "err") out = out.filter((l) => levelOf(l) === "err");
   else if (levelFilter.value === "warn") out = out.filter((l) => levelOf(l) !== "");
-  const kw = keyword.value.trim();
-  if (kw) {
-    const low = kw.toLowerCase();
+  const re = kwRe.value;
+  if (re) {
+    const low = keywordD.value.trim().toLowerCase();
     out = out.filter((l) => l.toLowerCase().includes(low));
   }
   if (out.length > 5000) out = out.slice(-5000);
   return out.map((text) => {
     let html = esc(text);
-    if (kw) {
-      const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
-      html = html.replace(re, (m) => `<mark>${m}</mark>`);
-    }
+    if (re) html = html.replace(re, (m) => `<mark>${m}</mark>`);
     return { html, text, level: levelOf(text) };
   });
 });
@@ -185,6 +194,7 @@ async function start() {
   sock.onopen = () => {
     if (gen !== generation) return;
     status.value = "streaming";
+    window.clearTimeout(connTimer);
     sock.send(JSON.stringify({
       op: "start",
       source: source.value,
@@ -224,13 +234,24 @@ async function start() {
   };
   sock.onerror = () => {
     if (gen !== generation) return;
+    window.clearTimeout(connTimer);
     status.value = "error";
     statusMsg.value = "连接失败（Agent 离线或网络中断）";
   };
+  // 连接 / 握手卡死时给明确反馈，否则「连接中」状态两个按钮都灰掉、无法重试。
+  connTimer = window.setTimeout(() => {
+    if (gen !== generation) return;
+    if (status.value === "connecting") {
+      status.value = "error";
+      statusMsg.value = "连接超时，请检查 Agent 在线状态与版本";
+      closeWS();
+    }
+  }, 10000);
 }
 
 function stop() {
   generation++;
+  window.clearTimeout(connTimer);
   if (ws?.readyState === WebSocket.OPEN) {
     try { ws.send(JSON.stringify({ op: "stop" })); } catch { /* ignore */ }
   }
@@ -251,7 +272,7 @@ async function legacyFetch(gen: number) {
       path: source.value === "file" ? path.value.trim() : "",
       lines: linesN.value,
     });
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 20; i++) {
       if (gen !== generation) return;
       if (i > 0) await new Promise((r) => setTimeout(r, 2000));
       const r = await api.get(`/servers/${props.server.id}/exec/${data.trace_id}`);
@@ -263,7 +284,7 @@ async function legacyFetch(gen: number) {
       return;
     }
     status.value = "error";
-    statusMsg.value = "Agent 超时未回（>30s）";
+    statusMsg.value = "Agent 超时未回（>40s），命令可能仍在执行，请稍后刷新或重试";
   } catch (e: unknown) {
     status.value = "error";
     statusMsg.value = errMsg(e, "查询失败");
@@ -306,6 +327,8 @@ watch(() => props.server.id, () => {
 });
 onUnmounted(() => {
   generation++;
+  window.clearTimeout(connTimer);
+  window.clearTimeout(kwTimer);
   closeWS();
 });
 </script>

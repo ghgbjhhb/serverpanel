@@ -11,7 +11,7 @@
         <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" style="margin-top:12px" @keyup.enter="go">
           <template #prefix><ShieldCheck style="width:14px;height:14px;align-self:center" /></template>
         </el-input>
-        <p class="muted" style="font-size:12px">此账户已开启两步验证：输入验证器动态码（每个码只能用一次）。</p>
+        <p class="muted" style="font-size:12px;margin:6px 0 0">已开启两步验证：请输入 6 位动态码或恢复码</p>
       </template>
       <!-- 多次失败后服务端要求验证码：图形 4 位，点图可换一张 -->
       <template v-if="captchaRequired">
@@ -19,9 +19,8 @@
           <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" style="margin-top:12px" @keyup.enter="go" />
           <img v-if="captchaSVG" :src="captchaSVG" alt="验证码" title="看不清？点我换一张" @click="loadCaptcha" />
         </div>
-        <p class="muted" style="font-size:12px">近期失败较多，请输入验证码后再试。</p>
       </template>
-      <el-button type="primary" :loading="loading" @click="go" style="width:100%;margin-top:16px">登录</el-button>
+      <el-button type="primary" size="large" :loading="loading" @click="go" style="width:100%;margin-top:20px;border-radius:10px">登 录</el-button>
       <p v-if="err" class="err">{{ err }}</p>
     </div>
   </div>
@@ -91,10 +90,23 @@ async function go() {
 }
 </script>
 <style scoped>
-.wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--brand-bg), var(--bg)); }
-.box { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 36px 40px; width: 360px; box-shadow: 0 12px 40px #4f46e514; }
-.box h1 { margin: 0; font-size: 22px; }
-.err { color: var(--bad); font-size: 13px; }
+.wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 30%, var(--brand-bg) 0%, var(--bg) 80%);
+}
+.box {
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 40px 36px;
+  width: 380px;
+  box-shadow: 0 20px 48px -8px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0,0,0,0.03);
+}
+.box h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.err { color: var(--bad); font-size: 13px; margin: 10px 0 0; text-align: center; }
 .caprow { display: flex; gap: 8px; align-items: center; }
-.caprow img { height: 40px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; margin-top: 12px; }
+.caprow img { height: 40px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; margin-top: 12px; }
 </style>

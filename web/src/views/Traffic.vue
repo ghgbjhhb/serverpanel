@@ -1,27 +1,22 @@
 <template>
-  <PageHead title="流量报表" desc="UTC 日报 / 月报 · 全网卡累计计数器的观测增量，不是供应商计费流量">
+  <PageHead title="流量报表" desc="网卡流量吞吐统计与趋势分析">
     <template #actions>
       <el-select v-model="sid" placeholder="选择服务器" filterable aria-label="服务器" style="width:220px">
         <el-option v-for="s in servers" :key="s.id" :label="s.name || s.hostname || s.id" :value="s.id" />
       </el-select>
       <el-radio-group v-model="dim" size="small" @change="onDim">
-        <el-radio-button label="day">每天</el-radio-button>
-        <el-radio-button label="hour">每小时</el-radio-button>
+        <el-radio-button label="day">按天</el-radio-button>
+        <el-radio-button label="hour">按小时</el-radio-button>
       </el-radio-group>
-      <label v-if="dim === 'day'" class="month">月份（UTC）<input v-model="month" type="month" aria-label="报表月份" /></label>
+      <label v-if="dim === 'day'" class="month">月份<input v-model="month" type="month" aria-label="报表月份" /></label>
       <el-select v-if="dim === 'hour'" v-model="hours" aria-label="小时范围" style="width:130px">
         <el-option :value="12" label="最近 12 小时" /><el-option :value="24" label="最近 24 小时" />
         <el-option :value="72" label="最近 3 天" /><el-option :value="168" label="最近 7 天" />
       </el-select>
-      <el-button :loading="loading" :disabled="!sid || (dim === 'day' && !month)" @click="load">刷新报表</el-button>
+      <el-button :loading="loading" :disabled="!sid || (dim === 'day' && !month)" @click="load">刷新</el-button>
     </template>
   </PageHead>
-  <el-collapse class="caliber">
-    <el-collapse-item title="口径说明（观测值，非计费）" name="caliber">
-      <p>含虚拟网卡、回环，可能重复统计。跨日/跨小时间隔归入结束采样所在日期/小时；计数器下降的方向丢弃增量并重建基线。无法识别所有重启或网卡变化。小时维度直接读原始采样，仅覆盖指标保留期（默认 7 天）。</p>
-    </el-collapse-item>
-  </el-collapse>
-  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-bottom:14px" />
   <div v-if="dim === 'day' && report" class="card chart-wrap"><h3>每日流量（UTC）</h3><div ref="chart" style="height:240px"></div></div>
   <div v-if="dim === 'hour' && hourly" class="card chart-wrap"><h3>每小时流量（UTC）</h3><div ref="chart" style="height:240px"></div></div>
   <div v-if="report" class="report">
@@ -80,6 +75,7 @@ const chart = ref<HTMLDivElement>();
 let ch: echarts.ECharts | null = null;
 let controller: AbortController | undefined;
 let generation = 0;
+let ro: ResizeObserver | null = null;
 const days = computed(() => {
   if (!report.value) return [];
   const [year, m] = report.value.month.split("-").map(Number);
@@ -123,7 +119,16 @@ async function load() {
 // 维度切换时 chart 容器随 v-if 重建：绘制前确保实例绑定当前 DOM。
 function ensureChart() {
   if (!chart.value) return false;
-  if (!ch || ch.getDom() !== chart.value) { ch?.dispose(); ch = echarts.init(chart.value); }
+  if (!ch || ch.getDom() !== chart.value) {
+    ch?.dispose();
+    ch = echarts.init(chart.value);
+    // 图表 div 由 v-if 重建：重建实例后同步换 RO 观测目标，侧栏折叠可触发 resize。
+    ro?.disconnect();
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => onResize());
+      ro.observe(chart.value);
+    }
+  }
   return true;
 }
 // 图表统一按字节画柱：无采样显示 0（未知≠零流量，表格中仍标“未知”）。
@@ -170,15 +175,12 @@ watch(() => route.params.id, id => { if (id) sid.value = String(id); });
 // 下拉走 useServers 共享缓存：首帧若已有列表直接选中，不再直调 /servers。
 watch(servers, () => { if (!sid.value && servers.value.length) sid.value = servers.value[0].id; }, { immediate: true });
 onMounted(() => {
-  if (chart.value) ch = echarts.init(chart.value);
   window.addEventListener("resize", onResize);
   if (sid.value) void load();
 });
-onUnmounted(() => { generation++; controller?.abort(); window.removeEventListener("resize", onResize); ch?.dispose(); ch = null; });
+onUnmounted(() => { generation++; controller?.abort(); window.removeEventListener("resize", onResize); ro?.disconnect(); ro = null; ch?.dispose(); ch = null; });
 </script>
 <style scoped>
-.caliber { margin: 12px 0; }
-.caliber p { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
 .month { display: flex; gap: 8px; align-items: center; }
 .month input { padding: 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--ink); }
 .report { margin-top: 16px; }

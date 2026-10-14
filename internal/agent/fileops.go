@@ -30,6 +30,10 @@ const (
 var errFileTooLarge = errors.New("file exceeds 2MB limit")
 var errFileBadPath = errors.New("path must be absolute")
 
+// fileOpSem 限制并发文件操作数（file op 可能因 Stat/Read 阻塞），避免单条
+// 长连接下洪泛的 trace 在 Agent 侧累积成百上千的句柄/buffer。
+var fileOpSem = make(chan struct{}, 8)
+
 // cleanFilePath 规范化并校验路径：必须绝对路径，禁止 Clean 后逃逸。
 func cleanFilePath(p string) (string, error) {
 	if p == "" || len(p) > 4096 || !filepath.IsAbs(p) {
@@ -45,6 +49,17 @@ func cleanFilePath(p string) (string, error) {
 // HandleFileOp 执行文件操作并经 trace 回传；同步执行（操作都很轻），
 // 由调用方 goroutine 运行，不阻塞读循环。
 func HandleFileOp(w *wsConn, serverID, traceID string, p proto.FileOpPayload) {
+	select {
+	case fileOpSem <- struct{}{}:
+		defer func() { <-fileOpSem }()
+	default:
+		b, _ := json.Marshal(proto.Envelope{
+			Version: "1", Type: proto.MsgFileOpResult, ServerID: serverID,
+			TraceID: traceID, Payload: fileFail("too many concurrent file operations"),
+		})
+		_ = w.write(websocket.TextMessage, b)
+		return
+	}
 	res := runFileOp(p)
 	b, err := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgFileOpResult, ServerID: serverID,
@@ -169,6 +184,9 @@ func fileOpWrite(raw, contentB64 string) proto.FileOpResultPayload {
 	// 原子写：同目录临时文件 + rename，中途失败不损坏原文件。
 	mode := os.FileMode(0644)
 	if st, err := os.Lstat(path); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fileFail("refusing to overwrite a symlink")
+		}
 		if st.IsDir() {
 			return fileFail("target is a directory")
 		}

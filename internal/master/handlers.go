@@ -42,6 +42,11 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "captcha required", "code": "captcha_required"})
 		return
 	}
+	// OTP 多次失败锁定：第二因子是防爆破的最后一道，不能只靠图片验证码。
+	if mfaLocked(in.Username, ip) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many verification attempts, locked for 15 minutes"})
+		return
+	}
 	var u User
 	if err := a.DB.Where("username = ?", in.Username).First(&u).Error; err != nil {
 		// 不存在的用户名也跑一次完整 bcrypt：否则“用户不存在”回包明显更快，可定时枚举账号。
@@ -70,10 +75,16 @@ func (a *App) handleLogin(c *gin.Context) {
 	})
 	if err != nil {
 		recordLoginFail(ip, in.Username)
+		if u.MFAEnabled && in.OTP != "" {
+			recordMFAFail(in.Username, ip)
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials or verification code"})
 		return
 	}
 	clearLoginFail(ip, in.Username)
+	if u.MFAEnabled {
+		clearMFAFail(in.Username, ip)
+	}
 	a.notifyLogin(u.Username, ip)
 	a.sessionResponse(c, &u, gin.H{"username": u.Username})
 }
@@ -93,8 +104,9 @@ func agentVersionAtLeast(ver, min string) bool {
 // serverCapabilities 按 Agent 版本推导能力标记（返回给前端门控 UI/接口）。
 func serverCapabilities(ver string) map[string]bool {
 	return map[string]bool{
-		"log_stream": agentVersionAtLeast(ver, "0.3.0"),
-		"files":      agentVersionAtLeast(ver, "0.5.0"),
+		"log_stream":  agentVersionAtLeast(ver, "0.3.0"),
+		"files":       agentVersionAtLeast(ver, "0.5.0"),
+		"exec_stream": agentVersionAtLeast(ver, "0.6.0"),
 	}
 }
 

@@ -31,6 +31,10 @@ func (a *App) janitorOnce() {
 	}
 	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
 	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
+	// share 临时链接：过期/撤销 30 天后清行（活跃期内即使过期也保留供审计回溯）。
+	a.janitorShareLinks()
+	// Agent 自动升级巡检：在线但旧版本的 Linux Agent 自动推升级包
+	a.JanitorAutoUpgrade()
 	// 去抖计数：已删服务器的键不再有恢复机会，直接清掉（master 键保留）。
 	var ids []string
 	a.DB.Model(&Server{}).Pluck("id", &ids)

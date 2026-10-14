@@ -1,61 +1,64 @@
 <template>
-  <PageHead title="维护设置" desc="每日数据库快照、通知通道和 Master 本地健康状态；默认不自动备份、不向外发送通知" />
-  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+  <PageHead title="维护设置" desc="每日快照、异地备份与告警通道配置">
+    <template #actions>
+      <el-button :disabled="loading" @click="load">刷新</el-button>
+      <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存设置</el-button>
+    </template>
+  </PageHead>
+  <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-bottom:14px" />
   <div v-loading="loading">
     <div class="card">
       <h3>每日自动快照</h3>
-      <el-form label-width="150px" :model="cfg">
+      <el-form label-width="140px" :model="cfg">
         <el-form-item label="启用自动快照"><el-switch v-model="cfg.auto_backup_enabled" /></el-form-item>
-        <el-form-item label="每日时间"><el-time-select v-model="cfg.backup_time" start="00:00" step="00:01" end="23:59" :clearable="false" /> <span class="muted">Master 时区 {{ timezone }}；巡检约每 10 分钟执行一次</span></el-form-item>
-        <el-form-item label="自动快照保留上限"><el-input-number v-model="cfg.backup_keep" :min="1" :max="365" /></el-form-item>
+        <el-form-item label="执行时间">
+          <el-time-select v-model="cfg.backup_time" start="00:00" step="00:01" end="23:59" :clearable="false" style="width:130px" />
+          <span class="muted" style="margin-left:10px">Master 时区：{{ timezone || "系统默认" }}</span>
+        </el-form-item>
+        <el-form-item label="快照保留上限"><el-input-number v-model="cfg.backup_keep" :min="1" :max="365" /></el-form-item>
       </el-form>
-      <p>最近自动备份日期 {{ cfg.last_backup_day || '尚未执行' }}</p>
+      <p class="muted">最近自动备份日期：{{ cfg.last_backup_day || '尚未执行' }}</p>
     </div>
     <div class="card">
-      <h3>异地备份（自动快照后推送副本）</h3>
-      <el-form label-width="150px">
+      <h3>异地备份（推送副本）</h3>
+      <el-form label-width="140px">
         <el-form-item label="启用异地推送"><el-switch v-model="cfg.offsite_enabled" :disabled="!offsiteAvailable" />
-          <span v-if="!offsiteAvailable" class="muted" style="margin-left:12px">Master 主机未安装 rclone，安装并配置后才能开启</span>
+          <span v-if="!offsiteAvailable" class="muted" style="margin-left:12px">Master 主机未安装 rclone</span>
         </el-form-item>
         <el-form-item label="推送目标">
-          <el-input v-model="secrets.offsite_target" :placeholder="offsiteConfigured ? '已配置；留空保留' : '如 b2:panel-backups / s3:bucket/panel / /mnt/nas/panel'" />
-          <el-checkbox v-model="secrets.clear_offsite_target">显式清除目标</el-checkbox>
+          <el-input v-model="secrets.offsite_target" :placeholder="offsiteConfigured ? '已配置；留空保留' : '如 b2:panel-backups / s3:bucket/panel'" />
+          <el-checkbox v-model="secrets.clear_offsite_target">清除目标</el-checkbox>
         </el-form-item>
       </el-form>
-      <p>上次推送：<template v-if="offsiteLastAt">{{ fmtTime(offsiteLastAt) }} · </template><template v-if="offsiteLastAt !== null">{{ offsiteLastOk ? '成功' : '失败' }}</template><template v-else>尚未推送</template></p>
-      <p class="muted">需 Master 主机装好 rclone 并配好远端；推送失败不影响本地备份。</p>
+      <p class="muted">上次推送：<template v-if="offsiteLastAt">{{ fmtTime(offsiteLastAt) }} · </template><template v-if="offsiteLastAt !== null">{{ offsiteLastOk ? '成功' : '失败' }}</template><template v-else>尚未推送</template></p>
     </div>
     <div class="card">
       <h3>通知通道（触发与恢复）</h3>
-      <el-form label-width="150px">
-        <el-form-item label="启用 Webhook"><el-switch v-model="cfg.webhook_enabled" /></el-form-item>
-        <el-form-item label="Webhook URL"><el-input v-model="secrets.webhook_url" type="password" autocomplete="new-password" :placeholder="webhookConfigured ? '已配置；留空保留' : '未配置；http(s) URL'" /><el-checkbox v-model="secrets.clear_webhook">显式清除 URL</el-checkbox></el-form-item>
-        <el-form-item label="启用 Telegram"><el-switch v-model="cfg.telegram_enabled" /></el-form-item>
-        <el-form-item label="Bot token"><el-input v-model="secrets.telegram_token" type="password" autocomplete="new-password" :placeholder="tokenConfigured ? '已配置；留空保留' : '未配置'" /><el-checkbox v-model="secrets.clear_telegram_token">显式清除 token</el-checkbox></el-form-item>
-        <el-form-item label="Chat ID"><el-input v-model="secrets.telegram_chat_id" type="password" autocomplete="new-password" :placeholder="chatConfigured ? '已配置；留空保留' : '未配置'" /><el-checkbox v-model="secrets.clear_telegram_chat">显式清除 Chat ID</el-checkbox></el-form-item>
+      <el-form label-width="140px">
+        <el-form-item label="Webhook 通道"><el-switch v-model="cfg.webhook_enabled" /></el-form-item>
+        <el-form-item label="Webhook URL"><el-input v-model="secrets.webhook_url" type="password" autocomplete="new-password" :placeholder="webhookConfigured ? '已配置；留空保留' : 'http(s) 接收地址'" /><el-checkbox v-model="secrets.clear_webhook">清除</el-checkbox></el-form-item>
+        <el-form-item label="Telegram 通道"><el-switch v-model="cfg.telegram_enabled" /></el-form-item>
+        <el-form-item label="Bot Token"><el-input v-model="secrets.telegram_token" type="password" autocomplete="new-password" :placeholder="tokenConfigured ? '已配置；留空保留' : 'Telegram Bot Token'" /><el-checkbox v-model="secrets.clear_telegram_token">清除</el-checkbox></el-form-item>
+        <el-form-item label="Chat ID"><el-input v-model="secrets.telegram_chat_id" type="password" autocomplete="new-password" :placeholder="chatConfigured ? '已配置；留空保留' : '接收消息的 Chat ID'" /><el-checkbox v-model="secrets.clear_telegram_chat">清除</el-checkbox></el-form-item>
       </el-form>
-      <p class="muted">凭据不回显，空值保留原值；请只配置可信接收地址。</p>
     </div>
     <div class="card">
-      <h3>Master 本地自监控（只读）</h3>
-      <el-form label-width="150px">
-        <el-form-item label="证书到期提前天数"><el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" /></el-form-item>
+      <h3>Master 本地自监控</h3>
+      <el-form label-width="140px">
+        <el-form-item label="证书提前预警天数"><el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" /></el-form-item>
         <el-form-item label="Master 磁盘阈值 %"><el-input-number v-model="cfg.master_disk_warn" :min="1" :max="100" /></el-form-item>
       </el-form>
-      <p>证书路径 <code>{{ health.cert_path || '未配置（反向代理终止 TLS 时属正常）' }}</code></p>
-      <p>证书状态 {{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
-      <p>数据磁盘 <code>{{ health.disk_path }}</code> · 已用 {{ health.disk_percent == null ? '无法读取' : health.disk_percent.toFixed(1) + '%' }}</p>
+      <p class="muted">证书状态：{{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
+      <p class="muted">数据磁盘：<code>{{ health.disk_path }}</code> · 已用 {{ health.disk_percent == null ? '无法读取' : health.disk_percent.toFixed(1) + '%' }}</p>
     </div>
-    <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存维护设置</el-button>
-    <el-button :disabled="loading" @click="load">刷新状态</el-button>
     <div class="card">
       <h3>最近通知记录</h3>
       <el-table :data="logs">
-        <el-table-column prop="channel" label="通道" />
-        <el-table-column prop="event_id" label="事件 ID" />
-        <el-table-column label="事件状态"><template #default="{ row }">{{ row.event_status === 'resolved' ? '已恢复' : '触发' }}</template></el-table-column>
-        <el-table-column label="结果"><template #default="{ row }">{{ row.success ? '已发送' : '发送失败' }}</template></el-table-column>
-        <el-table-column label="时间"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+        <el-table-column prop="channel" label="通道" width="120" />
+        <el-table-column prop="event_id" label="事件 ID" width="100" />
+        <el-table-column label="事件状态" width="120"><template #default="{ row }"><el-tag size="small" :type="row.event_status === 'resolved' ? 'success' : 'danger'">{{ row.event_status === 'resolved' ? '已恢复' : '触发' }}</el-tag></template></el-table-column>
+        <el-table-column label="结果" width="120"><template #default="{ row }"><el-tag size="small" :type="row.success ? 'success' : 'danger'">{{ row.success ? '已发送' : '发送失败' }}</el-tag></template></el-table-column>
+        <el-table-column label="时间"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
       </el-table>
     </div>
   </div>

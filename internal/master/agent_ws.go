@@ -135,6 +135,9 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				"status": "online",
 			})
 			a.schedulePush(serverID)
+			// 版本漂移即推升级包（节流+开关见 auto_upgrade.go）：master 重启断连后
+			// 全员重连即全量覆盖，是自动升级的主触发路径。
+			a.maybeAutoUpgrade(c, serverID, rp)
 		case proto.MsgHeartbeat:
 			a.Hub.Touch(serverID)
 			a.resolveAlert(serverID, "offline")
@@ -186,6 +189,13 @@ func (a *App) handleAgentWS(c *gin.Context) {
 					continue
 				}
 				a.Hub.PublishLogs(p.Session, env.Payload)
+		case proto.MsgExecChunk:
+			// 流式命令输出整包透传给 SSE 订阅者（share 临时链接）。
+			var p proto.ExecChunkPayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil || p.Session == "" {
+				continue
+			}
+			a.Hub.PublishExec(p.Session, env.Payload)
 		}
 	}
 }

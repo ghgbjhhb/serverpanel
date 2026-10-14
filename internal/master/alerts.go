@@ -196,7 +196,10 @@ func (a *App) certThreshold(serverID string, expiry map[string]int, warnDays int
 	}
 	worst, worstDomain := -1, ""
 	for d, days := range expiry {
-		if worstDomain == "" || days < worst || (worst < 0 && days >= 0) {
+		if days < 0 {
+			continue // -1 是探测失败：未知不算健康，也不应把别的域名拉到底
+		}
+		if worstDomain == "" || days < worst {
 			worst, worstDomain = days, d
 		}
 	}

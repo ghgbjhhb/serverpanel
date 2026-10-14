@@ -1,102 +1,116 @@
 <template>
-  <PageHead title="设置" desc="管理员密码、通知渠道、FRP 服务端、外观主题、显示时区">
+  <PageHead title="设置" desc="管理员凭据、系统偏好与通知集成配置">
     <template #icon><SettingsIcon class="hicon" /></template>
   </PageHead>
-  <div class="card" v-if="must">
-    <p class="err">首次登录请先修改管理员密码。</p>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>账号安全 · 修改密码</h3>
-    <el-form label-width="90px" style="max-width:420px" :model="pw" :rules="pwRules" ref="pwRef">
-      <el-form-item label="旧密码" prop="old"><el-input v-model="pw.old" type="password" show-password /></el-form-item>
-      <el-form-item label="新密码" prop="new"><el-input v-model="pw.new" type="password" show-password placeholder="至少 8 位" /></el-form-item>
-      <el-form-item v-if="mfaEnabled" label="验证码"><el-input v-model="pw.otp" placeholder="当前动态码或一次性恢复码" autocomplete="one-time-code" /></el-form-item>
-      <el-form-item><el-button type="primary" :loading="pwBusy" @click="savePw">保存密码</el-button></el-form-item>
-    </el-form>
-    <p class="muted">改密后其他会话立即失效，本页面自动更新登录凭证。</p>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>账号安全 · 两步验证（可选）</h3>
-    <p>状态：{{ mfaEnabled ? '已开启' : '未开启' }}<span v-if="mfaEnabled">，剩余恢复码 {{ recoveryRemaining }} 枚</span></p>
-    <p class="muted">使用支持标准 TOTP 的验证器。未完成确认前不会启用；动态码只可使用一次，连续操作请等待下一枚码。</p>
-    <el-form label-width="100px" style="max-width:560px" @submit.prevent>
-      <el-form-item label="当前密码"><el-input v-model="mfaPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
-      <template v-if="pendingSecret">
-        <el-alert title="请在验证器中手动添加下方密钥，再输入生成的动态码确认。此设置十分钟内有效。" type="info" :closable="false" />
-        <p style="overflow-wrap:anywhere"><strong>密钥</strong> {{ pendingSecret }}</p>
-        <el-input :model-value="pendingURI" type="textarea" readonly aria-label="验证器导入 URI" />
-      </template>
-      <el-form-item v-if="mfaEnabled || pendingSecret" label="验证码" style="margin-top:12px"><el-input v-model="mfaCode" :placeholder="mfaEnabled ? '当前动态码或未使用的恢复码' : '验证器当前 6 位动态码'" autocomplete="one-time-code" /></el-form-item>
-      <el-form-item>
-        <el-button v-if="!mfaEnabled && !pendingSecret" type="primary" :loading="mfaBusy" @click="setupMFA">开始设置 2FA</el-button>
-        <el-button v-if="pendingSecret" type="primary" :loading="mfaBusy" @click="changeMFA('enable')">确认开启</el-button>
-        <el-button v-if="pendingSecret" :disabled="mfaBusy" @click="pendingSecret = ''; pendingURI = ''; mfaCode = ''">取消设置</el-button>
-        <el-button v-if="mfaEnabled" :loading="mfaBusy" @click="changeMFA('recovery-codes')">重新生成恢复码</el-button>
-        <el-button v-if="mfaEnabled" type="danger" :loading="mfaBusy" @click="changeMFA('disable')">关闭 2FA</el-button>
-      </el-form-item>
-    </el-form>
-    <el-alert title="丢失验证器时，可用当前密码和未使用的恢复码登录、关闭 2FA 或重新生成恢复码。请将恢复码离线妥善保存。" type="warning" :closable="false" />
-    <div v-if="recoveryCodes.length" style="margin-top:14px">
-      <el-alert title="恢复码仅展示这一次，请立即离线保存；每枚只能使用一次。刷新或离开页面后无法重新查看。" type="warning" :closable="false" />
-      <pre style="white-space:pre-wrap;overflow-wrap:anywhere">{{ recoveryCodes.join('\n') }}</pre>
-      <el-button @click="copyRecovery">复制恢复码</el-button>
-      <el-button @click="recoveryCodes = []">我已安全保存，隐藏</el-button>
+
+  <el-alert v-if="must" title="首次登录，请先修改管理员密码以保障安全" type="warning" show-icon :closable="false" style="margin-bottom:16px" />
+
+  <div class="settings-grid">
+    <!-- Left Column: Security -->
+    <div class="settings-col">
+      <div class="card">
+        <h3>修改密码</h3>
+        <el-form label-width="80px" :model="pw" :rules="pwRules" ref="pwRef">
+          <el-form-item label="旧密码" prop="old"><el-input v-model="pw.old" type="password" show-password /></el-form-item>
+          <el-form-item label="新密码" prop="new"><el-input v-model="pw.new" type="password" show-password placeholder="至少 8 位" /></el-form-item>
+          <el-form-item v-if="mfaEnabled" label="验证码"><el-input v-model="pw.otp" placeholder="当前动态码或恢复码" autocomplete="one-time-code" /></el-form-item>
+          <el-form-item><el-button type="primary" :loading="pwBusy" @click="savePw">保存密码</el-button></el-form-item>
+        </el-form>
+      </div>
+
+      <div class="card">
+        <div class="card-header-row">
+          <h3>两步验证 (2FA)</h3>
+          <el-tag :type="mfaEnabled ? 'success' : 'info'" size="small">
+            {{ mfaEnabled ? '已开启' : '未开启' }}
+          </el-tag>
+        </div>
+        <p v-if="mfaEnabled" class="muted" style="margin-top:0">剩余恢复码：{{ recoveryRemaining }} 枚</p>
+        <el-form label-width="80px" @submit.prevent>
+          <el-form-item label="当前密码"><el-input v-model="mfaPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
+          <template v-if="pendingSecret">
+            <el-alert title="请在身份验证器中添加下方密钥，并输入动态码确认" type="info" :closable="false" style="margin-bottom:12px" />
+            <p style="overflow-wrap:anywhere;margin:0 0 8px"><strong>密钥：</strong><code>{{ pendingSecret }}</code></p>
+            <el-input :model-value="pendingURI" type="textarea" :rows="2" readonly aria-label="验证器导入 URI" style="margin-bottom:12px" />
+          </template>
+          <el-form-item v-if="mfaEnabled || pendingSecret" label="动态码"><el-input v-model="mfaCode" :placeholder="mfaEnabled ? '动态码或恢复码' : '6 位动态码'" autocomplete="one-time-code" /></el-form-item>
+          <el-form-item>
+            <el-button v-if="!mfaEnabled && !pendingSecret" type="primary" :loading="mfaBusy" @click="setupMFA">开启 2FA</el-button>
+            <el-button v-if="pendingSecret" type="primary" :loading="mfaBusy" @click="changeMFA('enable')">确认开启</el-button>
+            <el-button v-if="pendingSecret" :disabled="mfaBusy" @click="pendingSecret = ''; pendingURI = ''; mfaCode = ''">取消</el-button>
+            <el-button v-if="mfaEnabled" :loading="mfaBusy" @click="changeMFA('recovery-codes')">重置恢复码</el-button>
+            <el-button v-if="mfaEnabled" type="danger" plain :loading="mfaBusy" @click="changeMFA('disable')">关闭 2FA</el-button>
+          </el-form-item>
+        </el-form>
+        <div v-if="recoveryCodes.length" style="margin-top:14px">
+          <el-alert title="恢复码仅展示一次，请妥善离线保存" type="warning" :closable="false" style="margin-bottom:10px" />
+          <pre class="recovery-box">{{ recoveryCodes.join('\n') }}</pre>
+          <div style="margin-top:8px;display:flex;gap:8px">
+            <el-button size="small" @click="copyRecovery">复制恢复码</el-button>
+            <el-button size="small" @click="recoveryCodes = []">已保存并关闭</el-button>
+          </div>
+        </div>
+      </div>
     </div>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>通知渠道</h3>
-    <el-form label-width="110px" style="max-width:480px" :model="s">
-      <el-form-item label="Webhook"><el-input v-model="s.webhook_url" placeholder="告警 POST JSON，可空" /></el-form-item>
-      <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
-    </el-form>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>外观主题</h3>
-    <el-form label-width="110px" style="max-width:480px">
-      <el-form-item label="主题">
-        <el-radio-group v-model="theme" @change="applyTheme">
-          <el-radio-button label="light">浅色</el-radio-button>
-          <el-radio-button label="dark">深色</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-    </el-form>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>显示时区</h3>
-    <el-form label-width="110px" style="max-width:480px" :model="s">
-      <el-form-item label="时区">
-        <el-select v-model="s.timezone" filterable placeholder="选择时区" style="width:100%">
-          <el-option v-for="tz in timezones" :key="tz" :label="`${tz}${tz === defaultTz ? '（默认）' : ''}`" :value="tz" />
-        </el-select>
-      </el-form-item>
-      <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
-    </el-form>
-    <p class="muted">全站时间（心跳、审计、图表、备份）按此时区显示，默认上海。保存后即时生效。</p>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>邮件通知（登录提醒）</h3>
-    <el-form label-width="110px" style="max-width:480px" :model="s">
-      <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
-      <el-form-item label="SMTP 端口"><el-input-number v-model="s.smtp_port" :min="0" :max="65535" placeholder="25/465/587，空=25" /></el-form-item>
-      <el-form-item label="账号"><el-input v-model="s.smtp_user" placeholder="可空（匿名发送）" /></el-form-item>
-      <el-form-item label="密码"><el-input v-model="s.smtp_pass" type="password" show-password placeholder="留空不改" /></el-form-item>
-      <el-form-item label="发件人"><el-input v-model="s.smtp_from" placeholder="如 panel@example.com" /></el-form-item>
-      <el-form-item label="收件邮箱"><el-input v-model="s.notify_mail" placeholder="登录成功通知发到这里" /></el-form-item>
-      <el-form-item label="登录提醒"><el-switch v-model="s.login_notify" /></el-form-item>
-      <el-form-item>
-        <el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button>
-        <el-button :loading="mailBusy" @click="testMail">发送测试邮件</el-button>
-      </el-form-item>
-    </el-form>
-    <p class="muted">465 端口隐式 TLS，其余按服务端支持 STARTTLS。开启后每次登录成功异步发一封（失败不挡登录）。</p>
-  </div>
-  <div class="card" style="margin-top:14px">
-    <h3>FRP 服务端（frps）</h3>
-    <el-form label-width="110px" style="max-width:480px" :model="s">
-      <el-form-item label="地址"><el-input v-model="s.frps_addr" placeholder="1.2.3.4:7000" /></el-form-item>
-      <el-form-item label="Token"><el-input v-model="s.frps_token" type="password" show-password placeholder="与 frps 一致；留空不改" /></el-form-item>
-      <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSet">保存设置</el-button></el-form-item>
-    </el-form>
+
+    <!-- Right Column: Preferences, Channels & FRP -->
+    <div class="settings-col">
+      <div class="card">
+        <h3>界面与偏好</h3>
+        <el-form label-width="80px">
+          <el-form-item label="外观主题">
+            <el-radio-group v-model="theme" @change="applyTheme">
+              <el-radio-button label="light">浅色</el-radio-button>
+              <el-radio-button label="dark">深色</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="显示时区">
+            <div style="display:flex;gap:8px;width:100%">
+              <el-select v-model="s.timezone" filterable placeholder="选择时区" style="flex:1">
+                <el-option v-for="tz in timezones" :key="tz" :label="`${tz}${tz === defaultTz ? '（默认）' : ''}`" :value="tz" />
+              </el-select>
+              <el-button type="primary" :loading="setBusy" @click="saveSection('timezone')">保存</el-button>
+            </div>
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <div class="card">
+        <h3>通知渠道</h3>
+        <el-form label-width="80px" :model="s">
+          <el-form-item label="Webhook">
+            <div style="display:flex;gap:8px;width:100%">
+              <el-input v-model="s.webhook_url" placeholder="POST JSON 报警回调 URL" style="flex:1" />
+              <el-button type="primary" :loading="setBusy" @click="saveSection('webhook')">保存</el-button>
+            </div>
+          </el-form-item>
+        </el-form>
+
+        <h4 style="margin:16px 0 12px;font-size:14px;font-weight:600">邮件通知 (SMTP)</h4>
+        <el-form label-width="80px" :model="s">
+          <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
+          <el-form-item label="端口"><el-input-number v-model="s.smtp_port" :min="0" :max="65535" placeholder="默认 25 / 465 / 587" style="width:100%" /></el-form-item>
+          <el-form-item label="账号"><el-input v-model="s.smtp_user" placeholder="SMTP 账号（留空为匿名）" /></el-form-item>
+          <el-form-item label="密码"><el-input v-model="s.smtp_pass" type="password" show-password placeholder="留空保留原密码" /></el-form-item>
+          <el-form-item label="发件人"><el-input v-model="s.smtp_from" placeholder="如 panel@example.com" /></el-form-item>
+          <el-form-item label="收件邮箱"><el-input v-model="s.notify_mail" placeholder="接收登录通知的邮箱" /></el-form-item>
+          <el-form-item label="登录提醒"><el-switch v-model="s.login_notify" /></el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="setBusy" @click="saveSection('smtp')">保存配置</el-button>
+            <el-button :loading="mailBusy" @click="testMail">发送测试邮件</el-button>
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <div class="card">
+        <h3>FRP 服务端 (frps)</h3>
+        <el-form label-width="80px" :model="s">
+          <el-form-item label="服务器地址"><el-input v-model="s.frps_addr" placeholder="如 1.2.3.4:7000" /></el-form-item>
+          <el-form-item label="访问 Token"><el-input v-model="s.frps_token" type="password" show-password placeholder="与 frps.toml 保持一致；留空不改" /></el-form-item>
+          <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('frp')">保存 FRP 设置</el-button></el-form-item>
+        </el-form>
+      </div>
+    </div>
   </div>
 </template>
 <script setup lang="ts">
@@ -115,6 +129,8 @@ const pw = ref({ old: "", new: "", otp: "" });
 const pwRef = ref<FormInstance>();
 const pwBusy = ref(false);
 const setBusy = ref(false);
+// 最近一次服务端快照：区块独立保存时以它为底，未保存的其它区块不被覆盖或提交。
+const lastLoaded = ref<SettingsState | null>(null);
 const mfaEnabled = ref(false);
 const recoveryRemaining = ref(0);
 const mfaPassword = ref("");
@@ -149,7 +165,7 @@ async function changeMFA(action: "enable" | "disable" | "recovery-codes") {
   if (!mfaPassword.value || (mfaEnabled.value || pendingSecret.value) && !mfaCode.value.trim()) { ElMessage.warning("请填写当前密码与验证码"); return; }
   if (action !== "enable") {
     try {
-      await ElMessageBox.confirm(action === "disable" ? "关闭后登录仅需密码，确认关闭 2FA？" : "旧恢复码将全部作废，其他登录会话失效。确认重新生成并立即保存新恢复码？", "确认", { type: "warning" });
+      await ElMessageBox.confirm(action === "disable" ? "关闭后登录仅需密码，确认关闭 2FA？" : "旧恢复码将全部作废，其他登录会话失效。确认重新生成并立即保存新恢复码？", "确认", { type: "warning", confirmButtonText: action === "disable" ? "确认关闭" : "确认重置", cancelButtonText: "取消" });
     } catch { return; }
   }
   mfaBusy.value = true;
@@ -214,11 +230,25 @@ async function load() {
   try {
     const { data } = await api.get("/settings");
     s.value = { ...s.value, ...data };
+    lastLoaded.value = { ...s.value };
     if (!s.value.timezone) s.value.timezone = getTimezone();
     applyTimezone(s.value.timezone);
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "加载失败"));
   }
+}
+function saveSection(sec: "webhook" | "smtp" | "frp" | "timezone") {
+  let patch: Partial<SettingsState>;
+  if (sec === "webhook") {
+    patch = { webhook_url: s.value.webhook_url };
+  } else if (sec === "smtp") {
+    patch = { smtp_host: s.value.smtp_host, smtp_port: s.value.smtp_port, smtp_user: s.value.smtp_user, smtp_pass: s.value.smtp_pass, smtp_from: s.value.smtp_from, notify_mail: s.value.notify_mail, login_notify: s.value.login_notify };
+  } else if (sec === "frp") {
+    patch = { frps_addr: s.value.frps_addr, frps_token: s.value.frps_token };
+  } else {
+    patch = { timezone: s.value.timezone };
+  }
+  void saveSet(patch);
 }
 async function savePw() {
   const ok = await pwRef.value?.validate().catch(() => false);
@@ -240,12 +270,15 @@ async function savePw() {
     pwBusy.value = false;
   }
 }
-async function saveSet() {
+async function saveSet(patch?: Partial<SettingsState>) {
   setBusy.value = true;
   try {
+    // 区块独立保存：以服务端快照为底合并本区块字段，未在本区块编辑的字段
+    // 维持后端现值，不会因点别区保存而连带提交表单里未保存的值。
+    const base = lastLoaded.value ? { ...lastLoaded.value } : ({ ...s.value } as SettingsState);
+    const body = (patch ? { ...base, ...patch } : { ...base }) as SettingsState;
     // token 脱敏回显：含星号视为未修改，传空让后端保留原值。
-    const body = { ...s.value };
-    if (body.frps_token.includes("*")) body.frps_token = "";
+    if ((body.frps_token || "").includes("*")) body.frps_token = "";
     if ((body.smtp_pass || "").includes("*")) body.smtp_pass = "";
     // 时区先本地校验，无效不发请求（后端同样会 400 兜底）。
     try {
@@ -256,9 +289,11 @@ async function saveSet() {
     }
     if (!body.timezone) body.timezone = DEFAULT_TIMEZONE;
     await api.put("/settings", body);
-    applyTimezone(body.timezone);
+    // 仅当本区保存含时区时才立即切换全局时区显示。
+    if (!patch || patch.timezone !== undefined) applyTimezone(body.timezone);
+    // 以 patch 的原始值回填快照（掩码原值保留），不动各区块仍在编辑的 state。
+    lastLoaded.value = (patch ? { ...base, ...patch } : { ...base }) as SettingsState;
     ElMessage.success("已保存");
-    load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "保存失败"));
   } finally {
@@ -277,5 +312,40 @@ onMounted(async () => {
   } catch (e: unknown) { ElMessage.error(errMsg(e, "加载账号状态失败")); }
 });
 </script>
-<style scoped>.err { color: var(--bad); margin: 0; }
-.hicon { width: 22px; height: 22px; color: var(--brand); }</style>
+<style scoped>
+.hicon { width: 22px; height: 22px; color: var(--brand); }
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.card-header-row h3 {
+  margin: 0;
+}
+.recovery-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-family: monospace;
+  font-size: 13px;
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

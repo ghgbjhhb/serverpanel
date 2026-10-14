@@ -144,5 +144,6 @@ func AllModels() []any {
 	return []any{
 		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
 		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{}, &AlertStreak{},
+		&ShareLink{},
 	}
 }

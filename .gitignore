@@ -18,3 +18,12 @@ release/
 # æœ¬åœ°ä»£ç ç´¢å¼•åº“ä¸è¿è¡Œæ—¶äºŒè¿›åˆ¶ç›®å½•ã€‚
 .codegraph/
 downloads/
+
+# ±¾»ú²¿ÊğÃÜÔ¿ÓëÔËĞĞÈÕÖ¾£¬ÓÀ²»Èë¿â
+JWT_SECRET.txt
+PUBLIC_BASE.txt
+master.log
+master.err.log
+
+*.exe
+

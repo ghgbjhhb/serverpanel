@@ -98,6 +98,14 @@ func (a *App) apiLimitMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// 长连接 WS/SSE 持有期间一直占用滑窗额度；Agent 掉线重连风暴下会把
+		// 同 IP 的普通 API 请求一起 429。这些路径不计入全局 API 限流。
+		if strings.EqualFold(c.GetHeader("Upgrade"), "websocket") ||
+			strings.HasPrefix(c.FullPath(), "/api/v1/s/") ||
+			strings.HasPrefix(c.FullPath(), "/ws/") {
+			c.Next()
+			return
+		}
 		if !a.limiters.api.allow(c.ClientIP()) {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "too many requests"})
 			return
