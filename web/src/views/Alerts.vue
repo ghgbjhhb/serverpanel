@@ -8,6 +8,8 @@
         <el-radio-button label="acked">已忽略</el-radio-button>
         <el-radio-button label="all">全部</el-radio-button>
       </el-radio-group>
+      <el-button v-if="status === 'firing' && rows.length" size="small" type="warning" plain @click="ackAll">全部忽略</el-button>
+      <el-button v-if="(status === 'resolved' || status === 'acked' || status === 'all') && rows.length" size="small" type="danger" plain @click="clearResolved">清理历史记录</el-button>
     </template>
   </PageHead>
   <el-alert v-if="mutedUntil" type="warning" :closable="false" show-icon style="margin-bottom:14px">
@@ -112,6 +114,30 @@ function goto(p: number) { page.value = p; load(); }
 async function ack(row: AlertItem) {
   try { await api.post(`/alerts/${row.id}/ack`); load(); }
   catch (e: unknown) { ElMessage.error(errMsg(e, "忽略失败")); }
+}
+async function ackAll() {
+  try {
+    await ElMessageBox.confirm("确定将当前所有进行中的告警标记为已忽略？", "全部忽略", { type: "warning", confirmButtonText: "全部忽略", cancelButtonText: "取消" });
+  } catch { return; }
+  try {
+    const { data } = await api.post("/alerts/ack-all");
+    ElMessage.success(`已忽略 ${data.count ?? 0} 条告警`);
+    load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "操作失败"));
+  }
+}
+async function clearResolved() {
+  try {
+    await ElMessageBox.confirm("确定清除所有已恢复和已忽略的历史告警记录？", "清理历史告警", { type: "warning", confirmButtonText: "清除", cancelButtonText: "取消" });
+  } catch { return; }
+  try {
+    const { data } = await api.delete("/alerts/resolved");
+    ElMessage.success(`已清理 ${data.count ?? 0} 条历史记录`);
+    load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "操作失败"));
+  }
 }
 // serviceOf 从内容解析服务名（后端格式：服务 <名> 状态 <inactive|failed>）。
 // 名称严格校验后才允许修复，防止拼进 exec 的单元名越权。

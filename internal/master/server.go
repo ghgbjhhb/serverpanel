@@ -73,6 +73,7 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 	app.metricsCh = make(chan metricsJob, q)
 	app.upgradeThrottle = newUpgradeThrottler(autoUpgradeInterval)
 	app.loadStreaks()
+	app.cleanOrphanAlerts()
 	go app.metricsLoop()
 	return app
 }
@@ -193,6 +194,8 @@ func (a *App) Router() *gin.Engine {
 	authed.PUT("/settings", a.handlePutSettings)
 	authed.POST("/settings/smtp-test", a.handleSMTPTest)
 	authed.GET("/alerts", a.handleListAlerts)
+	authed.POST("/alerts/ack-all", a.handleAckAllAlerts)
+	authed.DELETE("/alerts/resolved", a.handleClearResolvedAlerts)
 	authed.POST("/alerts/:id/ack", a.handleAckAlert)
 	authed.GET("/servers", a.handleListServers)
 	authed.POST("/servers", a.handleCreateServer)

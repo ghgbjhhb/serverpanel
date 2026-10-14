@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/example/server-panel/internal/modules/watchlist"
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 )
@@ -130,14 +131,22 @@ func (a *App) evalMetricsAlerts(serverID string, m proto.MetricsPayload) {
 	a.serviceThresholds(serverID, m.ServiceStatus, n)
 }
 
-// serviceThresholds 清单内 systemd 服务停止/失败告警（去抖同全局阈值）。
-// unknown 视为未上报不判定；仅 active 触发恢复。
+// serviceThresholds 仅对用户在清单（watchlist）中配置的 systemd 服务进行告警判定。
+// 未配置在清单中的服务（如旧版 Agent 默认上报的 realm/frpc/docker/nginx）坚决不告警，
+// 且清单中移除的服务自动自愈恢复。
 func (a *App) serviceThresholds(serverID string, services map[string]string, n int) {
-	if len(services) == 0 {
-		return
+	// 查询该服务器在 watchlist 中配置的合法服务清单
+	var items []watchlist.Item
+	watchedSet := map[string]bool{}
+	if err := a.DB.Where("server_id = ? AND kind = ?", serverID, watchlist.KindService).Find(&items).Error; err == nil {
+		for _, it := range items {
+			watchedSet[it.Name] = true
+		}
 	}
+
+	// 仅对用户明确加入 watchlist 的服务进行状态判定
 	for name, state := range services {
-		if state == "unknown" {
+		if !watchedSet[name] || state == "unknown" {
 			continue
 		}
 		key := serverID + "|service|" + name
@@ -151,18 +160,20 @@ func (a *App) serviceThresholds(serverID string, services map[string]string, n i
 			a.resolveAlertSub(serverID, "service", name)
 		}
 	}
-	// 自愈路径：不再上报的服务（清单移除/改名）自动恢复其告警，
-	// 否则移除监控项后告警会永远挂着。
+
+	// 自愈路径：不再处于清单中、或从上报中消失的服务，自动恢复其告警
 	var firing []AlertEvent
-	if a.DB.Where("server_id = ? AND kind = ? AND status = ?", serverID, "service", "firing").Find(&firing).Error != nil {
+	if a.DB.Where("server_id = ? AND kind = ? AND status IN ?", serverID, "service", []string{"firing", "acked"}).Find(&firing).Error != nil {
 		return
 	}
 	for _, ev := range firing {
-		if _, ok := services[ev.Sub]; !ok {
+		_, reported := services[ev.Sub]
+		if !watchedSet[ev.Sub] || !reported {
 			now := time.Now()
-			res := a.DB.Model(&AlertEvent{}).Where("id = ? AND status = ?", ev.ID, "firing").Updates(map[string]any{"status": "resolved", "resolved_at": now})
+			res := a.DB.Model(&AlertEvent{}).Where("id = ? AND status IN ?", ev.ID, []string{"firing", "acked"}).Updates(map[string]any{"status": "resolved", "resolved_at": now})
 			if res.Error == nil && res.RowsAffected > 0 {
 				a.alertStreaks.set(serverID+"|service|"+ev.Sub, 0)
+				a.DB.Where("key = ?", serverID+"|service|"+ev.Sub).Delete(&AlertStreak{})
 			}
 		}
 	}
@@ -375,3 +386,55 @@ func (a *App) handleAckAlert(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"ok": true})
 }
+
+// handleAckAllAlerts 一键全部忽略正在进行中的告警
+func (a *App) handleAckAllAlerts(c *gin.Context) {
+	q := a.DB.Model(&AlertEvent{}).Where("status = ?", "firing")
+	if sid := c.Query("server_id"); sid != "" {
+		q = q.Where("server_id = ?", sid)
+	}
+	if kind := c.Query("kind"); kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	res := q.Update("status", "acked")
+	if res.Error != nil {
+		c.JSON(500, gin.H{"error": "ack all failed"})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "count": res.RowsAffected})
+}
+
+// handleClearResolvedAlerts 清理所有历史已恢复和已忽略的告警记录
+func (a *App) handleClearResolvedAlerts(c *gin.Context) {
+	res := a.DB.Where("status IN ?", []string{"resolved", "acked"}).Delete(&AlertEvent{})
+	if res.Error != nil {
+		c.JSON(500, gin.H{"error": "clear resolved failed"})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "count": res.RowsAffected})
+}
+
+// cleanOrphanAlerts 启动与自愈：将未在 watchlist 清单内的服务告警批量置为 resolved，并清空 streak。
+func (a *App) cleanOrphanAlerts() {
+	var items []watchlist.Item
+	if err := a.DB.Where("kind = ?", watchlist.KindService).Find(&items).Error; err != nil {
+		return
+	}
+	watchedMap := make(map[string]bool, len(items))
+	for _, it := range items {
+		watchedMap[it.ServerID+"|"+it.Name] = true
+	}
+	var firing []AlertEvent
+	if err := a.DB.Where("kind = ? AND status IN ?", "service", []string{"firing", "acked"}).Find(&firing).Error; err != nil {
+		return
+	}
+	now := time.Now()
+	for _, ev := range firing {
+		if !watchedMap[ev.ServerID+"|"+ev.Sub] {
+			a.DB.Model(&AlertEvent{}).Where("id = ?", ev.ID).Updates(map[string]any{"status": "resolved", "resolved_at": now})
+			a.alertStreaks.set(ev.ServerID+"|service|"+ev.Sub, 0)
+			a.DB.Where("key = ?", ev.ServerID+"|service|"+ev.Sub).Delete(&AlertStreak{})
+		}
+	}
+}
+

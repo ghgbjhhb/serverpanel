@@ -9,16 +9,14 @@ import (
 	"time"
 )
 
-var watchedServices = []string{
-	"server-panel-agent", "server-panel-master",
-	"realm", "frps", "frpc", "docker", "nginx", "sshd", "xray",
-}
+// watchedServices 用户自定义清单（Master 经 CmdApplyServices 下发）。
+// 默认不主动探测任何第三方服务，仅当 Master 下发清单后才按需探测，避免产生假告警。
+var watchedServices []string
 
-// watchMu 保护用户自定义清单（Master 经 CmdApplyServices 下发，0.4.0+）。
-// 空清单 = 使用内置默认；修改后立即强制重探。
 var watchMu sync.RWMutex
 
 // SetWatchlist 规范化并替换服务监控清单（去重、截断 32、剔除空项）。
+// 空清单即清空服务探测（不回退为内置服务，避免产生假告警）。
 func SetWatchlist(services []string) {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(services))
@@ -33,9 +31,6 @@ func SetWatchlist(services []string) {
 			break
 		}
 	}
-	if len(out) == 0 {
-		out = defaultWatchlist()
-	}
 	watchMu.Lock()
 	watchedServices = out
 	watchMu.Unlock()
@@ -44,11 +39,8 @@ func SetWatchlist(services []string) {
 	svcMu.Unlock()
 }
 
-// defaultWatchlist 返回内置默认清单的拷贝。
 func defaultWatchlist() []string {
-	return append([]string(nil), []string{
-		"server-panel-agent", "realm", "frpc", "docker", "nginx", "sshd",
-	}...)
+	return nil
 }
 
 func currentWatchlist() []string {
@@ -96,6 +88,9 @@ func ServiceStatus() map[string]string {
 
 func probeServices() map[string]string {
 	list := currentWatchlist()
+	if len(list) == 0 {
+		return map[string]string{}
+	}
 	out := make(map[string]string, len(list))
 	for _, s := range list {
 		out[s] = "unknown"
