@@ -30,14 +30,17 @@ var dockerSem = make(chan struct{}, 2)
 
 // Agent persistent client: register -> heartbeat/metrics loop -> commands.
 type Agent struct {
-	cfg Config
+	cfg          Config
+	probeTargets atomic.Pointer[probeTargetSet]
 }
 
 func New(cfg Config) *Agent {
 	if cfg.Interval == 0 {
 		cfg.Interval = 15 * time.Second
 	}
-	return &Agent{cfg: cfg}
+	a := &Agent{cfg: cfg}
+	a.probeTargets.Store(&probeTargetSet{targets: proto.DefaultCarrierProbeTargets()})
+	return a
 }
 
 // Run main loop with backoff reconnect.
@@ -109,6 +112,7 @@ func (a *Agent) once() error {
 
 	dead := make(chan struct{})
 	go a.readLoop(w, dead)
+	go a.networkProbeLoop(w, dead)
 
 	tick := time.NewTicker(a.cfg.Interval)
 	defer tick.Stop()
@@ -305,6 +309,13 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 				continue
 			}
 			SetCertDomains(p.Domains)
+		case proto.CmdApplyNetworkProbes:
+			var p proto.CarrierProbeTargetsPayload
+			err := json.Unmarshal(env.Payload, &p)
+			if err == nil {
+				err = a.applyProbeTargets(p.Targets)
+			}
+			replyApply(w, a.cfg.ServerID, "network_probes", err)
 		case proto.CmdFileOp:
 			var p proto.FileOpPayload
 			_ = json.Unmarshal(env.Payload, &p)

@@ -68,6 +68,32 @@ export interface SettingsState {
   alert_streak?: number; cert_warn_days?: number; mute_until?: string | null;
   webhook_url: string; frps_addr: string; frps_token: string;
   timezone: string;
+  probe_telecom?: string; probe_unicom?: string; probe_mobile?: string;
   smtp_host: string; smtp_port?: number; smtp_user: string; smtp_pass: string;
   smtp_from: string; notify_mail: string; login_notify?: boolean;
 }
+
+export interface StatusMonitorBucket {
+  start: string; end: string; state: "up" | "down" | "unknown";
+}
+
+export interface StatusMonitorNetworkBucket {
+  start: string; end: string; latency_ms: number | null; loss_percent: number | null;
+  samples: number; sent: number; received: number; errors: number;
+}
+export interface StatusMonitorNetwork {
+  carrier: "telecom" | "unicom" | "mobile"; target: string; sampled_at: string | null;
+  fresh: boolean; sent: number; received: number; latency_ms: number | null;
+  loss_percent: number | null; error: string; history: StatusMonitorNetworkBucket[];
+}
+export interface StatusMonitorItem {
+  server_id: string; name: string; address: string; status: "up" | "down" | "unknown";
+  last_seen: string | null; uptime_percent: number | null; history: StatusMonitorBucket[];
+  network: StatusMonitorNetwork[];
+}
+
+export interface StatusMonitorReport {
+  range: "24h" | "7d"; from: string; to: string; updated_at: string; bucket_seconds: number;
+  online?: number; offline?: number; unknown?: number; items: StatusMonitorItem[];
+}
+

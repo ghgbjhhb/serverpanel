@@ -72,6 +72,19 @@ type ServerMetric struct {
 	CreatedAt   time.Time `gorm:"index:idx_metrics_sid_ts,priority:2;index" json:"created_at"`
 }
 
+// NetworkProbeSample stores one ICMP burst per server and carrier.
+type NetworkProbeSample struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	ServerID  string    `gorm:"size:36;uniqueIndex:idx_probe_sid_carrier_at,priority:1;index:idx_probe_sid_at,priority:1" json:"server_id"`
+	Carrier   string    `gorm:"size:16;uniqueIndex:idx_probe_sid_carrier_at,priority:2" json:"carrier"`
+	Target    string    `gorm:"size:255" json:"target"`
+	Sent      int       `json:"sent"`
+	Received  int       `json:"received"`
+	LatencyMS float64   `json:"latency_ms"`
+	Error     string    `gorm:"size:255" json:"error"`
+	SampledAt time.Time `gorm:"uniqueIndex:idx_probe_sid_carrier_at,priority:3;index:idx_probe_sid_at,priority:2" json:"sampled_at"`
+}
+
 type AuditLog struct {
 	ID        uint      `gorm:"primaryKey" json:"id"`
 	UserID    uint      `gorm:"index" json:"user_id"`
@@ -108,7 +121,10 @@ type Settings struct {
 	FrpsAddr   string     `gorm:"size:255" json:"frps_addr"`
 	FrpsToken  string     `gorm:"size:255" json:"frps_token"`
 	// Timezone 全局显示时区（IANA，如 Asia/Shanghai），默认上海；只影响展示层时间换算。
-	Timezone string `gorm:"size:64" json:"timezone"`
+	Timezone     string `gorm:"size:64" json:"timezone"`
+	ProbeTelecom string `gorm:"size:255" json:"probe_telecom"`
+	ProbeUnicom  string `gorm:"size:255" json:"probe_unicom"`
+	ProbeMobile  string `gorm:"size:255" json:"probe_mobile"`
 	// 邮件通知（SMTP）：密码只存库不回显；LoginNotify 开启后登录成功即发邮件。
 	SmtpHost   string `gorm:"size:255" json:"smtp_host"`
 	SmtpPort   int    `json:"smtp_port"`
@@ -144,6 +160,6 @@ func AllModels() []any {
 	return []any{
 		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
 		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{}, &AlertStreak{},
-		&ShareLink{},
+		&ShareLink{}, &NetworkProbeSample{},
 	}
 }

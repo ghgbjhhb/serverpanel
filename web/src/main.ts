@@ -28,6 +28,7 @@ const Sites = () => import("./views/Sites.vue");
 const OpsLogs = () => import("./views/OpsLogs.vue");
 const Containers = () => import("./views/Containers.vue");
 const Traffic = () => import("./views/Traffic.vue");
+const StatusMonitor = () => import("./views/StatusMonitor.vue");
 
 const router = createRouter({
   history: createWebHistory(),
@@ -54,6 +55,7 @@ const router = createRouter({
     { path: "/ops-logs", component: OpsLogs },
     { path: "/containers", component: Containers },
     { path: "/traffic", component: Traffic },
+    { path: "/status-monitor", component: StatusMonitor },
     { path: "/alerts", component: Alerts },
     { path: "/audit", component: Audit },
     { path: "/backups", component: Backups },

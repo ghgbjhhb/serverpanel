@@ -14,6 +14,7 @@ const (
 	MsgRegister   = "register"
 	MsgHeartbeat  = "heartbeat"
 	MsgMetrics    = "metrics"
+	MsgNetworkProbe = "network_probe"
 	MsgExecResult = "exec_result"
 	MsgLogChunk   = "log_chunk"
 	MsgTerminal   = "terminal"
@@ -44,6 +45,8 @@ const (
 	CmdApplyServices = "apply_services"
 	// CmdApplyCerts 下发该机要探测到期时间的站点证书域名清单（0.4.0+）。
 	CmdApplyCerts = "apply_certs"
+	// CmdApplyNetworkProbes 更新 Agent 的运营商探测目标。
+	CmdApplyNetworkProbes = "apply_network_probes"
 	// CmdFileOp 文件管理操作（0.5.0+）：list/read/write/mkdir/rename/delete，
 	// 经 trace rendezvous 回传，单文件内容上限 2MB（base64 传输）。
 	CmdFileOp = "file_op"
@@ -203,4 +206,47 @@ type ProcStat struct {
 	Cmd  string  `json:"cmd"`
 	CPU  float64 `json:"cpu"`
 	Mem  float32 `json:"mem"`
+}
+
+// CarrierProbeTarget is one ICMP target used to estimate reachability to a carrier network.
+type CarrierProbeTarget struct {
+	Carrier string `json:"carrier"`
+	Address string `json:"address"`
+}
+
+// NetworkProbeResult summarizes a burst of ICMP echo requests to one target.
+type NetworkProbeResult struct {
+	Carrier   string  `json:"carrier"`
+	Target    string  `json:"target"`
+	Sent      int     `json:"sent"`
+	Received  int     `json:"received"`
+	LatencyMS float64 `json:"latency_ms"`
+	Error     string  `json:"error,omitempty"`
+}
+
+// NetworkProbePayload reports a single three-carrier probe cycle.
+type NetworkProbePayload struct {
+	SampledAt int64                `json:"sampled_at"`
+	Results   []NetworkProbeResult `json:"results"`
+}
+
+// CarrierProbeTargetsPayload updates the ICMP endpoints Agent samples per carrier.
+type CarrierProbeTargetsPayload struct {
+	Targets []CarrierProbeTarget `json:"targets"`
+}
+
+// DefaultCarrierProbeTargets returns the IPv4 targets for Shanghai published by
+// the icmp_targets project (one region, three probes per carrier).
+func DefaultCarrierProbeTargets() []CarrierProbeTarget {
+	return []CarrierProbeTarget{
+		{Carrier: "telecom", Address: "101.226.94.50"},
+		{Carrier: "telecom", Address: "101.226.94.13"},
+		{Carrier: "telecom", Address: "101.226.94.15"},
+		{Carrier: "unicom", Address: "58.246.163.108"},
+		{Carrier: "unicom", Address: "58.246.163.241"},
+		{Carrier: "unicom", Address: "58.246.163.246"},
+		{Carrier: "mobile", Address: "117.185.117.109"},
+		{Carrier: "mobile", Address: "117.185.117.5"},
+		{Carrier: "mobile", Address: "117.185.117.250"},
+	}
 }

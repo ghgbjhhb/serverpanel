@@ -94,7 +94,9 @@ api.interceptors.response.use(
 export type { LiveMetrics, Server };
 export type {
   AlertItem, AuditItem, BackupItem, FirewallRule,
-  FrpProxy, FrpProxyDraft, MetricRow, RealmRule, SettingsState
+  FrpProxy, FrpProxyDraft, MetricRow, RealmRule, SettingsState,
+  StatusMonitorBucket, StatusMonitorItem, StatusMonitorReport,
+  StatusMonitorNetworkBucket, StatusMonitorNetwork
 } from "./types";
 // 兼容旧 import：格式化函数仍可从 api 引入，逐步迁往 utils/format。
 export { ago, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct } from "./utils/format";

@@ -2,6 +2,7 @@
   <PageHead title="总览" desc="集群实时监控与服务器资源全景">
     <template #icon><LayoutDashboard class="hicon" /></template>
     <template #actions>
+      <el-button size="small" @click="$router.push('/status-monitor')">可用性监控</el-button>
       <el-button size="small" :loading="refreshing" @click="handleRefresh">刷新</el-button>
       <el-button type="primary" size="small" @click="$router.push('/servers')">＋ 添加服务器</el-button>
     </template>

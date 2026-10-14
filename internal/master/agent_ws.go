@@ -151,6 +151,13 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			// 读循环只做内存更新：落库 + 告警走后台队列，避免 DB 阻塞长连接。
 			a.Hub.SetLive(serverID, env.Payload)
 			a.enqueueMetrics(metricsJob{serverID: serverID, raw: env.Payload, m: m, at: time.Now()})
+		case proto.MsgNetworkProbe:
+			var p proto.NetworkProbePayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			a.Hub.Touch(serverID)
+			a.enqueueNetworkProbe(networkProbeJob{serverID: serverID, payload: p})
 		case proto.MsgApplyResult:
 			var p struct {
 				Kind    string `json:"kind"`

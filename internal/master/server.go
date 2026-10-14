@@ -14,6 +14,7 @@ import (
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // atomicCounter 无锁计数（丢弃/失败打点）。
@@ -38,6 +39,8 @@ type App struct {
 	// metricsCh metrics 异步落库队列：WS 读循环只做内存更新，
 	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
 	metricsCh chan metricsJob
+	// probeCh network probe 异步落库队列
+	probeCh   chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
 	upgradeThrottle *upgradeThrottler
 }
@@ -49,9 +52,16 @@ type metricsJob struct {
 	at       time.Time
 }
 
+type networkProbeJob struct {
+	serverID string
+	payload  proto.NetworkProbePayload
+}
+
 // metricsDropped/metricsWriteFail 队列丢弃与落库失败计数（/readyz 可观测，避免静默缺数）。
 var metricsDropped atomicCounter
 var metricsWriteFail atomicCounter
+var networkProbeDropped atomicCounter
+var networkProbeWriteFail atomicCounter
 
 func NewApp(cfg Config, db *gorm.DB) *App {
 	migrateLegacyRules(db)
@@ -71,6 +81,7 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 		q = 4096
 	}
 	app.metricsCh = make(chan metricsJob, q)
+	app.probeCh = make(chan networkProbeJob, 512)
 	app.upgradeThrottle = newUpgradeThrottler(autoUpgradeInterval)
 	app.loadStreaks()
 	app.cleanOrphanAlerts()
@@ -121,9 +132,73 @@ func (a *App) metricsLoop() {
 				return
 			}
 			a.processMetricsJob(job)
+		case job, ok := <-a.probeCh:
+			if !ok {
+				return
+			}
+			a.processNetworkProbeJob(job)
 		case <-flush.C:
 			a.flushStreaks()
 		}
+	}
+}
+
+func (a *App) enqueueNetworkProbe(job networkProbeJob) {
+	select {
+	case a.probeCh <- job:
+	default:
+		select {
+		case <-a.probeCh:
+			networkProbeDropped.Add(1)
+		default:
+		}
+		select {
+		case a.probeCh <- job:
+		default:
+			networkProbeDropped.Add(1)
+		}
+	}
+}
+
+func (a *App) processNetworkProbeJob(job networkProbeJob) {
+	if len(job.payload.Results) == 0 || len(job.payload.Results) > 3 {
+		return
+	}
+	at := time.UnixMilli(job.payload.SampledAt).UTC()
+	now := time.Now().UTC()
+	if job.payload.SampledAt <= 0 || at.Before(now.Add(-24*time.Hour)) || at.After(now.Add(time.Minute)) {
+		at = now
+	}
+	samples := make([]NetworkProbeSample, 0, len(job.payload.Results))
+	seen := make(map[string]bool, len(job.payload.Results))
+	for _, result := range job.payload.Results {
+		if result.Carrier != "telecom" && result.Carrier != "unicom" && result.Carrier != "mobile" {
+			continue
+		}
+		if seen[result.Carrier] || result.Sent < 0 || result.Sent > 100 || result.Received < 0 || result.Received > result.Sent {
+			continue
+		}
+		seen[result.Carrier] = true
+		if result.LatencyMS < 0 || result.LatencyMS > 120000 {
+			result.LatencyMS = 0
+		}
+		samples = append(samples, NetworkProbeSample{
+			ServerID: job.serverID, Carrier: result.Carrier,
+			Target: truncateRunes(result.Target, 255), Sent: result.Sent,
+			Received: result.Received, LatencyMS: result.LatencyMS,
+			Error: truncateRunes(result.Error, 255), SampledAt: at,
+		})
+	}
+	if len(samples) == 0 {
+		return
+	}
+	err := a.DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "server_id"}, {Name: "carrier"}, {Name: "sampled_at"}},
+		DoNothing: true,
+	}).Create(&samples).Error
+	if err != nil {
+		networkProbeWriteFail.Add(1)
+		logHub("network probe persist fail: " + err.Error())
 	}
 }
 
@@ -205,6 +280,7 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/restart", a.handleRestartAgent)
 	authed.POST("/servers/:id/upgrade", a.handleUpgradeAgent)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
+	authed.GET("/status-monitor", a.handleStatusMonitor)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
 	authed.GET("/servers/:id/traffic", a.handleTraffic)
 	authed.GET("/servers/:id/traffic/hourly", a.handleTrafficHourly)
@@ -302,7 +378,8 @@ func (a *App) handleReady(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"ok": true, "version": proto.AgentVersion,
-		"metrics_dropped": metricsDropped.Load(), "metrics_write_fail": metricsWriteFail.Load()})
+		"metrics_dropped": metricsDropped.Load(), "metrics_write_fail": metricsWriteFail.Load(),
+		"network_probe_dropped": networkProbeDropped.Load(), "network_probe_write_fail": networkProbeWriteFail.Load()})
 }
 
 // handleVersion 对外版本号：Master/Agent/Proto 三版本统一暴露。

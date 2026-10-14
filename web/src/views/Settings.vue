@@ -110,6 +110,17 @@
           <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('frp')">保存 FRP 设置</el-button></el-form-item>
         </el-form>
       </div>
+
+      <div class="card">
+        <h3>三网链路质量探测 (ICMP)</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 12px">各节点 Agent 定期 Ping 运营商公网节点计算延迟与丢包，多个 IP 用英文逗号隔开。</p>
+        <el-form label-width="80px" :model="s">
+          <el-form-item label="中国电信"><el-input v-model="s.probe_telecom" placeholder="如 101.226.94.50, 101.226.94.13" /></el-form-item>
+          <el-form-item label="中国联通"><el-input v-model="s.probe_unicom" placeholder="如 58.246.163.108, 58.246.163.241" /></el-form-item>
+          <el-form-item label="中国移动"><el-input v-model="s.probe_mobile" placeholder="如 117.185.117.109, 117.185.117.5" /></el-form-item>
+          <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('probe')">保存探测配置</el-button></el-form-item>
+        </el-form>
+      </div>
     </div>
   </div>
 </template>
@@ -237,7 +248,7 @@ async function load() {
     ElMessage.error(errMsg(e, "加载失败"));
   }
 }
-function saveSection(sec: "webhook" | "smtp" | "frp" | "timezone") {
+function saveSection(sec: "webhook" | "smtp" | "frp" | "timezone" | "probe") {
   let patch: Partial<SettingsState>;
   if (sec === "webhook") {
     patch = { webhook_url: s.value.webhook_url };
@@ -245,6 +256,8 @@ function saveSection(sec: "webhook" | "smtp" | "frp" | "timezone") {
     patch = { smtp_host: s.value.smtp_host, smtp_port: s.value.smtp_port, smtp_user: s.value.smtp_user, smtp_pass: s.value.smtp_pass, smtp_from: s.value.smtp_from, notify_mail: s.value.notify_mail, login_notify: s.value.login_notify };
   } else if (sec === "frp") {
     patch = { frps_addr: s.value.frps_addr, frps_token: s.value.frps_token };
+  } else if (sec === "probe") {
+    patch = { probe_telecom: s.value.probe_telecom, probe_unicom: s.value.probe_unicom, probe_mobile: s.value.probe_mobile };
   } else {
     patch = { timezone: s.value.timezone };
   }

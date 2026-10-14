@@ -1,15 +1,42 @@
 package master
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+func defaultProbeAddresses(carrier string) string {
+	var addresses []string
+	for _, target := range proto.DefaultCarrierProbeTargets() {
+		if target.Carrier == carrier {
+			addresses = append(addresses, target.Address)
+		}
+	}
+	return strings.Join(addresses, ",")
+}
+
+func carrierProbeTargets(s Settings) []proto.CarrierProbeTarget {
+	var targets []proto.CarrierProbeTarget
+	for _, entry := range []struct{ carrier, addresses string }{
+		{"telecom", s.ProbeTelecom}, {"unicom", s.ProbeUnicom}, {"mobile", s.ProbeMobile},
+	} {
+		for _, address := range strings.Split(entry.addresses, ",") {
+			address = strings.TrimSpace(address)
+			if address != "" {
+				targets = append(targets, proto.CarrierProbeTarget{Carrier: entry.carrier, Address: address})
+			}
+		}
+	}
+	return targets
+}
 
 func (a *App) ensureSettings() {
 	var n int64
@@ -73,6 +100,15 @@ func normalizeSettings(s *Settings) {
 		s.CertWarnDays = 30
 	}
 	s.Timezone = normalizeTimezone(s.Timezone)
+	if strings.TrimSpace(s.ProbeTelecom) == "" {
+		s.ProbeTelecom = defaultProbeAddresses("telecom")
+	}
+	if strings.TrimSpace(s.ProbeUnicom) == "" {
+		s.ProbeUnicom = defaultProbeAddresses("unicom")
+	}
+	if strings.TrimSpace(s.ProbeMobile) == "" {
+		s.ProbeMobile = defaultProbeAddresses("mobile")
+	}
 	// 过期的静默窗口视为无静默，避免缓存里残留历史时间。
 	if s.MuteUntil != nil && !s.MuteUntil.After(time.Now()) {
 		s.MuteUntil = nil
@@ -143,6 +179,25 @@ func (a *App) handlePutSettings(c *gin.Context) {
 			return
 		}
 	}
+	var err error
+	if in.ProbeTelecom != "" {
+		if in.ProbeTelecom, err = normalizeProbeAddresses("电信", in.ProbeTelecom); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	if in.ProbeUnicom != "" {
+		if in.ProbeUnicom, err = normalizeProbeAddresses("联通", in.ProbeUnicom); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	if in.ProbeMobile != "" {
+		if in.ProbeMobile, err = normalizeProbeAddresses("移动", in.ProbeMobile); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
 	cur := a.loadSettings()
 	if cur.ID == 0 {
 		a.ensureSettings()
@@ -157,6 +212,15 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	cur.AlertStreak, cur.CertWarnDays, cur.MuteUntil = in.AlertStreak, in.CertWarnDays, in.MuteUntil
 	cur.WebhookURL, cur.FrpsAddr = in.WebhookURL, in.FrpsAddr
 	cur.Timezone = in.Timezone
+	if in.ProbeTelecom != "" {
+		cur.ProbeTelecom = in.ProbeTelecom
+	}
+	if in.ProbeUnicom != "" {
+		cur.ProbeUnicom = in.ProbeUnicom
+	}
+	if in.ProbeMobile != "" {
+		cur.ProbeMobile = in.ProbeMobile
+	}
 	cur.SmtpHost, cur.SmtpPort, cur.SmtpUser = in.SmtpHost, in.SmtpPort, in.SmtpUser
 	cur.SmtpFrom, cur.NotifyMail, cur.LoginNotify = in.SmtpFrom, in.NotifyMail, in.LoginNotify
 	// token 脱敏回显：空或含星号视为未修改，避免覆盖成掩码。
@@ -176,9 +240,46 @@ func (a *App) handlePutSettings(c *gin.Context) {
 	}
 	normalizeSettings(&cur)
 	a.settingsCache.Store(&cur)
+	go a.pushNetworkProbeConfigToAll()
 	cur.FrpsToken = maskToken(cur.FrpsToken)
 	cur.SmtpPass = maskToken(cur.SmtpPass)
 	c.JSON(200, cur)
+}
+
+func normalizeProbeAddresses(label, raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		switch label {
+		case "电信":
+			return defaultProbeAddresses("telecom"), nil
+		case "联通":
+			return defaultProbeAddresses("unicom"), nil
+		default:
+			return defaultProbeAddresses("mobile"), nil
+		}
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	})
+	if len(parts) == 0 || len(parts) > 12 {
+		return "", errors.New(label + "探测目标需填写 1-12 个 IPv4 地址")
+	}
+	addresses := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		ip := net.ParseIP(strings.TrimSpace(part))
+		if ip == nil || ip.To4() == nil {
+			return "", errors.New(label + "探测目标必须是 IPv4 地址")
+		}
+		address := ip.To4().String()
+		if !seen[address] {
+			seen[address] = true
+			addresses = append(addresses, address)
+		}
+	}
+	if len(addresses) == 0 {
+		return "", errors.New(label + "至少需要一个探测目标")
+	}
+	return strings.Join(addresses, ","), nil
 }
 
 func (a *App) handleMe(c *gin.Context) {
