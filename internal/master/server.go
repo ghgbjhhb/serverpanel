@@ -265,6 +265,10 @@ func (a *App) Router() *gin.Engine {
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}
+			// 确保 SPA 入口 index.html 永不被浏览器协商缓存强缓存，发布新前端后用户一刷新即可见
+			c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+			c.Header("Pragma", "no-cache")
+			c.Header("Expires", "0")
 			c.File(filepath.Join(dist, "index.html"))
 		})
 	}

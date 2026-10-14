@@ -67,7 +67,7 @@ const router = useRouter();
 const route = useRoute();
 const uname = ref(localStorage.getItem("username") || "admin");
 const firing = ref(0);
-const buildVersion = ref("读取中");
+const buildVersion = ref("v0.8.0");
 const collapsed = ref(false);
 const mobileOpen = ref(false);
 const isMobile = ref(false);
@@ -124,11 +124,17 @@ async function pingAlerts() {
 async function loadBuildVersion() {
   try {
     const { data } = await api.get("/version");
-    buildVersion.value = typeof data?.build === "string" && data.build.trim()
-      ? data.build.trim()
-      : (data?.master ? `v${data.master}` : "未知");
+    const m = data?.master || data?.agent || "";
+    const b = typeof data?.build === "string" ? data.build.trim() : "";
+    if (m) {
+      buildVersion.value = m.startsWith("v") ? m : `v${m}`;
+    } else if (b && b !== "dev") {
+      buildVersion.value = b.startsWith("v") ? b : `v${b}`;
+    } else {
+      buildVersion.value = "v0.8.0";
+    }
   } catch {
-    buildVersion.value = "未知";
+    buildVersion.value = "v0.8.0";
   }
 }
 function logout() {
@@ -188,7 +194,7 @@ onUnmounted(() => {
 .side-version {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
   min-width: 0;
   margin-top: 10px;
   padding: 10px 10px 0;
@@ -199,7 +205,8 @@ onUnmounted(() => {
 .side-version code {
   color: var(--ink-2);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 11px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -209,7 +216,7 @@ onUnmounted(() => {
   padding: 10px 0 0;
 }
 .side.mini .side-version code {
-  font-size: 8px;
+  font-size: 9px;
   letter-spacing: -.03em;
 }
 .body { flex: 1; min-width: 0; }

@@ -3,6 +3,7 @@ package master
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -167,6 +168,17 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				msg = msg[:250]
 			}
 			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg)
+
+			// 运维故障闭环：升级/防火墙/转发/监控等指令执行失败，必须正式进入告警引擎
+			if strings.EqualFold(p.Status, "fail") || strings.EqualFold(p.Status, "error") {
+				alertMsg := fmt.Sprintf("下发失败(%s): %s", p.Kind, p.Message)
+				if len(alertMsg) > 250 {
+					alertMsg = alertMsg[:250]
+				}
+				a.fireAlertSub(serverID, "apply", p.Kind, alertMsg, 0)
+			} else if strings.EqualFold(p.Status, "ok") {
+				a.resolveAlertSub(serverID, "apply", p.Kind)
+			}
 			case proto.MsgExecResult:
 				a.Hub.Resolve(env.TraceID, env.Payload)
 			case proto.MsgDockerViewResult:

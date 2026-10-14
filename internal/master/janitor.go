@@ -1,6 +1,7 @@
 package master
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -68,5 +69,27 @@ func (a *App) janitorOnce() {
 		}
 		a.DB.Model(&Server{}).Where("id = ? AND status = ?", online[i].ID, "online").Update("status", "offline")
 		a.fireAlert(online[i].ID, "offline", "Agent 离线", 0)
+	}
+
+	// 运维指令下发故障同步：如果机器最后一次下发状态为 fail/error，触发告警闭环
+	var failedServers []Server
+	a.DB.Select("id", "last_apply").Where("last_apply LIKE ? OR last_apply LIKE ?", "fail%", "error%").Find(&failedServers)
+	for _, s := range failedServers {
+		sub := "general"
+		low := strings.ToLower(s.LastApply)
+		if strings.Contains(low, "upgrade") {
+			sub = "upgrade"
+		} else if strings.Contains(low, "firewall") {
+			sub = "firewall"
+		} else if strings.Contains(low, "realm") {
+			sub = "realm"
+		} else if strings.Contains(low, "frp") {
+			sub = "frp"
+		}
+		alertMsg := fmt.Sprintf("下发失败(%s): %s", sub, s.LastApply)
+		if len(alertMsg) > 250 {
+			alertMsg = alertMsg[:250]
+		}
+		a.fireAlertSub(s.ID, "apply", sub, alertMsg, 0)
 	}
 }

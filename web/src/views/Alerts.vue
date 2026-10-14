@@ -33,9 +33,10 @@
       <el-table-column label="状态" width="90"><template #default="{ row }">{{ statusName(row.status) }}</template></el-table-column>
       <el-table-column label="触发时间" width="180"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
-      <el-table-column label="操作" width="170">
+      <el-table-column label="操作" width="180">
         <template #default="{ row }">
           <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
+          <el-button v-if="row.kind === 'apply' && row.sub === 'upgrade' && row.status === 'firing'" link type="primary" @click="retryUpgrade(row)">重试升级</el-button>
           <el-button v-if="row.status === 'firing'" link type="info" @click="ack(row)">忽略</el-button>
         </template>
       </el-table-column>
@@ -87,7 +88,7 @@ const page = ref(1);
 const size = ref(100);
 const total = ref(0);
 let timer = 0;
-const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书", service: "服务" };
+const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书", service: "服务", apply: "下发故障" };
 function kindName(k: string) {
   return kinds[k] || k;
 }
@@ -114,6 +115,14 @@ function goto(p: number) { page.value = p; load(); }
 async function ack(row: AlertItem) {
   try { await api.post(`/alerts/${row.id}/ack`); load(); }
   catch (e: unknown) { ElMessage.error(errMsg(e, "忽略失败")); }
+}
+async function retryUpgrade(row: AlertItem) {
+  try {
+    await api.post(`/servers/${row.server_id}/upgrade`);
+    ElMessage.success("已触发升级重试命令");
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "触发重试失败"));
+  }
 }
 async function ackAll() {
   try {
