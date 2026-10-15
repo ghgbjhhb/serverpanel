@@ -30,6 +30,8 @@ func (a *App) janitorOnce() {
 	if a.Cfg.AuditKeep > 0 {
 		a.DB.Where("created_at < ?", now.Add(-a.Cfg.AuditKeep)).Delete(&AuditLog{})
 	}
+	// 清理 7 天前的三网探针采样（最长仅支持 7 天视图），防止数据无限膨胀拖慢查询
+	a.DB.Where("sampled_at < ?", now.Add(-7*24*time.Hour)).Delete(&NetworkProbeSample{})
 	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
 	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
 	// share 临时链接：过期/撤销 30 天后清行（活跃期内即使过期也保留供审计回溯）。

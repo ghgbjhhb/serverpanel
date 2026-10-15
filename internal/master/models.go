@@ -82,7 +82,7 @@ type NetworkProbeSample struct {
 	Received  int       `json:"received"`
 	LatencyMS float64   `json:"latency_ms"`
 	Error     string    `gorm:"size:255" json:"error"`
-	SampledAt time.Time `gorm:"uniqueIndex:idx_probe_sid_carrier_at,priority:3;index:idx_probe_sid_at,priority:2" json:"sampled_at"`
+	SampledAt time.Time `gorm:"uniqueIndex:idx_probe_sid_carrier_at,priority:3;index:idx_probe_sid_at,priority:2;index:idx_probe_sampled_at" json:"sampled_at"`
 }
 
 type AuditLog struct {

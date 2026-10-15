@@ -91,7 +91,7 @@ func (a *App) handleStatusMonitor(c *gin.Context) {
 	}
 	if err := a.DB.Model(&ServerMetric{}).
 		Select("server_id, MIN(CASE WHEN created_at >= ? THEN created_at END) AS first_at, MAX(created_at) AS last_at", from).
-		Where("server_id IN ? AND created_at <= ?", ids, to).
+		Where("server_id IN ? AND created_at >= ? AND created_at <= ?", ids, from.Add(-7*24*time.Hour), to).
 		Group("server_id").Scan(&firstMetrics).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "status monitor query failed"})
 		return
