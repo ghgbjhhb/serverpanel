@@ -377,7 +377,7 @@ func (a *App) handleReady(c *gin.Context) {
 		c.JSON(503, gin.H{"ok": false, "error": "db ping fail"})
 		return
 	}
-	c.JSON(200, gin.H{"ok": true, "version": proto.AgentVersion,
+	c.JSON(200, gin.H{"ok": true, "version": MasterVersion,
 		"metrics_dropped": metricsDropped.Load(), "metrics_write_fail": metricsWriteFail.Load(),
 		"network_probe_dropped": networkProbeDropped.Load(), "network_probe_write_fail": networkProbeWriteFail.Load()})
 }
@@ -385,7 +385,7 @@ func (a *App) handleReady(c *gin.Context) {
 // handleVersion 对外版本号：Master/Agent/Proto 三版本统一暴露。
 func (a *App) handleVersion(c *gin.Context) {
 	c.JSON(200, gin.H{
-		"master":       proto.AgentVersion,
+		"master":       MasterVersion,
 		"agent":        proto.AgentVersion,
 		"protocol":     proto.ProtocolVersion,
 		"build":        a.Cfg.BuildVersion,

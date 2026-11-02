@@ -6,7 +6,7 @@ import "time"
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.0"
+	AgentVersion    = "0.8.1"
 )
 
 // Agent -> Master message types.

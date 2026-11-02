@@ -18,7 +18,7 @@ import (
 )
 
 // version 构建注入：Makefile/Docker 按 git describe 传入，/api/v1/version 对外暴露。
-var version = "v" + proto.AgentVersion
+var version = "v" + master.MasterVersion
 
 func main() {
 	var (
