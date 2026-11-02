@@ -10,25 +10,46 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// GetLatestProbes 快速读取近 15 分钟内所有机器的三网最新探测（电信/联通/移动）
+// GetLatestProbes returns at most three current carrier samples per server.
+// An indexed (server_id, carrier, sampled_at) seek avoids decoding thousands of
+// 15-minute history rows on every /servers and /public/status refresh.
 func (a *App) GetLatestProbes() map[string]map[string]ProbeSummary {
-	since := time.Now().Add(-15 * time.Minute)
+	return a.getLatestProbesSince(time.Now().Add(-15 * time.Minute))
+}
+
+func (a *App) getLatestProbesSince(since time.Time) map[string]map[string]ProbeSummary {
 	var rows []NetworkProbeSample
-	a.DB.Where("sampled_at >= ?", since).Order("sampled_at desc").Find(&rows)
-	res := make(map[string]map[string]ProbeSummary)
+	// Three explicitly supported carriers, 1 indexed lookup each per server.
+	// SQLite's existing idx_probe_sid_carrier_at is a covering seek for this
+	// correlated subquery; ROW_NUMBER() scans/sorts much more history.
+	const query = `
+SELECT p.* FROM servers AS s
+CROSS JOIN (
+    SELECT 'telecom' AS carrier UNION ALL
+    SELECT 'unicom' UNION ALL
+    SELECT 'mobile'
+) AS carriers
+JOIN network_probe_samples AS p ON p.id = (
+    SELECT id FROM network_probe_samples
+    WHERE server_id = s.id AND carrier = carriers.carrier AND sampled_at >= ?
+    ORDER BY sampled_at DESC, id DESC LIMIT 1
+)`
+	if err := a.DB.Raw(query, since).Scan(&rows).Error; err != nil {
+		logHub("latest network probes query failed")
+		return map[string]map[string]ProbeSummary{}
+	}
+	res := make(map[string]map[string]ProbeSummary, len(rows)/3)
 	for _, r := range rows {
 		if res[r.ServerID] == nil {
-			res[r.ServerID] = make(map[string]ProbeSummary)
+			res[r.ServerID] = make(map[string]ProbeSummary, 3)
 		}
-		if _, exists := res[r.ServerID][r.Carrier]; !exists {
-			loss := 0.0
-			if r.Sent > 0 {
-				loss = float64(r.Sent-r.Received) * 100.0 / float64(r.Sent)
-			}
-			res[r.ServerID][r.Carrier] = ProbeSummary{
-				LatencyMS:   math.Round(r.LatencyMS*10) / 10,
-				LossPercent: math.Round(loss*10) / 10,
-			}
+		loss := 0.0
+		if r.Sent > 0 {
+			loss = float64(r.Sent-r.Received) * 100.0 / float64(r.Sent)
+		}
+		res[r.ServerID][r.Carrier] = ProbeSummary{
+			LatencyMS:   math.Round(r.LatencyMS*10) / 10,
+			LossPercent: math.Round(loss*10) / 10,
 		}
 	}
 	return res

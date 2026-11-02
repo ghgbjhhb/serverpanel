@@ -17,9 +17,9 @@ import (
 // handleLogin username/password login, returns JWT.
 func (a *App) handleLogin(c *gin.Context) {
 	var in struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		OTP string `json:"otp"`
+		Username  string `json:"username"`
+		Password  string `json:"password"`
+		OTP       string `json:"otp"`
 		CaptchaID string `json:"captcha_id"`
 		Captcha   string `json:"captcha"`
 	}
@@ -66,11 +66,17 @@ func (a *App) handleLogin(c *gin.Context) {
 	}
 	err := a.DB.Transaction(func(tx *gorm.DB) error {
 		if u.MFAEnabled {
-			if err := consumeMFA(tx, &u, in.OTP, true); err != nil { return err }
+			if err := consumeMFA(tx, &u, in.OTP, true); err != nil {
+				return err
+			}
 		}
 		result := tx.Model(&User{}).Where("id = ? AND token_version = ? AND status = ?", u.ID, u.TokenVersion, "active").Update("last_login", time.Now())
-		if result.Error != nil { return result.Error }
-		if result.RowsAffected != 1 { return errMFAInvalid }
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errMFAInvalid
+		}
 		return nil
 	})
 	if err != nil {
@@ -194,7 +200,12 @@ func (a *App) handleListServers(c *gin.Context) {
 	if g := c.Query("group"); g != "" {
 		q = q.Where("group_name = ?", g)
 	}
-	q.Find(&list)
+	if err := q.Find(&list).Error; err != nil {
+		// A temporary SQLite error must not look like an empty fleet. The
+		// frontend retains its last good snapshot on non-2xx responses.
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "server list temporarily unavailable"})
+		return
+	}
 	probes := a.GetLatestProbes()
 	out := make([]Server, 0, len(list))
 	want := c.Query("status")

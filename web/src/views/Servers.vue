@@ -49,7 +49,7 @@
   <div class="card server-table-card">
     <el-table
       ref="tableRef"
-      :data="shown"
+      :data="visibleRows"
       row-key="id"
       class="click-rows"
       style="width:100%"
@@ -101,6 +101,18 @@
         </template>
       </el-table-column>
     </el-table>
+    <div v-if="shown.length > pageSize" class="server-pagination">
+      <span class="muted">共 {{ shown.length }} 台，当前显示 {{ visibleRows.length }} 台 · 跨页选择保留</span>
+      <el-pagination
+        v-model:current-page="currentPage"
+        v-model:page-size="pageSize"
+        :page-sizes="[25, 50, 100]"
+        :total="shown.length"
+        layout="sizes, prev, pager, next"
+        background
+        small
+      />
+    </div>
   </div>
 
   <!-- 添加服务器弹窗 -->
@@ -1279,6 +1291,12 @@ const now = ref(Date.now());
 let clock = 0;
 function agoTs(s: string) { void now.value; return ago(s); }
 
+// At normal fleet sizes keep all rows visible. Above 50, limit DOM cost
+// without narrowing bulk operations: selection remains keyed to the full list.
+const currentPage = ref(1);
+const pageSize = ref(50);
+watch([q, filt, grp], () => { currentPage.value = 1; });
+
 const shown = computed(() => {
   const qq = q.value.trim().toLowerCase();
   const g = grp.value.trim().toLowerCase();
@@ -1293,10 +1311,22 @@ const shown = computed(() => {
   });
 });
 
+const visibleRows = computed(() => {
+  const pageCount = Math.max(1, Math.ceil(shown.value.length / pageSize.value));
+  const page = Math.min(currentPage.value, pageCount);
+  const start = (page - 1) * pageSize.value;
+  return shown.value.slice(start, start + pageSize.value);
+});
+watch(() => shown.value.length, length => {
+  const lastPage = Math.max(1, Math.ceil(length / pageSize.value));
+  if (currentPage.value > lastPage) currentPage.value = lastPage;
+});
+watch(pageSize, () => { currentPage.value = 1; });
+
 async function load() {
   loading.value = true;
-  await refresh();
-  loading.value = false;
+  try { await refresh(); }
+  finally { loading.value = false; }
 }
 
 async function add() {
@@ -1380,11 +1410,16 @@ onMounted(async () => {
     masterVer.value = data.agent || "";
   } catch {}
 });
-onMounted(() => { clock = window.setInterval(() => { now.value = Date.now(); }, 1000); });
+// Relative heartbeat strings need not re-render an entire table every second.
+onMounted(() => { clock = window.setInterval(() => { if (!document.hidden) now.value = Date.now(); }, 15000); });
 onUnmounted(() => { window.clearInterval(clock); });
 </script>
 
 <style scoped>
+.server-pagination {
+  display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 12px; padding: 16px 0 0;
+}
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .click-rows :deep(.el-table__row) { cursor: pointer; }
 .nowrap { white-space: nowrap; }

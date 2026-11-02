@@ -21,6 +21,7 @@ const browser = candidates.find(candidate => fs.existsSync(candidate));
 assert.ok(browser, "Install Chromium or provide BROWSER_PATH");
 let listCalls = 0, writes = 0;
 let slowDashboardMode = false;
+let largeFleetMode = false;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", "http://127.0.0.1");
   const reply = (body, type = "text/html; charset=utf-8", status = 200) => {
@@ -33,7 +34,7 @@ const server = http.createServer((req, res) => {
     if (req.method !== "GET") { writes++; return json({ error: "Writes disabled in browser test" }); }
     if (url.pathname === "/api/v1/servers") {
       listCalls++;
-      const response = { items: [0, 1, 2].map(i => ({
+      const response = { items: Array.from({ length: largeFleetMode ? 123 : 3 }, (_, i) => i).map(i => ({
         id: `mock-${i}`, name: `模拟节点 ${i+1}`, hostname: `n${i}.invalid`, ipv4: `10.0.0.${i+1}`,
         ipv6: "", os: "Linux", arch: "amd64", agent_version: "0.6.0",
         cpu_model: "mock", cpu_cores: 4, mem_total: 8192, boot_time: 1,
@@ -71,9 +72,11 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/e2e") {
     const scenario = url.searchParams.get("scenario");
     slowDashboardMode = scenario === "dashboard";
+    largeFleetMode = scenario === "pagination";
     const location = scenario === "store" ? "/containers?tab=store&e2e=store" :
       scenario === "traffic" ? "/traffic?e2e=traffic" :
-      scenario === "dashboard" ? "/?e2e=dashboard" : "/servers?e2e=selection";
+      scenario === "dashboard" ? "/?e2e=dashboard" :
+      scenario === "pagination" ? "/servers?e2e=pagination" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
@@ -91,7 +94,7 @@ const server = http.createServer((req, res) => {
 });
 
 async function runBrowser(scenario, port) {
-  const timeout = scenario === "selection" ? 21500 : scenario === "traffic" ? 12500 :
+  const timeout = scenario === "selection" ? 21500 : scenario === "pagination" ? 14000 : scenario === "traffic" ? 12500 :
     scenario === "dashboard" ? 9500 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
@@ -136,6 +139,7 @@ try {
   if (process.env.BROWSER_E2E_STORE === "1") await runBrowser("store", port);
   if (process.env.BROWSER_E2E_CHARTS === "1") await runBrowser("traffic", port);
   if (process.env.BROWSER_E2E_DASHBOARD === "1") await runBrowser("dashboard", port);
+  if (process.env.BROWSER_E2E_PAGINATION === "1") await runBrowser("pagination", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
