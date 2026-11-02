@@ -85,7 +85,7 @@ func (a *App) InitMaintenance(tlsCertPath string) error {
 }
 
 func defaultMaintenance() MaintenanceConfig {
-	return MaintenanceConfig{ID: 1, BackupTime: "03:00", BackupKeep: 7, CertWarnDays: 30, MasterDiskWarn: 90}
+	return MaintenanceConfig{ID: 1, BackupTime: "03:00", BackupKeep: 3, CertWarnDays: 30, MasterDiskWarn: 90}
 }
 func (a *App) maintenanceConfig() (MaintenanceConfig, error) {
 	s := defaultMaintenance()

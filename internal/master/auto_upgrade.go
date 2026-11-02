@@ -1,9 +1,9 @@
 package master
 
 import (
-	"fmt"
 	"log"
 	"math/rand"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,12 +60,30 @@ func agentArchName(arch string) (string, bool) {
 // 任一无法解析则保守返回 false，不推）。
 func versionOlderThan(agentVer, masterVer string) bool {
 	parse := func(s string) (int, int, int, bool) {
-		var maj, min, pat int
-		s = strings.TrimSpace(s)
-		if n, _ := fmt.Sscanf(s, "%d.%d.%d", &maj, &min, &pat); n < 2 {
+		// Agent reports plain numeric versions. Reject suffixes, leading
+		// signs, extra components and overflow instead of partially accepting
+		// a malformed registration and inadvertently scheduling an upgrade.
+		parts := strings.Split(strings.TrimSpace(s), ".")
+		if len(parts) != 2 && len(parts) != 3 {
 			return 0, 0, 0, false
 		}
-		return maj, min, pat, true
+		values := [3]int{}
+		for i, part := range parts {
+			if len(part) == 0 || len(part) > 9 {
+				return 0, 0, 0, false
+			}
+			for _, c := range part {
+				if c < '0' || c > '9' {
+					return 0, 0, 0, false
+				}
+			}
+			value, err := strconv.Atoi(part)
+			if err != nil {
+				return 0, 0, 0, false
+			}
+			values[i] = value
+		}
+		return values[0], values[1], values[2], true
 	}
 	amaj, amin, apat, ok1 := parse(agentVer)
 	mmaj, mmin, mpat, ok2 := parse(masterVer)
@@ -107,12 +125,13 @@ func (a *App) maybeAutoUpgrade(c *gin.Context, serverID string, rp proto.Registe
 	if !strings.EqualFold(strings.TrimSpace(rp.HostInfo.OS), "linux") {
 		return
 	}
-	if !a.upgradeThrottle.allow(serverID) {
-		return
-	}
 	url, sum, ok := upgradeTarget(publicBase(c), rp.HostInfo.Arch)
 	if !ok {
 		log.Printf("auto-upgrade %s: no binary for arch %q, skip", serverID, rp.HostInfo.Arch)
+		return
+	}
+	// A missing release artifact must not consume a one-hour throttle slot.
+	if !a.upgradeThrottle.allow(serverID) {
 		return
 	}
 	from := rp.AgentVer
@@ -130,7 +149,7 @@ func (a *App) maybeAutoUpgrade(c *gin.Context, serverID string, rp proto.Registe
 		a.DB.Create(&AuditLog{ServerID: serverID,
 			Action: "auto upgrade push", Target: "/dl/" + url[strings.LastIndex(url, "/")+1:],
 			IP: "", Status: map[bool]string{true: "ok", false: "fail"}[err == nil],
-			Detail: "agent " + from + " -> " + proto.AgentVersion,
+			Detail:    "agent " + from + " -> " + proto.AgentVersion,
 			CreatedAt: time.Now()})
 	}()
 }
@@ -157,11 +176,12 @@ func (a *App) JanitorAutoUpgrade() {
 		if !strings.EqualFold(strings.TrimSpace(s.OS), "linux") && !strings.Contains(strings.ToLower(s.OS), "linux") {
 			continue
 		}
-		if !a.upgradeThrottle.allow(s.ID) {
-			continue
-		}
 		url, sum, ok := upgradeTarget(base, s.Arch)
 		if !ok {
+			continue
+		}
+		// Only rate-limit actual upgrade attempts, never missing binaries.
+		if !a.upgradeThrottle.allow(s.ID) {
 			continue
 		}
 		sid := s.ID
@@ -177,7 +197,7 @@ func (a *App) JanitorAutoUpgrade() {
 			a.DB.Create(&AuditLog{ServerID: targetSid,
 				Action: "auto upgrade push", Target: "/dl/" + targetUrl[strings.LastIndex(targetUrl, "/")+1:],
 				IP: "", Status: map[bool]string{true: "ok", false: "fail"}[err == nil],
-				Detail: "agent " + from + " -> " + proto.AgentVersion,
+				Detail:    "agent " + from + " -> " + proto.AgentVersion,
 				CreatedAt: time.Now()})
 		}(sid, fromVer, url, sum)
 	}

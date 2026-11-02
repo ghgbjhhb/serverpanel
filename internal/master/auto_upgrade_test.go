@@ -6,7 +6,10 @@ import (
 )
 
 func TestVersionOlderThan(t *testing.T) {
-	cases := []struct{ agent, master string; older bool }{
+	cases := []struct {
+		agent, master string
+		older         bool
+	}{
 		{"0.5.0", "0.6.0", true},
 		{"0.6.0", "0.6.1", true},
 		{"0.6.1", "0.6.1", false},
@@ -18,6 +21,13 @@ func TestVersionOlderThan(t *testing.T) {
 		{"", "0.6.0", false},      // 无法解析保守不推
 		{"dev", "0.6.0", false},   // 无法解析保守不推
 		{"0.6.0", "bogus", false}, // master 侧不可能，防御而已
+		{"0.7.0evil", "0.8.1", false},
+		{"0.7.0.1", "0.8.1", false},
+		{"+0.7.0", "0.8.1", false},
+		{"0.7.0", "0.8.1rc1", false},
+		{"999999999999.1.2", "0.8.1", false},
+		{"0.8.1", "0.8.1", false},
+		{"0.8.1", "0.8.2", true},
 	}
 	for _, c := range cases {
 		if got := versionOlderThan(c.agent, c.master); got != c.older {

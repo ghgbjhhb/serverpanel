@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/shirou/gopsutil/v3/disk"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +23,47 @@ var backupMu sync.Mutex
 
 const autoBackupVersion = "maintenance-auto-v1"
 const pendingRestoreName = ".panel-restore.pending"
+
+// Leave breathing room for ongoing metrics, SQLite WAL growth and service
+// operation while a potentially large VACUUM INTO snapshot is being created.
+const snapshotFreeReserve uint64 = 256 << 20
+
+// Estimate conservatively: the main SQLite DB plus pending WAL content must
+// fit on the backup filesystem, with a fixed minimum service reserve.
+func snapshotSpaceRequired(dbBytes, walBytes uint64) uint64 {
+	const maxUint = ^uint64(0)
+	if dbBytes > maxUint-walBytes-snapshotFreeReserve {
+		return maxUint
+	}
+	return dbBytes + walBytes + snapshotFreeReserve
+}
+
+// Equal capacity is sufficient; a single byte less must reject the snapshot.
+func checkSnapshotCapacity(freeBytes, dbBytes, walBytes uint64) error {
+	required := snapshotSpaceRequired(dbBytes, walBytes)
+	if freeBytes < required {
+		return fmt.Errorf("insufficient disk for consistent snapshot: available=%d required=%d (includes 256 MiB reserve)", freeBytes, required)
+	}
+	return nil
+}
+
+func (a *App) ensureSnapshotSpace(backupDir string) error {
+	primary, err := os.Stat(a.dbPath())
+	if err != nil {
+		return fmt.Errorf("cannot stat live database: %w", err)
+	}
+	walBytes := uint64(0)
+	if wal, err := os.Stat(a.dbPath() + "-wal"); err == nil {
+		walBytes = uint64(wal.Size())
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("cannot stat SQLite WAL: %w", err)
+	}
+	space, err := disk.Usage(backupDir)
+	if err != nil || space == nil {
+		return fmt.Errorf("cannot check available backup space: %v", err)
+	}
+	return checkSnapshotCapacity(space.Free, uint64(primary.Size()), walBytes)
+}
 
 func (a *App) backupDir() string { return filepath.Join(a.Cfg.DataDir, "backups") }
 func (a *App) dbPath() string    { return filepath.Join(a.Cfg.DataDir, "panel.db") }
@@ -41,6 +83,11 @@ func (a *App) createSnapshotLocked(automatic bool) (Backup, error) {
 	}
 	b.Filename = prefix + time.Now().Format("20060102-150405") + "-" + uuid.NewString() + ".db"
 	if err := os.MkdirAll(a.backupDir(), 0700); err != nil {
+		return b, err
+	}
+	// Fail before VACUUM INTO can exhaust the disk shared with the running
+	// control plane. Never sacrifice existing recovery points just to try.
+	if err := a.ensureSnapshotSpace(a.backupDir()); err != nil {
 		return b, err
 	}
 	dst := filepath.Join(a.backupDir(), b.Filename)

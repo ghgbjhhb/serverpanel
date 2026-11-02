@@ -118,7 +118,7 @@ import PageHead from '../components/PageHead.vue';
 const cfg = ref({
   auto_backup_enabled: false,
   backup_time: '03:00',
-  backup_keep: 7,
+  backup_keep: 3,
   last_backup_day: '',
   webhook_enabled: false,
   telegram_enabled: false,
