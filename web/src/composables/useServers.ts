@@ -1,6 +1,7 @@
 // 共享服务器数据：缓存 + 可见性暂停 + 错误收敛，代替各页各自轮询 /servers。
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { api, type Server } from "../api";
+import { createRequestEpoch } from "../utils/requestEpoch";
 
 const cache = ref<Server[]>([]);
 const waiters = new Set<() => void>();
@@ -63,24 +64,27 @@ export function useServers() {
 export function useServer(getId: () => string) {
   const s = ref<Server | null>(null);
   const error = ref(false);
+  const requests = createRequestEpoch();
   let t = 0;
   async function load() {
     const id = getId();
     if (!id || document.hidden) return;
+    const request = requests.issue();
     try {
       const { data } = await api.get(`/servers/${id}`);
+      if (!requests.isCurrent(request) || getId() !== id) return;
       s.value = data;
       error.value = false;
     } catch {
-      error.value = true;
+      if (requests.isCurrent(request) && getId() === id) error.value = true;
     }
   }
   // 切机立即重载：沿用旧数据会让详情头最长 15s 还停留在上一台。
-  watch(getId, () => { s.value = null; error.value = false; void load(); });
+  watch(getId, () => { requests.invalidate(); s.value = null; error.value = false; void load(); });
   onMounted(() => {
     void load();
     t = window.setInterval(load, 15000);
   });
-  onUnmounted(() => window.clearInterval(t));
+  onUnmounted(() => { requests.invalidate(); window.clearInterval(t); });
   return { server: s, error, reload: load };
 }
