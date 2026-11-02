@@ -78,16 +78,28 @@ function switchTo(nid: string) {
 }
 </script>
 <style scoped>
-.shell-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
+.shell-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;
+  margin-bottom: 12px; padding: 15px 20px; background: var(--surface); border: 1px solid var(--card-border);
+  border-radius: 14px; box-shadow: 0 8px 24px -24px rgba(37,53,83,.2);
+}
 .head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.back-link { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3); cursor: pointer; border: 0; background: none; font-size: 15px; font-weight: 600; padding: 4px 8px; border-radius: 6px; transition: all .15s ease; }
+.back-link { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); cursor: pointer; border: 0; background: var(--hover); font-size: 12px; font-weight: 650; padding: 7px 10px; border-radius: 8px; transition: background-color .16s ease, color .16s ease; }
 .back-link:hover { color: var(--brand); background: var(--hover); }
 .back-icon { width: 16px; height: 16px; }
 .head-sep { color: var(--ink-3); opacity: 0.6; font-size: 14px; }
-.server-title { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
-.server-ip { font-size: 13px; color: var(--ink-3); background: var(--hover); padding: 2px 8px; border-radius: 6px; }
-.tabs { display: flex; gap: 4px; margin: 12px 0 20px; padding: 4px; background: var(--surface); border: 1px solid var(--card-border); border-radius: 10px; width: fit-content; box-shadow: var(--card-shadow); overflow-x: auto; }
-.tab { padding: 6px 16px; cursor: pointer; color: var(--ink-2); border: 0; background: transparent; font-size: 13px; font-weight: 500; border-radius: 7px; white-space: nowrap; transition: all .15s ease; }
+.server-title { font-size: 19px; font-weight: 770; letter-spacing: -.035em; color: var(--ink); }
+.server-ip { font-size: 11px; color: var(--ink-2); background: var(--hover); padding: 5px 9px; border-radius: 7px; }
+.tabs { display: flex; gap: 3px; margin: 12px 0 19px; padding: 5px; background: var(--surface); border: 1px solid var(--card-border); border-radius: 12px; width: fit-content; max-width: 100%; box-shadow: 0 8px 24px -24px rgba(37,53,83,.2); overflow-x: auto; }
+.tab { padding: 8px 16px; cursor: pointer; color: var(--ink-2); border: 0; background: transparent; font-size: 12px; font-weight: 600; border-radius: 8px; white-space: nowrap; transition: background-color .15s ease, color .15s ease; }
 .tab:hover { color: var(--ink); background: var(--hover); }
-.tab.on { color: var(--brand); background: var(--brand-bg); font-weight: 600; }
+.tab.on { color: var(--brand); background: var(--brand-bg); font-weight: 750; box-shadow: inset 0 0 0 1px rgba(99,102,241,.06); }
+@media (max-width: 700px) {
+  .shell-head { padding: 13px 14px; }
+  .tabs { width: 100%; }
+  .tab { padding: 8px 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab, .back-link { transition: none; }
+}
 </style>

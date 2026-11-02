@@ -1,5 +1,17 @@
 <template>
   <div v-if="s" class="detail-container">
+    <div class="detail-intro">
+      <div>
+        <div class="detail-eyebrow">SERVER INSIGHTS</div>
+        <h2>运行概览 <span>系统资源与网络流量监测</span></h2>
+      </div>
+      <div class="detail-intro-state">
+        <span class="live-indicator" :class="{ offline: s.status !== 'online' }">
+          <i class="live-dot"></i>{{ s.status === 'online' ? '运行正常' : '当前离线' }}
+        </span>
+        <span class="intro-refresh">实时指标每 15 秒更新</span>
+      </div>
+    </div>
     <!-- 主机硬件与系统规格画卷 -->
     <div class="card host-spec-card">
       <div class="spec-grid">
@@ -46,7 +58,7 @@
     <!-- 4 大核心资源指标卡片 -->
     <div class="metric-kpis">
       <!-- CPU 卡片 -->
-      <div class="kpi-box">
+      <div class="kpi-box kpi-cpu">
         <RingGauge :val="cpu" :size="64" :stroke-width="6" />
         <div class="kpi-detail">
           <div class="kpi-name">CPU 使用率</div>
@@ -58,7 +70,7 @@
       </div>
 
       <!-- 内存卡片 -->
-      <div class="kpi-box">
+      <div class="kpi-box kpi-memory">
         <RingGauge :val="mem" :size="64" :stroke-width="6" />
         <div class="kpi-detail">
           <div class="kpi-name">内存占用</div>
@@ -70,7 +82,7 @@
       </div>
 
       <!-- 磁盘卡片 -->
-      <div class="kpi-box">
+      <div class="kpi-box kpi-storage">
         <RingGauge :val="disk" :size="64" :stroke-width="6" />
         <div class="kpi-detail">
           <div class="kpi-name">系统根盘</div>
@@ -92,7 +104,7 @@
       </div>
 
       <!-- 实时网络与累计卡片 -->
-      <div class="kpi-box">
+      <div class="kpi-box kpi-network">
         <div class="net-icon-wrap">
           <Activity class="net-icon" />
         </div>
@@ -113,8 +125,8 @@
     <div class="card chart-card">
       <div class="chart-head">
         <div class="chart-title">
-          <h3>性能趋势图</h3>
-          <span class="muted">实时指标与历史波动监测</span>
+          <h3>性能趋势 <span class="chart-title-tag">LIVE METRICS</span></h3>
+          <span class="muted">实时指标与历史波动 · 按时间范围切换</span>
         </div>
         <div class="chart-radios">
           <el-radio-group v-model="metricType" size="small" @change="draw">
@@ -131,7 +143,37 @@
           </el-radio-group>
         </div>
       </div>
-      <div ref="chart" style="height:250px; width:100%"></div>
+      <div class="trend-legend" aria-label="性能趋势图例">
+        <span v-for="item in trendLegend" :key="item.name" class="legend-pill">
+          <i class="legend-line" :style="{ '--legend-color': item.color }"></i>{{ item.name }}
+        </span>
+      </div>
+      <div ref="chart" class="performance-chart" role="img" :aria-label="'性能趋势：' + trendLegend.map(e => e.name).join('、')"></div>
+    </div>
+
+    <!-- 按小时累计的真实流量；不同于上方网络速率图 B/s -->
+    <div class="card hourly-card">
+      <div class="hourly-head">
+        <div class="chart-title">
+          <div class="hourly-heading"><span class="hourly-symbol">↗</span><h3>近 24 小时流量分布</h3><span class="chart-title-tag">RX / TX</span></div>
+          <span class="muted">逐小时流量累计 · UTC 时区 · 不同于实时网络速率</span>
+        </div>
+        <div class="hourly-actions">
+          <span class="hourly-period">过去 24 小时</span>
+          <el-button size="small" :loading="hourlyLoading" @click="refreshHourly">刷新数据</el-button>
+        </div>
+      </div>
+      <div class="hourly-stats">
+        <div class="hourly-stat"><span class="hourly-stat-label"><i class="stat-dot rx-dot"></i>接收 RX</span><strong class="mono">{{ hourlyTotals.validHours ? fmtBytes(hourlyTotals.rx) : "—" }}</strong></div>
+        <div class="hourly-stat"><span class="hourly-stat-label"><i class="stat-dot tx-dot"></i>发送 TX</span><strong class="mono">{{ hourlyTotals.validHours ? fmtBytes(hourlyTotals.tx) : "—" }}</strong></div>
+        <div class="hourly-stat hourly-stat-muted"><span class="hourly-stat-label">有采样的小时</span><strong class="mono">{{ hourlyTotals.validHours }} <small>/ 24</small></strong></div>
+      </div>
+      <div class="hourly-graph-area" v-loading="hourlyLoading && !hourlyReport">
+        <div v-show="hourlyHasData" ref="hourlyChart" class="hourly-chart" role="img" aria-label="最近24小时接收和发送流量面积图"></div>
+        <div v-if="hourlyError" class="hourly-placeholder"><span>流量数据暂时无法读取</span><el-button link type="primary" @click="refreshHourly">重试</el-button></div>
+        <div v-else-if="!hourlyHasData && !hourlyLoading" class="hourly-placeholder">这段时间暂无可用的流量采样数据</div>
+      </div>
+      <div class="hourly-note"><span>数据基于 Agent 累计流量计数器，按采样结束小时归属</span><span>未采样的时段不视作零流量</span></div>
     </div>
 
     <!-- 下半区：磁盘挂载分布 + 服务/进程 -->
@@ -235,6 +277,7 @@ import { GridComponent, TooltipComponent, LegendComponent } from "echarts/compon
 import { CanvasRenderer } from "echarts/renderers";
 import { api, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type MetricRow, type Server } from "../api";
 import { useServer } from "../composables/useServers";
+import { makeHourlySeries, type HourlyTrafficReport } from "../utils/hourlyTraffic";
 import { runExecAndWait } from "../utils/installScripts";
 import RingGauge from "../components/RingGauge.vue";
 
@@ -248,7 +291,23 @@ const activeTab = ref<"svc" | "proc">("svc");
 const chart = ref<HTMLDivElement>();
 const range = ref("24h");
 const metricType = ref<"cpu_mem" | "load" | "net" | "disk_io">("cpu_mem");
+// DOM legends avoid Canvas text rendering bugs caused by CSS var() strings.
+const trendLegend = computed(() => ({
+  cpu_mem: [{ name: "CPU 使用率", color: "#6366f1" }, { name: "内存占用", color: "#10b981" }],
+  load: [{ name: "1分钟负载", color: "#6366f1" }, { name: "5分钟负载", color: "#f59e0b" }, { name: "15分钟负载", color: "#10b981" }],
+  net: [{ name: "接收 RX", color: "#6366f1" }, { name: "发送 TX", color: "#10b981" }],
+  disk_io: [{ name: "磁盘读取", color: "#06b6d4" }, { name: "磁盘写入", color: "#f59e0b" }]
+})[metricType.value]);
+const hourlyChart = ref<HTMLDivElement>();
+const hourlyReport = ref<HourlyTrafficReport | null>(null);
+const hourlyLoading = ref(false);
+const hourlyError = ref(false);
+const hourlyTotals = computed(() => makeHourlySeries(hourlyReport.value).totals);
+const hourlyHasData = computed(() => hourlyTotals.value.validHours > 0);
 let ch: echarts.ECharts | null = null;
+let hourlyInstance: echarts.ECharts | null = null;
+let hourlyEpoch = 0;
+let hourlyAbort: AbortController | null = null;
 let liveTimer = 0;
 let chartTimer = 0;
 
@@ -350,15 +409,19 @@ async function killProc(row: { pid: number; name: string }) {
 async function draw() {
   if (!s.value || !ch || document.hidden) return;
   try {
-    const m = await api.get(`/servers/${s.value.id}/metrics`, { params: { range: range.value } });
+    const serverID = s.value.id;
+    const selectedRange = range.value;
+    const selectedMetric = metricType.value;
+    const m = await api.get(`/servers/${encodeURIComponent(serverID)}/metrics`, { params: { range: selectedRange } });
+    if (s.value?.id !== serverID || selectedRange !== range.value || selectedMetric !== metricType.value) return;
     const rows = (m.data.items ?? []) as MetricRow[];
     const xData = rows.map((r) => fmtAxis(r.created_at));
 
     if (metricType.value === "cpu_mem") {
       ch.setOption({
         tooltip: { trigger: "axis" },
-        legend: { textStyle: { color: "var(--ink-2)" } },
-        grid: { left: 44, right: 14, top: 32, bottom: 24 },
+        legend: { show: false },
+        grid: { left: 48, right: 16, top: 12, bottom: 30, containLabel: true },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value", max: 100 },
         series: [
@@ -385,8 +448,8 @@ async function draw() {
     } else if (metricType.value === "load") {
       ch.setOption({
         tooltip: { trigger: "axis" },
-        legend: { textStyle: { color: "var(--ink-2)" } },
-        grid: { left: 44, right: 14, top: 32, bottom: 24 },
+        legend: { show: false },
+        grid: { left: 48, right: 16, top: 12, bottom: 30, containLabel: true },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value" },
         series: [
@@ -424,8 +487,8 @@ async function draw() {
           trigger: "axis",
           valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
         },
-        legend: { textStyle: { color: "var(--ink-2)" } },
-        grid: { left: 56, right: 14, top: 32, bottom: 24 },
+        legend: { show: false },
+        grid: { left: 56, right: 16, top: 12, bottom: 30, containLabel: true },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value", axisLabel: { formatter: (v: number) => fmtBytes(v) + "/s" } },
         series: [
@@ -460,8 +523,8 @@ async function draw() {
           trigger: "axis",
           valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
         },
-        legend: { textStyle: { color: "var(--ink-2)" } },
-        grid: { left: 56, right: 14, top: 32, bottom: 24 },
+        legend: { show: false },
+        grid: { left: 56, right: 16, top: 12, bottom: 30, containLabel: true },
         xAxis: { type: "category", data: xData },
         yAxis: { type: "value", axisLabel: { formatter: (v: number) => fmtBytes(v) + "/s" } },
         series: [
@@ -491,18 +554,112 @@ async function draw() {
   }
 }
 
-function onResize() {
-  ch?.resize();
+function drawHourly() {
+  if (!hourlyChart.value || !hourlyHasData.value || document.hidden) return;
+  const series = makeHourlySeries(hourlyReport.value);
+  if (!hourlyInstance || hourlyInstance.getDom() !== hourlyChart.value) {
+    hourlyInstance?.dispose();
+    hourlyInstance = echarts.init(hourlyChart.value, "v5");
+    resizeObs?.observe(hourlyChart.value);
+  }
+  const textColor = getComputedStyle(document.documentElement).getPropertyValue("--ink-3").trim() || "#64748b";
+  hourlyInstance.setOption({
+    animationDuration: 400,
+    color: ["#6366f1", "#10b981"],
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "line" },
+      valueFormatter: (v: unknown) => v === null || v === undefined ? "暂无采样" : fmtBytes(Number(v))
+    },
+    legend: { show: false },
+    grid: { left: 18, right: 20, top: 18, bottom: 16, containLabel: true },
+    xAxis: {
+      type: "category", boundaryGap: false, data: series.labels,
+      axisLine: { lineStyle: { color: "#dce5f1" } },
+      axisTick: { show: false },
+      axisLabel: { color: textColor, interval: 3, fontSize: 11, margin: 14 }
+    },
+    yAxis: {
+      type: "value", min: 0, splitNumber: 4,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: "rgba(143,160,186,.17)" } },
+      axisLabel: { color: textColor, formatter: (v: number) => fmtBytes(v) }
+    },
+    series: [
+      {
+        name: "接收 RX", type: "line", smooth: 0.32, showSymbol: true, symbolSize: 5,
+        connectNulls: false, data: series.rx, lineStyle: { width: 2.5 },
+        itemStyle: { color: "#6366f1" },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: "rgba(99,102,241,.25)" },
+          { offset: 1, color: "rgba(99,102,241,.015)" }
+        ]) }
+      },
+      {
+        name: "发送 TX", type: "line", smooth: 0.32, showSymbol: true, symbolSize: 5,
+        connectNulls: false, data: series.tx, lineStyle: { width: 2.5 },
+        itemStyle: { color: "#10b981" },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: "rgba(16,185,129,.20)" },
+          { offset: 1, color: "rgba(16,185,129,.01)" }
+        ]) }
+      }
+    ]
+  }, true);
+  hourlyInstance.resize();
 }
 
-watch(s, async () => {
-  if (!s.value || ch) return;
+async function loadHourly(id: string) {
+  if (document.hidden || !id) return;
+  hourlyAbort?.abort();
+  hourlyAbort = new AbortController();
+  const signal = hourlyAbort.signal;
+  const epoch = ++hourlyEpoch;
+  hourlyLoading.value = true;
+  hourlyError.value = false;
+  try {
+    const { data } = await api.get<HourlyTrafficReport>(`/servers/${encodeURIComponent(id)}/traffic/hourly`, {
+      params: { hours: 24 }, timeout: 15000, signal
+    });
+    if (epoch !== hourlyEpoch || s.value?.id !== id || signal.aborted) return;
+    hourlyReport.value = data;
+    await nextTick();
+    drawHourly();
+  } catch {
+    if (epoch !== hourlyEpoch || signal.aborted) return;
+    hourlyError.value = true;
+  } finally {
+    if (epoch === hourlyEpoch) hourlyLoading.value = false;
+  }
+}
+
+function refreshHourly() {
+  if (s.value) void loadHourly(s.value.id);
+}
+
+function onResize() {
+  ch?.resize();
+  hourlyInstance?.resize();
+}
+
+// Switching servers must refresh BOTH charts; the former chart only drew on
+// the first mount and could keep displaying the previous server's history.
+watch(() => s.value?.id, async (id) => {
+  hourlyEpoch++;
+  hourlyAbort?.abort();
+  hourlyReport.value = null;
+  hourlyError.value = false;
+  hourlyInstance?.clear();
+  ch?.clear();
+  if (!id) return;
   await nextTick();
-  if (chart.value) {
+  if (chart.value && (!ch || ch.getDom() !== chart.value)) {
+    ch?.dispose();
     ch = echarts.init(chart.value, "v5");
     resizeObs?.observe(chart.value);
-    void draw();
   }
+  void draw();
+  void loadHourly(id);
 });
 
 let resizeObs: ResizeObserver | null = null;
@@ -513,13 +670,18 @@ if (typeof ResizeObserver !== "undefined") {
 onMounted(async () => {
   await load();
   await nextTick();
-  if (chart.value) {
+  if (chart.value && !ch) {
     ch = echarts.init(chart.value, "v5");
     resizeObs?.observe(chart.value);
+    void draw();
   }
-  await draw();
+  if (s.value && !hourlyReport.value && !hourlyLoading.value) void loadHourly(s.value.id);
   liveTimer = window.setInterval(load, 15000);
-  chartTimer = window.setInterval(draw, 60000);
+  chartTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    void draw();
+    refreshHourly();
+  }, 120000);
   window.addEventListener("resize", onResize);
 });
 
@@ -527,28 +689,39 @@ onUnmounted(() => {
   window.clearInterval(liveTimer);
   window.clearInterval(chartTimer);
   window.removeEventListener("resize", onResize);
+  hourlyEpoch++;
+  hourlyAbort?.abort();
   resizeObs?.disconnect();
   ch?.dispose();
+  hourlyInstance?.dispose();
 });
 </script>
 
 <style scoped>
-.detail-container { display: flex; flex-direction: column; gap: 14px; }
+.detail-container { display: flex; flex-direction: column; gap: 18px; }
+/* Compact, responsive and deliberately blur-free for smooth painting. */
+.detail-intro {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  padding: 21px 25px; border-radius: 16px;
+  background: linear-gradient(110deg, var(--surface) 0%, var(--surface) 60%, var(--brand-bg) 100%);
+  border: 1px solid var(--card-border);
+  box-shadow: 0 10px 28px -24px rgba(51,65,85,.24);
+}
+.detail-eyebrow { font-size: 10px; letter-spacing: .17em; font-weight: 750; color: var(--brand); margin-bottom: 7px; }
+.detail-intro h2 { margin: 0; font-size: 22px; font-weight: 760; color: var(--ink); letter-spacing: -.035em; }
+.detail-intro h2 span { font-size: 12px; font-weight: 450; color: var(--ink-3); letter-spacing: 0; margin-left: 12px; }
+.detail-intro-state { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.live-indicator { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; background: rgba(16,185,129,.10); color: #059669; }
+.live-indicator.offline { background: rgba(239,68,68,.09); color: #dc2626; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px rgba(16,185,129,.12); }
+.intro-refresh { color: var(--ink-3); font-size: 11px; }
+
 
 /* 主机规格条卡 */
-.host-spec-card {
-  padding: 14px 20px;
-}
-.spec-grid {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 16px;
-}
-.spec-item {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
+.host-spec-card { padding: 19px 24px; border-radius: 15px; }
+.spec-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 18px; }
+.spec-item { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.spec-item:not(:first-child) { border-left: 1px solid var(--card-border); padding-left: 16px; }
 .spec-label {
   font-size: 11px;
   color: var(--ink-3);
@@ -609,26 +782,25 @@ onUnmounted(() => {
 }
 
 /* 4 大核心 KPI 卡片 */
-.metric-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-}
+.metric-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .kpi-box {
-  background: var(--surface);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--card-shadow);
-  border-radius: 12px;
-  padding: 16px 18px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  transition: all .2s ease;
+  --kpi-accent: #6366f1;
+  position: relative; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--card-border);
+  box-shadow: 0 8px 24px -23px rgba(37,53,83,.24);
+  border-radius: 16px; padding: 21px 19px; min-height: 135px;
+  display: flex; align-items: center; gap: 15px;
+  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
 }
-.kpi-box:hover {
-  transform: translateY(-1px);
-  box-shadow: var(--card-shadow-hover);
-}
+.kpi-box::before { content: ""; position: absolute; top: 0; inset-inline: 18px; height: 3px; border-radius: 0 0 5px 5px; background: var(--kpi-accent); opacity: .72; }
+.kpi-cpu { --kpi-accent: #6366f1; }
+.kpi-memory { --kpi-accent: #10b981; }
+.kpi-storage { --kpi-accent: #f59e0b; }
+.kpi-network { --kpi-accent: #06b6d4; }
+.kpi-memory :deep(.gauge-bar.ok) { stroke: #10b981; }
+.kpi-storage :deep(.gauge-bar.ok) { stroke: #f59e0b; }
+.kpi-network .net-icon-wrap { color: #0891b2; background: rgba(6,182,212,.09); }
+.kpi-box:hover { transform: translateY(-2px); border-color: rgba(99,102,241,.35); box-shadow: 0 16px 28px -24px rgba(37,53,83,.38); }
 .kpi-detail {
   flex: 1;
   min-width: 0;
@@ -639,8 +811,8 @@ onUnmounted(() => {
   font-weight: 500;
 }
 .kpi-main {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 25px;
+  font-weight: 770;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   margin: 2px 0;
@@ -696,9 +868,7 @@ onUnmounted(() => {
 [data-theme="dark"] .kpi-disk-speed .io-read { color: #38bdf8; }
 
 /* 趋势图卡片 */
-.chart-card {
-  padding: 16px 20px;
-}
+.chart-card { padding: 22px 25px 16px; border-radius: 16px; }
 .chart-head {
   display: flex;
   align-items: center;
@@ -707,30 +877,45 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 8px;
 }
-.chart-title h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-}
+.chart-title h3 { margin: 0; font-size: 16px; font-weight: 750; color: var(--ink); letter-spacing: -.02em; }
+.chart-title-tag { vertical-align: 2px; display: inline-flex; margin-left: 6px; padding: 4px 6px; border-radius: 5px; background: var(--brand-bg); color: var(--brand); font-size: 9px; letter-spacing: .08em; font-weight: 800; }
 .chart-title .muted {
   font-size: 11px;
 }
-.chart-radios {
-  display: flex;
-  align-items: center;
-}
+.chart-radios { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.chart-radios :deep(.el-radio-group) { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: var(--hover); }
+.chart-radios :deep(.el-radio-button__inner) { background: transparent; border: 0; border-radius: 6px !important; box-shadow: none !important; padding: 7px 10px; color: var(--ink-2); font-weight: 550; }
+.chart-radios :deep(.el-radio-button__original-radio:checked + .el-radio-button__inner) { background: var(--surface); color: var(--brand); box-shadow: 0 1px 5px rgba(20,40,80,.09) !important; }
+.trend-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; min-height: 25px; margin: 4px 0 6px; }
+.legend-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 600; color: var(--ink-2); padding: 5px 9px; border: 1px solid var(--card-border); border-radius: 99px; background: var(--surface); }
+.legend-line { width: 17px; height: 3px; border-radius: 3px; background: var(--legend-color); position: relative; }
+.legend-line::after { content: ""; width: 6px; height: 6px; border: 2px solid var(--legend-color); background: var(--surface); border-radius: 100%; position: absolute; left: 5px; top: -3.5px; }
+.performance-chart { height: 270px; width: 100%; }
 
+/* The hourly traffic chart is cumulative bytes per UTC hour (not B/s). */
+.hourly-card { padding: 23px 25px 17px; border-radius: 16px; }
+.hourly-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.hourly-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.hourly-heading .chart-title-tag { margin-left: 0; }
+.hourly-symbol { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 9px; background: rgba(99,102,241,.10); color: #6366f1; font-size: 18px; font-weight: 700; }
+.hourly-actions { display: inline-flex; align-items: center; gap: 12px; }
+.hourly-period { font-size: 11px; font-weight: 650; padding: 7px 10px; color: var(--ink-2); background: var(--hover); border-radius: 8px; white-space: nowrap; }
+.hourly-stats { display: flex; flex-wrap: wrap; gap: 10px; }
+.hourly-stat { flex: 0 1 195px; min-width: 150px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--card-border); border-radius: 11px; background: var(--surface); padding: 12px 15px; }
+.hourly-stat-label { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: var(--ink-3); }
+.hourly-stat strong { font-size: 21px; font-weight: 770; color: var(--ink); letter-spacing: -.03em; line-height: 1.2; }
+.hourly-stat strong small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.hourly-stat-muted { flex: 0 1 165px; }
+.stat-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.rx-dot { background: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,.10); }
+.tx-dot { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.10); }
+.hourly-graph-area { position: relative; min-height: 295px; margin-top: 12px; }
+.hourly-chart { height: 295px; width: 100%; }
+.hourly-placeholder { min-height: 295px; display: flex; flex-direction: column; gap: 12px; justify-content: center; align-items: center; color: var(--ink-3); font-size: 13px; }
+.hourly-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 14px; margin-top: 2px; border-top: 1px solid var(--card-border); color: var(--ink-3); font-size: 11px; }
 /* 磁盘与服务/进程二分栏 */
-.detail-two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  align-items: start;
-}
-.sub-card {
-  padding: 16px 18px;
-}
+.detail-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.sub-card { padding: 21px 22px; min-height: 205px; border-radius: 16px; }
 .card-title-bar {
   display: flex;
   align-items: center;
@@ -788,7 +973,7 @@ onUnmounted(() => {
   border-radius: 6px;
   cursor: pointer;
   font-weight: 500;
-  transition: all .15s;
+  transition: background-color .15s ease, color .15s ease;
 }
 .switch-btn:hover { color: var(--ink); }
 .switch-btn.on {
@@ -800,17 +985,39 @@ onUnmounted(() => {
 
 /* 响应式适配 */
 @media (max-width: 1240px) {
-  .metric-kpis { grid-template-columns: repeat(2, 1fr); }
+  .metric-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-item:nth-child(4) { border-left: 0; padding-left: 0; }
 }
 @media (max-width: 1100px) {
-  .spec-grid { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .spec-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .spec-item:nth-child(4) { border-left: 0; padding-left: 0; }
   .detail-two-col { grid-template-columns: 1fr; }
 }
 @media (max-width: 700px) {
-  .spec-grid { grid-template-columns: 1fr 1fr; }
-  .metric-kpis { grid-template-columns: 1fr; }
-  .chart-head { flex-direction: column; align-items: stretch; }
+  .detail-container { gap: 12px; }
+  .detail-intro { padding: 17px; flex-direction: column; align-items: flex-start; }
+  .detail-intro h2 { font-size: 19px; }
+  .detail-intro h2 span { display: block; margin: 6px 0 0; }
+  .detail-intro-state { flex-wrap: wrap; white-space: normal; }
+  .host-spec-card { padding: 17px; }
+  .spec-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-item { border-left: 0 !important; padding-left: 0 !important; }
+  .spec-item:nth-child(even) { border-left: 1px solid var(--card-border) !important; padding-left: 12px !important; }
+  .metric-kpis { grid-template-columns: 1fr; gap: 10px; }
+  .kpi-box { min-height: 111px; }
+  .chart-card, .hourly-card, .sub-card { padding: 17px; }
+  .chart-head, .hourly-head { flex-direction: column; align-items: stretch; }
   .chart-radios { flex-direction: column; align-items: stretch; gap: 6px; }
   .chart-radios .el-radio-group { margin-left: 0 !important; }
+  .hourly-stats { gap: 8px; }
+  .hourly-stat { flex: 1 1 45%; min-width: 130px; }
+  .hourly-stat strong { font-size: 18px; }
+  .hourly-stat-muted { flex-basis: 100%; }
+  .performance-chart { height: 250px; }
+  .hourly-chart, .hourly-graph-area, .hourly-placeholder { min-height: 245px; height: 245px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kpi-box { transition: none; }
+  .kpi-box:hover { transform: none; }
 }
 </style>

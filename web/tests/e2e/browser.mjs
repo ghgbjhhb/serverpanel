@@ -48,6 +48,37 @@ const server = http.createServer((req, res) => {
       }
       return json(response);
     }
+    if (url.pathname === "/api/v1/servers/mock-0") {
+      return json({
+        id: "mock-0", name: "模拟节点 1", ipv4: "10.0.0.1", hostname: "e2e-server",
+        os: "Linux Ubuntu", arch: "amd64", agent_version: "0.8.1", status: "online",
+        cpu_cores: 8, cpu_model: "Virtual CPU", mem_total: 17179869184, boot_time: 90000,
+        last_metrics: {
+          cpu_usage: 26.3, mem_used: 6442450944, mem_total: 17179869184,
+          load1: 1.1, load5: 0.9, net_rx_bps: 200000, net_tx_bps: 34000,
+          net_total_rx: 1234567890, net_total_tx: 800000000,
+          disks: [{ path: "/", total: 100000000000, used: 20000000000, usage: 20, fstype: "ext4" }],
+          services: { "demo-service": "active" }, procs: []
+        }
+      });
+    }
+    if (url.pathname === "/api/v1/servers/mock-0/metrics") {
+      return json({ items: Array.from({ length: 12 }, (_, i) => ({
+        cpu_usage: 15 + i, memory_usage: 25 + i / 2, network_rx: 100000 * i,
+        network_tx: 50000 * i, disk_read: 10000 * i, disk_write: 5000 * i,
+        load1: 0.6 + i/10, load5: 0.4 + i/10, load15: 0.3 + i/10,
+        created_at: new Date(Date.UTC(2026, 10, 2, i)).toISOString()
+      })) });
+    }
+    if (url.pathname === "/api/v1/servers/mock-0/traffic/hourly") {
+      return json({ server_id: "mock-0", hours: 24, timezone: "UTC",
+        buckets: Array.from({ length: 24 }, (_, i) => ({
+          hour: `2026-11-02T${String(i).padStart(2, "0")}`,
+          rx_bytes: String((i + 1) * 120000000), tx_bytes: String((i + 1) * 60000000),
+          samples: i === 9 ? 0 : 24, resets: 0
+        }))
+      });
+    }
     if (url.pathname === "/api/v1/traffic/summary") return json({
       items: [
         { server_id: "mock-0", today_rx_bytes: "12300000", today_tx_bytes: "3200000",
@@ -77,11 +108,12 @@ const server = http.createServer((req, res) => {
       scenario === "traffic" ? "/traffic?e2e=traffic" :
       scenario === "dashboard" ? "/?e2e=dashboard" :
       scenario === "pagination" ? "/servers?e2e=pagination" :
-      scenario === "prefetch" ? "/?e2e=prefetch" : "/servers?e2e=selection";
+      scenario === "prefetch" ? "/?e2e=prefetch" :
+      scenario === "detail" ? "/servers/mock-0?e2e=detail" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
-       url.pathname === "/") && url.searchParams.has("e2e")) {
+       url.pathname === "/" || url.pathname.startsWith("/servers/")) && url.searchParams.has("e2e")) {
     let html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
     const scenario = url.searchParams.get("e2e");
     const injected = fs.readFileSync(path.join(root, "tests", "e2e", scenario + "-client.js"), "utf8");
@@ -96,7 +128,8 @@ const server = http.createServer((req, res) => {
 
 async function runBrowser(scenario, port) {
   const timeout = scenario === "selection" ? 21500 : scenario === "pagination" ? 14000 : scenario === "traffic" ? 12500 :
-    scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 : 6500;
+    scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 :
+    scenario === "detail" ? 14500 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -142,6 +175,7 @@ try {
   if (process.env.BROWSER_E2E_DASHBOARD === "1") await runBrowser("dashboard", port);
   if (process.env.BROWSER_E2E_PAGINATION === "1") await runBrowser("pagination", port);
   if (process.env.BROWSER_E2E_PREFETCH === "1") await runBrowser("prefetch", port);
+  if (process.env.BROWSER_E2E_SERVER_DETAIL === "1") await runBrowser("detail", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
