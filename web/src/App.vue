@@ -222,7 +222,7 @@ onUnmounted(() => {
   letter-spacing: -.03em;
 }
 .body { flex: 1; min-width: 0; }
-.top { display: flex; align-items: center; gap: 12px; padding: 12px 32px; background: var(--top-bg); border-bottom: 1px solid var(--card-border); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 5; }
+.top { display: flex; align-items: center; gap: 12px; padding: 12px 32px; background: var(--top-bg); border-bottom: 1px solid var(--card-border); position: sticky; top: 0; z-index: 5; }
 .crumbs { font-size: 13px; font-weight: 500; color: var(--ink-2); }
 .grow { flex: 1; }
 .alertpill { display: flex; align-items: center; gap: 6px; border: none; background: rgba(239, 68, 68, 0.12); color: #dc2626; border-radius: 99px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; font-weight: 500; transition: background 0.15s; }

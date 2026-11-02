@@ -112,7 +112,16 @@
 
   <!-- 网格卡片视图 -->
   <div v-if="viewMode === 'grid'">
-    <div v-if="shownServers.length" class="server-grid">
+    <!-- Reserve card geometry before the first response; avoid false empty-state flash. -->
+    <div v-if="!serversReady && !failed" class="server-grid" aria-busy="true" aria-label="正在加载服务器">
+      <div v-for="n in 3" :key="n" class="server-card skeleton-server" aria-hidden="true">
+        <div class="skeleton-bar skeleton-title"></div>
+        <div class="skeleton-bar skeleton-subtitle"></div>
+        <div class="skeleton-bar skeleton-metrics"></div>
+        <div class="skeleton-bar skeleton-metrics"></div>
+      </div>
+    </div>
+    <div v-else-if="shownServers.length" class="server-grid">
       <div
         v-for="s in shownServers"
         :key="s.id"
@@ -251,6 +260,7 @@
       :data="shownServers"
       class="compact-table"
       style="width:100%"
+      v-loading="!serversReady && !failed"
       @row-click="(s: Srv) => $router.push(`/servers/${s.id}`)"
     >
       <el-table-column label="状态" width="80">
@@ -435,7 +445,7 @@ import RingGauge from "../components/RingGauge.vue";
 import { useServers } from "../composables/useServers";
 
 const router = useRouter();
-const { servers, refresh, failed } = useServers();
+const { servers, refresh, failed, ready: serversReady } = useServers();
 const alerts = ref<AlertItem[]>([]);
 const firingCount = ref(0);
 const backupText = ref("—");
@@ -740,47 +750,77 @@ async function confirmNote() {
   }
 }
 
-// 加载告警与备份
+// Side information is independent: don't wait for alerts before showing backup status.
+let sideLoading = false;
 async function loadSide() {
+  if (document.hidden || sideLoading) return;
+  sideLoading = true;
   try {
-    const a = await api.get("/alerts");
-    alerts.value = a.data.items ?? [];
-    firingCount.value = a.data.firing ?? alerts.value.length;
-  } catch {
-    alerts.value = [];
-    firingCount.value = 0;
-  }
-
-  try {
-    const b = await api.get("/backups");
-    const items = b.data.items ?? [];
-    if (items.length) {
-      const d = Date.now() - new Date(items[0].created_at).getTime();
-      const h = Math.floor(d / 3600000);
-      backupText.value = h < 1 ? "刚刚" : h < 24 ? `${h}小时前` : `${Math.floor(h / 24)}天前`;
-    } else {
-      backupText.value = "从未备份";
-    }
-  } catch {
-    backupText.value = "—";
+    await Promise.all([
+      (async () => {
+        try {
+          const a = await api.get("/alerts");
+          alerts.value = a.data.items ?? [];
+          firingCount.value = a.data.firing ?? alerts.value.length;
+        } catch {
+          // Keep last known good state during intermittent network errors.
+        }
+      })(),
+      (async () => {
+        try {
+          const b = await api.get("/backups");
+          const items = b.data.items ?? [];
+          if (items.length) {
+            const d = Date.now() - new Date(items[0].created_at).getTime();
+            const h = Math.floor(d / 3600000);
+            backupText.value = h < 1 ? "刚刚" : h < 24 ? `${h}小时前` : `${Math.floor(h / 24)}天前`;
+          } else {
+            backupText.value = "从未备份";
+          }
+        } catch {
+          // Keep last known snapshot freshness, rather than flickering to "—".
+        }
+      })()
+    ]);
+  } finally {
+    sideLoading = false;
   }
 }
 
-onMounted(async () => {
-  await loadSide();
-  t1 = window.setInterval(loadSide, 15000);
+function onVis() {
+  if (!document.hidden) void loadSide();
+}
+
+onMounted(() => {
+  void loadSide();
+  t1 = window.setInterval(loadSide, 30000);
   clock = window.setInterval(() => {
     now.value = Date.now();
   }, 10000);
+  document.addEventListener("visibilitychange", onVis);
 });
 
 onUnmounted(() => {
   window.clearInterval(t1);
   window.clearInterval(clock);
+  document.removeEventListener("visibilitychange", onVis);
 });
 </script>
 
 <style scoped>
+.skeleton-server { min-height: 260px; pointer-events: none; display: flex; flex-direction: column; gap: 20px; }
+.skeleton-bar {
+  height: 13px; border-radius: 6px;
+  background: var(--hover);
+  animation: skeleton-glow 1.5s ease-in-out infinite alternate;
+}
+.skeleton-title { width: 56%; height: 18px; }
+.skeleton-subtitle { width: 36%; }
+.skeleton-metrics { width: 100%; height: 32px; }
+@keyframes skeleton-glow { to { opacity: .50; } }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar { animation: none; }
+}
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 
 /* 集群大盘宏观 KPI */

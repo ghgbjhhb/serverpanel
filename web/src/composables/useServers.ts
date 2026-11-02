@@ -9,6 +9,8 @@ let timer = 0;
 let loading = false;
 // failed 必须响应式，否则模板错误横幅永不更新。
 const failedRef = ref(false);
+// Distinguish "first fetch pending" from "server list is really empty".
+const readyRef = ref(false);
 
 async function refresh() {
   if (document.hidden || loading) return;
@@ -20,6 +22,7 @@ async function refresh() {
   } catch {
     failedRef.value = true;
   } finally {
+    readyRef.value = true;
     loading = false;
   }
 }
@@ -57,7 +60,7 @@ export function useServers() {
     waiters.delete(rerender);
     release();
   });
-  return { servers: cache, failed: failedRef, refresh, tick };
+  return { servers: cache, failed: failedRef, ready: readyRef, refresh, tick };
 }
 
 /** useServer 单机详情：15s 刷新 + 切机重载，由各详情页复用。 */

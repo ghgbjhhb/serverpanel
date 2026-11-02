@@ -45,3 +45,4 @@ jobs:
           BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           BROWSER_E2E_STORE: "1"
           BROWSER_E2E_CHARTS: "1"
+          BROWSER_E2E_DASHBOARD: "1"

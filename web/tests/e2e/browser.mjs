@@ -20,6 +20,7 @@ const candidates = [
 const browser = candidates.find(candidate => fs.existsSync(candidate));
 assert.ok(browser, "Install Chromium or provide BROWSER_PATH");
 let listCalls = 0, writes = 0;
+let slowDashboardMode = false;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", "http://127.0.0.1");
   const reply = (body, type = "text/html; charset=utf-8", status = 200) => {
@@ -32,7 +33,7 @@ const server = http.createServer((req, res) => {
     if (req.method !== "GET") { writes++; return json({ error: "Writes disabled in browser test" }); }
     if (url.pathname === "/api/v1/servers") {
       listCalls++;
-      return json({ items: [0, 1, 2].map(i => ({
+      const response = { items: [0, 1, 2].map(i => ({
         id: `mock-${i}`, name: `模拟节点 ${i+1}`, hostname: `n${i}.invalid`, ipv4: `10.0.0.${i+1}`,
         ipv6: "", os: "Linux", arch: "amd64", agent_version: "0.6.0",
         cpu_model: "mock", cpu_cores: 4, mem_total: 8192, boot_time: 1,
@@ -40,7 +41,11 @@ const server = http.createServer((req, res) => {
         last_heartbeat: "2026-11-02T00:00:00Z",
         last_metrics: { cpu_usage: 10, mem_used: 2000, mem_total: 8192, disks: [],
           net_rx_bps: 0, net_tx_bps: 0, net_total_rx: 0, net_total_tx: 0 }
-      })) });
+      })) };
+      if (slowDashboardMode) {
+        return setTimeout(() => json(response), 2500);
+      }
+      return json(response);
     }
     if (url.pathname === "/api/v1/traffic/summary") return json({
       items: [
@@ -65,11 +70,14 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/audit-count") return json({ listCalls, writes });
   if (url.pathname === "/e2e") {
     const scenario = url.searchParams.get("scenario");
+    slowDashboardMode = scenario === "dashboard";
     const location = scenario === "store" ? "/containers?tab=store&e2e=store" :
-      scenario === "traffic" ? "/traffic?e2e=traffic" : "/servers?e2e=selection";
+      scenario === "traffic" ? "/traffic?e2e=traffic" :
+      scenario === "dashboard" ? "/?e2e=dashboard" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
-  if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic") && url.searchParams.has("e2e")) {
+  if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
+       url.pathname === "/") && url.searchParams.has("e2e")) {
     let html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
     const scenario = url.searchParams.get("e2e");
     const injected = fs.readFileSync(path.join(root, "tests", "e2e", scenario + "-client.js"), "utf8");
@@ -83,7 +91,8 @@ const server = http.createServer((req, res) => {
 });
 
 async function runBrowser(scenario, port) {
-  const timeout = scenario === "selection" ? 21500 : scenario === "traffic" ? 12500 : 6500;
+  const timeout = scenario === "selection" ? 21500 : scenario === "traffic" ? 12500 :
+    scenario === "dashboard" ? 9500 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -126,6 +135,7 @@ try {
   await runBrowser("selection", port);
   if (process.env.BROWSER_E2E_STORE === "1") await runBrowser("store", port);
   if (process.env.BROWSER_E2E_CHARTS === "1") await runBrowser("traffic", port);
+  if (process.env.BROWSER_E2E_DASHBOARD === "1") await runBrowser("dashboard", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));

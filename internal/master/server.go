@@ -332,7 +332,8 @@ func (a *App) Router() *gin.Engine {
 	// 路径兜底：优先可执行文件同目录，其次工作目录，避免换目录启动 404。
 	dist := webDistDir()
 	if _, err := os.Stat(filepath.Join(dist, "index.html")); err == nil {
-		r.Static("/assets", filepath.Join(dist, "assets"))
+		r.GET("/assets/*filepath", serveStaticAsset(dist))
+		r.HEAD("/assets/*filepath", serveStaticAsset(dist))
 		r.NoRoute(func(c *gin.Context) {
 			p := c.Request.URL.Path
 			if strings.HasPrefix(p, "/api/") {

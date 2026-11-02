@@ -8,7 +8,7 @@
   --ok: #16a34a; --ok-bg: #f0fdf4; --bad: #dc2626; --bad-bg: #fef2f2;
   --warn: #d97706; --warn-bg: #fffbeb;
   --info: #2563eb; --info-bg: #eff6ff;
-  --side-bg: #ffffff; --top-bg: rgba(255, 255, 255, 0.85); --hover: #f1f5f9;
+  --side-bg: #ffffff; --top-bg: #ffffff; --hover: #f1f5f9;
   --term-bg: #090d16; --term-fg: #e2e8f0;
   color-scheme: light;
 }
@@ -24,7 +24,7 @@
   --ok: #4ade80; --ok-bg: #123524; --bad: #f87171; --bad-bg: #3d1d22;
   --warn: #fbbf24; --warn-bg: #3a2c12;
   --info: #7aa2ff; --info-bg: #1a2547;
-  --side-bg: #0f1526; --top-bg: rgba(15, 21, 38, 0.85); --hover: #1e2840;
+  --side-bg: #0f1526; --top-bg: #0f1526; --hover: #1e2840;
   --term-bg: #05080f; --term-fg: #dbe4f3;
   color-scheme: dark;
 }
@@ -148,7 +148,7 @@ body {
 .el-button {
   font-weight: 500;
   border-radius: 8px;
-  transition: all .15s ease;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
 .el-button--primary {
   box-shadow: 0 1px 2px 0 rgba(79, 70, 229, 0.15);
