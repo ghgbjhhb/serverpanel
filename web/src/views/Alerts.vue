@@ -33,11 +33,14 @@
       <el-table-column label="状态" width="90"><template #default="{ row }">{{ statusName(row.status) }}</template></el-table-column>
       <el-table-column label="触发时间" width="180"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
-      <el-table-column label="操作" width="180">
+      <el-table-column label="操作" width="250">
         <template #default="{ row }">
           <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
           <el-button v-if="row.kind === 'apply' && row.sub === 'upgrade' && row.status === 'firing'" link type="primary" @click="retryUpgrade(row)">重试升级</el-button>
           <el-button v-if="row.status === 'firing'" link type="info" @click="ack(row)">忽略</el-button>
+          <el-button link type="primary" size="small" @click="copyAiPrompt(row)">
+            <Bot :size="13" style="margin-right: 3px; vertical-align: middle;" />丢给 AI 排障
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -68,8 +71,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ShieldAlert } from "lucide-vue-next";
-import { api, errMsg, fmtTime, type AlertItem } from "../api";
+import { ShieldAlert, Bot } from "lucide-vue-next";
+import { api, copyText, errMsg, fmtTime, type AlertItem } from "../api";
 import { runExecAndWait } from "../utils/installScripts";
 import PageHead from "../components/PageHead.vue";
 import { useServers } from "../composables/useServers";
@@ -88,13 +91,80 @@ const page = ref(1);
 const size = ref(100);
 const total = ref(0);
 let timer = 0;
-const kinds: Record<string, string> = { cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘", tls_cert: "证书", cert: "站点证书", service: "服务", apply: "下发故障" };
+const kinds: Record<string, string> = {
+  cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘",
+  tls_cert: "证书", cert: "站点证书", service: "服务", apply: "下发故障",
+  traffic: "流量限额", avalanche_offline: "集群雪崩"
+};
 function kindName(k: string) {
   return kinds[k] || k;
 }
 const statusNames: Record<string, string> = { firing: "进行中", resolved: "已恢复", acked: "已忽略" };
 function statusName(s: string) {
   return statusNames[s] || s;
+}
+
+async function copyAiPrompt(row: AlertItem & { resolved_at?: string | null }) {
+  const isMaster = row.server_id === "master";
+  const s = servers.value.find(x => x.id === row.server_id);
+  const srvName = isMaster ? "Master 本机" : (s?.name || s?.hostname || row.server_id);
+  const srvIp = isMaster ? "127.0.0.1 / 本机" : (s?.ipv4 || s?.ipv6 || "未知");
+  const srvOs = isMaster ? "Linux" : (s ? `${s.os || 'Linux'} (${s.arch || ''})` : "未知");
+  const srvCpu = s ? `${s.cpu_cores || '?'} 核 (${s.cpu_model || '通用 CPU'})` : "未知";
+  const srvMem = s?.mem_total ? `${(s.mem_total / (1024 * 1024 * 1024)).toFixed(1)} GB` : "未知";
+
+  let metricBlock = "";
+  if (s?.last_metrics) {
+    const m = s.last_metrics;
+    const cpu = m.cpu_usage != null ? `${m.cpu_usage.toFixed(1)}%` : "—";
+    const memUsed = m.mem_used ? `${(m.mem_used / 1024 / 1024).toFixed(0)} MB` : "—";
+    const memTotal = m.mem_total ? `${(m.mem_total / 1024 / 1024).toFixed(0)} MB` : "—";
+    const load = (m.load1 != null) ? `${m.load1}, ${m.load5}, ${m.load15}` : "—";
+    const disks = (m.disks || []).map(d => `${d.path} (${d.usage?.toFixed(1)}%, ${(d.used / 1024 / 1024 / 1024).toFixed(1)}G/${(d.total / 1024 / 1024 / 1024).toFixed(1)}G)`).join("; ") || "—";
+    const procs = (m.procs || []).slice(0, 5).map(p => `  - PID: ${p.pid} | 用户: ${p.user} | CPU: ${p.cpu}% | MEM: ${p.mem}% | 命令: ${p.name}`).join("\n");
+
+    metricBlock = [
+      `### 最近实时监控快照:`,
+      `- **CPU 使用率**: ${cpu}`,
+      `- **内存使用**: ${memUsed} / ${memTotal}`,
+      `- **系统负载 (1/5/15m)**: ${load}`,
+      `- **磁盘分区占用**: ${disks}`,
+      procs ? `- **高资源消耗进程 Top 5**:\n${procs}` : ""
+    ].filter(Boolean).join("\n");
+  }
+
+  const prompt = [
+    `# 运维排障求助：服务器监控告警诊断与修复建议`,
+    ``,
+    `## 一、告警事件明细`,
+    `- **告警类型**: ${kindName(row.kind)} (${row.kind})`,
+    `- **告警状态**: ${statusName(row.status)}`,
+    `- **触发时间**: ${fmtTime(row.created_at)}`,
+    row.resolved_at ? `- **恢复时间**: ${fmtTime(row.resolved_at)}` : null,
+    `- **告警核心内容**:`,
+    `> ${row.message}`,
+    ``,
+    `## 二、目标服务器画像`,
+    `- **服务器标识**: \`${row.server_id}\``,
+    `- **服务器名称**: ${srvName}`,
+    `- **主公网 IP**: ${srvIp}`,
+    `- **操作系统**: ${srvOs}`,
+    `- **配置规格**: CPU: ${srvCpu} | 物理内存: ${srvMem}`,
+    metricBlock ? `\n${metricBlock}\n` : null,
+    ``,
+    `## 三、给 AI 的排障指令`,
+    `请你扮演资深 Linux SRE 架构师与运维专家，根据上述告警信息与服务器画像提供分析方案：`,
+    `1. **根本原因推测 (Root Cause)**：分析可能导致此告警的最核心原因；`,
+    `2. **快速排查命令清单**：提供一组可以在目标服务器终端直接执行的诊断/取证 Bash 命令（请给出带注释的完整命令行）；`,
+    `3. **应急恢复与止血措施**：提供最快恢复服务或解除告警的处置方案；`,
+    `4. **长效防范建议**：提供未来避免同类告警重复发生的最优配置或维护建议。`
+  ].filter(line => line !== null).join("\n");
+
+  if (await copyText(prompt)) {
+    ElMessage.success("已复制针对该告警的 AI 专属排障提示词！");
+  } else {
+    ElMessage.warning("复制失败，请重试");
+  }
 }
 async function load() {
   if (document.hidden) return;

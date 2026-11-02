@@ -59,6 +59,7 @@ const tabs = computed(() => {
     { label: "终端", to: base + "/terminal" },
     { label: "防火墙", to: base + "/firewall" },
     { label: "端口转发", to: base + "/realm" },
+    { label: "容器", to: base + "/containers" },
     { label: "日志", to: base + "/logs" },
     { label: "文件", to: base + "/files" },
     { label: "管理", to: base + "/manage" }

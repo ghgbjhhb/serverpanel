@@ -209,6 +209,7 @@ func (a *App) processMetricsJob(job metricsJob) {
 			ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
 			MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
 			NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
+			DiskRead: job.m.DiskTotalRead, DiskWrite: job.m.DiskTotalWrite,
 			Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
 			CreatedAt: job.at,
 		}).Error; err != nil {
@@ -259,6 +260,7 @@ func (a *App) Router() *gin.Engine {
 	api := r.Group("/api/v1")
 	api.POST("/login", a.handleLogin)
 	api.GET("/captcha", a.handleCaptcha)
+	api.GET("/public/status", a.handlePublicStatus)
 	authed := api.Group("", a.requireJWT())
 	a.RegisterMaintenanceRoutes(authed)
 	a.RegisterMFARoutes(authed)

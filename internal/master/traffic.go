@@ -5,6 +5,7 @@ import (
  "fmt"
  "math/big"
  "strconv"
+ "strings"
  "sync"
  "time"
 
@@ -241,30 +242,58 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 	return report, nil
 }
 
-// TrafficSummary 单机汇总：今日（UTC 自然日）与历史累计，用于总览卡片一次拉全。
+// TrafficSummary 单机汇总：今日、本月与历史累计，包含限额与预警配置。
 type TrafficSummary struct {
-	ServerID string `json:"server_id"`
-	Day      string `json:"day"`
-	TodayRX  string `json:"today_rx_bytes"`
-	TodayTX  string `json:"today_tx_bytes"`
-	TotalRX  string `json:"total_rx_bytes"`
-	TotalTX  string `json:"total_tx_bytes"`
+	ServerID        string  `json:"server_id"`
+	Day             string  `json:"day"`
+	TodayRX         string  `json:"today_rx_bytes"`
+	TodayTX         string  `json:"today_tx_bytes"`
+	MonthRX         string  `json:"month_rx_bytes"`
+	MonthTX         string  `json:"month_tx_bytes"`
+	TotalRX         string  `json:"total_rx_bytes"`
+	TotalTX         string  `json:"total_tx_bytes"`
+	TrafficLimitGB  float64 `json:"traffic_limit_gb"`
+	TrafficAlertPct int     `json:"traffic_alert_pct"`
 }
 
-// QueryTrafficSummary 聚合 traffic_days 全表：无采样机器不出现，调用方按服务器列表补“—”。
+// QueryTrafficSummary 聚合 traffic_days 表：包含今日、本月及历史累计，并补充服务器限额属性。
 func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 	today := time.Now().UTC().Format("2006-01-02")
+	month := time.Now().UTC().Format("2006-01")
 	var rows []TrafficDay
 	if err := a.DB.Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	var servers []Server
+	_ = a.DB.Select("id, traffic_limit_gb, traffic_alert_pct").Find(&servers).Error
+	limitMap := make(map[string]Server)
+	for _, s := range servers {
+		limitMap[s.ID] = s
+	}
+
 	byID := map[string]*TrafficSummary{}
 	out := []TrafficSummary{}
 	for i := range rows {
 		d := &rows[i]
 		s := byID[d.ServerID]
 		if s == nil {
-			s = &TrafficSummary{ServerID: d.ServerID, Day: today, TodayRX: "0", TodayTX: "0", TotalRX: "0", TotalTX: "0"}
+			lim := limitMap[d.ServerID]
+			alertPct := lim.TrafficAlertPct
+			if alertPct <= 0 {
+				alertPct = 80
+			}
+			s = &TrafficSummary{
+				ServerID:        d.ServerID,
+				Day:             today,
+				TodayRX:         "0",
+				TodayTX:         "0",
+				MonthRX:         "0",
+				MonthTX:         "0",
+				TotalRX:         "0",
+				TotalTX:         "0",
+				TrafficLimitGB:  lim.TrafficLimitGB,
+				TrafficAlertPct: alertPct,
+			}
 			byID[d.ServerID] = s
 		}
 		var err error
@@ -276,6 +305,14 @@ func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 				return nil, err
 			}
 		}
+		if strings.HasPrefix(d.Day, month) {
+			if s.MonthRX, err = trafficAdd(s.MonthRX, d.RX); err != nil {
+				return nil, err
+			}
+			if s.MonthTX, err = trafficAdd(s.MonthTX, d.TX); err != nil {
+				return nil, err
+			}
+		}
 		if s.TotalRX, err = trafficAdd(s.TotalRX, d.RX); err != nil {
 			return nil, err
 		}
@@ -283,10 +320,72 @@ func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 			return nil, err
 		}
 	}
+	for sid, lim := range limitMap {
+		if byID[sid] == nil {
+			alertPct := lim.TrafficAlertPct
+			if alertPct <= 0 {
+				alertPct = 80
+			}
+			byID[sid] = &TrafficSummary{
+				ServerID:        sid,
+				Day:             today,
+				TodayRX:         "0",
+				TodayTX:         "0",
+				MonthRX:         "0",
+				MonthTX:         "0",
+				TotalRX:         "0",
+				TotalTX:         "0",
+				TrafficLimitGB:  lim.TrafficLimitGB,
+				TrafficAlertPct: alertPct,
+			}
+		}
+	}
 	for _, s := range byID {
 		out = append(out, *s)
 	}
 	return out, nil
+}
+
+// CheckTrafficLimits 巡检已配置限额的服务器月流量，超额触发告警与通道通知。
+func (a *App) CheckTrafficLimits() {
+	month := time.Now().UTC().Format("2006-01")
+	var servers []Server
+	if err := a.DB.Where("traffic_limit_gb > 0").Find(&servers).Error; err != nil || len(servers) == 0 {
+		return
+	}
+	for _, s := range servers {
+		rep, err := a.QueryTraffic(s.ID, month)
+		if err != nil || rep == nil {
+			continue
+		}
+		rxBig, _ := new(big.Int).SetString(rep.RX, 10)
+		txBig, _ := new(big.Int).SetString(rep.TX, 10)
+		if rxBig == nil {
+			rxBig = big.NewInt(0)
+		}
+		if txBig == nil {
+			txBig = big.NewInt(0)
+		}
+		totalBytes := new(big.Int).Add(rxBig, txBig)
+		bytesFloat := new(big.Float).SetInt(totalBytes)
+		gbFloat := new(big.Float).Quo(bytesFloat, big.NewFloat(1073741824))
+		totalGB, _ := gbFloat.Float64()
+
+		pct := s.TrafficAlertPct
+		if pct <= 0 {
+			pct = 80
+		}
+		alertGB := s.TrafficLimitGB * float64(pct) / 100.0
+
+		if totalGB >= s.TrafficLimitGB {
+			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量超出限额: %.2fGB ≥ %.2fGB (已超 100%%)", totalGB, s.TrafficLimitGB), totalGB)
+		} else if totalGB >= alertGB {
+			usedPct := int(totalGB / s.TrafficLimitGB * 100)
+			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量达到预警线: %.2fGB ≥ %.2fGB (已用 %d%%)", totalGB, alertGB, usedPct), totalGB)
+		} else {
+			a.resolveAlert(s.ID, "traffic")
+		}
+	}
 }
 
 // Mount ONLY on the existing requireJWT() protected group:

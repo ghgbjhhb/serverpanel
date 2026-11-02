@@ -150,6 +150,8 @@ func (a *App) JanitorAutoUpgrade() {
 	}
 	for _, s := range online {
 		if !versionOlderThan(s.AgentVersion, proto.AgentVersion) {
+			// 当前版本已与 Master 目标版本一致：自愈消除历史残留的下发升级告警
+			a.resolveAlertSub(s.ID, "apply", "upgrade")
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(s.OS), "linux") && !strings.Contains(strings.ToLower(s.OS), "linux") {

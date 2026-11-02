@@ -195,10 +195,14 @@ func (a *App) handleListServers(c *gin.Context) {
 		q = q.Where("group_name = ?", g)
 	}
 	q.Find(&list)
+	probes := a.GetLatestProbes()
 	out := make([]Server, 0, len(list))
 	want := c.Query("status")
 	for i := range list {
 		a.fillLive(&list[i], false)
+		if p, ok := probes[list[i].ID]; ok {
+			list[i].Probes = p
+		}
 		if want != "" && list[i].Status != want {
 			continue
 		}
@@ -215,6 +219,10 @@ func (a *App) handleGetServer(c *gin.Context) {
 		return
 	}
 	a.fillLive(&s, true)
+	probes := a.GetLatestProbes()
+	if p, ok := probes[s.ID]; ok {
+		s.Probes = p
+	}
 	c.JSON(200, s)
 }
 
@@ -250,11 +258,40 @@ func (a *App) handlePatchServer(c *gin.Context) {
 	if note, ok := getStr("note"); ok {
 		up["note"] = note
 	}
+	if v, ok := in["traffic_limit_gb"]; ok && v != nil {
+		switch val := v.(type) {
+		case float64:
+			if val >= 0 {
+				up["traffic_limit_gb"] = val
+			}
+		case int:
+			if val >= 0 {
+				up["traffic_limit_gb"] = float64(val)
+			}
+		}
+	}
+	if v, ok := in["traffic_alert_pct"]; ok && v != nil {
+		switch val := v.(type) {
+		case float64:
+			if val >= 10 && val <= 100 {
+				up["traffic_alert_pct"] = int(val)
+			}
+		case int:
+			if val >= 10 && val <= 100 {
+				up["traffic_alert_pct"] = val
+			}
+		}
+	}
 	if len(up) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to update"})
 		return
 	}
 	a.DB.Model(&Server{}).Where("id = ?", c.Param("id")).Updates(up)
+	if _, ok := up["traffic_limit_gb"]; ok {
+		go a.CheckTrafficLimits()
+	} else if _, ok := up["traffic_alert_pct"]; ok {
+		go a.CheckTrafficLimits()
+	}
 	var s Server
 	if err := a.DB.Where("id = ?", c.Param("id")).First(&s).Error; err != nil {
 		c.JSON(404, gin.H{"error": "not found"})

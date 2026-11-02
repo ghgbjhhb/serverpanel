@@ -41,10 +41,10 @@
           <HardDrive :size="20" />
         </div>
         <div class="kpi-info">
-          <div class="kpi-title">历史全网累计流量</div>
-          <div class="kpi-value text-ok">{{ fmtBytes(clusterAllTimeTotal) }}</div>
+          <div class="kpi-title">本月全网总吞吐 (UTC)</div>
+          <div class="kpi-value text-ok">{{ fmtBytes(clusterMonthTotal) }}</div>
           <div class="kpi-desc">
-            <span class="muted">累计下行 {{ fmtBytes(clusterAllTimeRx) }}</span>
+            <span class="muted">历史累计 {{ fmtBytes(clusterAllTimeTotal) }}</span>
           </div>
         </div>
       </div>
@@ -68,14 +68,18 @@
       </div>
 
       <div class="kpi-card">
-        <div class="kpi-icon-wrap info">
+        <div class="kpi-icon-wrap" :class="alertServersCount > 0 ? 'warn' : 'info'">
           <Server :size="20" />
         </div>
         <div class="kpi-info">
-          <div class="kpi-title">流量监控节点</div>
-          <div class="kpi-value text-info">{{ serversWithTrafficCount }} <span class="unit">/ {{ servers.length }} 台</span></div>
+          <div class="kpi-title">流量监控与限额</div>
+          <div class="kpi-value" :class="alertServersCount > 0 ? 'text-warn' : 'text-info'">
+            <span v-if="alertServersCount > 0">{{ alertServersCount }} 台超额/预警</span>
+            <span v-else>{{ serversWithTrafficCount }} <span class="unit">/ {{ servers.length }} 台</span></span>
+          </div>
           <div class="kpi-desc">
-            <span class="muted">全量节点自动接入日频归集</span>
+            <span v-if="alertServersCount > 0" class="text-warn font-medium">请关注超额或预警节点</span>
+            <span v-else class="muted">自动接入月度限额巡检保护</span>
           </div>
         </div>
       </div>
@@ -156,6 +160,36 @@
               <div class="ratio-labels mono">
                 <span class="rx-text">↓ {{ fmtBytes(row.todayRx) }}</span>
                 <span class="tx-text">↑ {{ fmtBytes(row.todayTx) }}</span>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="本月流量 / 限额预警" min-width="210" prop="monthTotal" sortable>
+          <template #default="{ row }">
+            <div class="cap-cell">
+              <div class="cap-meta">
+                <span class="cap-used font-bold mono text-ink">{{ fmtBytes(row.monthTotal) }}</span>
+                <span v-if="row.trafficLimitGB > 0" class="cap-limit muted mono">/ {{ row.trafficLimitGB }} GB</span>
+                <span v-else class="cap-limit muted font-xs">/ 不限额</span>
+                <el-button link type="primary" size="small" style="margin-left: auto;" @click="openCapDialog(row)">
+                  {{ row.trafficLimitGB > 0 ? '调整' : '设置' }}
+                </el-button>
+              </div>
+              <div v-if="row.trafficLimitGB > 0" class="cap-progress-wrap">
+                <el-progress
+                  :percentage="calcCapPercent(row)"
+                  :status="calcCapStatus(row)"
+                  :stroke-width="6"
+                  :show-text="false"
+                />
+                <div class="cap-pct-row font-xs mono">
+                  <span :class="calcCapTextClass(row)">
+                    已用 {{ calcCapPercent(row).toFixed(1) }}%
+                    <span v-if="calcCapPercent(row) >= 100">(已超额)</span>
+                    <span v-else-if="calcCapPercent(row) >= row.trafficAlertPct">(已达{{ row.trafficAlertPct }}%预警线)</span>
+                  </span>
+                </div>
               </div>
             </div>
           </template>
@@ -518,11 +552,55 @@
       style="margin-top: 30px"
     />
   </template>
+
+  <!-- 设置月流量限额与预警弹窗 -->
+  <el-dialog
+    v-model="capDialogShow"
+    :title="`配置月流量限额与预警保护 - ${targetCapRow?.name || targetCapRow?.id || ''}`"
+    width="500px"
+    class="cap-dialog"
+  >
+    <el-form label-position="top">
+      <el-form-item label="月度总流量限额 (GB)">
+        <el-input-number
+          v-model="targetCapForm.limitGB"
+          :min="0"
+          :max="100000"
+          :step="100"
+          controls-position="right"
+          style="width: 100%;"
+        />
+        <div class="muted font-xs" style="margin-top: 4px;">
+          设为 0 表示不限制；大于 0 时启用月度限额保护（计算当月 RX + TX 总吞吐）。
+        </div>
+      </el-form-item>
+
+      <el-form-item label="预警告警阈值 (%)">
+        <el-slider
+          v-model="targetCapForm.alertPct"
+          :min="50"
+          :max="95"
+          :step="5"
+          show-input
+          :disabled="targetCapForm.limitGB <= 0"
+        />
+        <div class="muted font-xs" style="margin-top: 4px;">
+          当本月流量消耗达到限额的 {{ targetCapForm.alertPct }}% 时，自动触发系统告警并通过 Telegram/Bark/飞书/企微推送预警消息。达到 100% 触发严重告警。
+        </div>
+      </el-form-item>
+    </el-form>
+
+    <template #footer>
+      <el-button @click="capDialogShow = false">取消</el-button>
+      <el-button type="primary" :loading="savingCap" @click="saveCapLimit">保存限额设置</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } from "echarts/components";
@@ -580,8 +658,12 @@ interface TrafficSummaryItem {
   day: string;
   today_rx_bytes: string;
   today_tx_bytes: string;
+  month_rx_bytes?: string;
+  month_tx_bytes?: string;
   total_rx_bytes: string;
   total_tx_bytes: string;
+  traffic_limit_gb?: number;
+  traffic_alert_pct?: number;
 }
 
 interface TrafficSummaryResponse {
@@ -636,6 +718,11 @@ const overviewServers = computed(() => {
     const todayRx = Number(sum?.today_rx_bytes || 0);
     const todayTx = Number(sum?.today_tx_bytes || 0);
     const todayTotal = todayRx + todayTx;
+    const monthRx = Number(sum?.month_rx_bytes || 0);
+    const monthTx = Number(sum?.month_tx_bytes || 0);
+    const monthTotal = monthRx + monthTx;
+    const trafficLimitGB = sum?.traffic_limit_gb ?? (s as any).traffic_limit_gb ?? 0;
+    const trafficAlertPct = sum?.traffic_alert_pct || (s as any).traffic_alert_pct || 80;
     const allTimeTotal = Number(sum?.total_rx_bytes || 0) + Number(sum?.total_tx_bytes || 0);
     return {
       id: s.id,
@@ -646,11 +733,71 @@ const overviewServers = computed(() => {
       todayRx,
       todayTx,
       todayTotal,
+      monthRx,
+      monthTx,
+      monthTotal,
+      trafficLimitGB,
+      trafficAlertPct,
       allTimeTotal,
       hasData: !!sum
     };
   });
 });
+
+function calcCapPercent(row: any): number {
+  if (!row.trafficLimitGB || row.trafficLimitGB <= 0) return 0;
+  const limitBytes = row.trafficLimitGB * 1024 * 1024 * 1024;
+  return Math.min(100, (row.monthTotal / limitBytes) * 100);
+}
+
+function calcCapStatus(row: any): "" | "success" | "warning" | "exception" {
+  const pct = calcCapPercent(row);
+  if (pct >= 100) return "exception";
+  if (pct >= (row.trafficAlertPct || 80)) return "warning";
+  return "success";
+}
+
+function calcCapTextClass(row: any): string {
+  const pct = calcCapPercent(row);
+  if (pct >= 100) return "text-bad font-bold";
+  if (pct >= (row.trafficAlertPct || 80)) return "text-warn font-medium";
+  return "text-muted";
+}
+
+const clusterMonthTotal = computed(() => overviewServers.value.reduce((acc, s) => acc + s.monthTotal, 0));
+const alertServersCount = computed(() => overviewServers.value.filter(s => s.trafficLimitGB > 0 && calcCapPercent(s) >= (s.trafficAlertPct || 80)).length);
+
+const capDialogShow = ref(false);
+const savingCap = ref(false);
+const targetCapRow = ref<any>(null);
+const targetCapForm = ref({ limitGB: 0, alertPct: 80 });
+
+function openCapDialog(row: any) {
+  targetCapRow.value = row;
+  targetCapForm.value = {
+    limitGB: row.trafficLimitGB || 0,
+    alertPct: row.trafficAlertPct || 80
+  };
+  capDialogShow.value = true;
+}
+
+async function saveCapLimit() {
+  if (!targetCapRow.value) return;
+  savingCap.value = true;
+  try {
+    await api.patch(`/servers/${targetCapRow.value.id}`, {
+      traffic_limit_gb: targetCapForm.value.limitGB,
+      traffic_alert_pct: targetCapForm.value.alertPct
+    });
+    ElMessage.success("流量限额与预警配置已保存");
+    capDialogShow.value = false;
+    await loadOverview();
+  } catch (e) {
+    ElMessage.error(errMsg(e, "保存流量限额失败"));
+  } finally {
+    savingCap.value = false;
+  }
+}
 
 const filteredOverviewServers = computed(() => {
   const q = overviewFilter.value.trim().toLowerCase();
@@ -1391,6 +1538,42 @@ onUnmounted(() => {
 
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.cap-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cap-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.cap-used {
+  font-size: 13px;
+}
+.cap-limit {
+  font-size: 11px;
+}
+.cap-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cap-pct-row {
+  display: flex;
+  justify-content: flex-start;
+  font-size: 11px;
+}
+.font-xs {
+  font-size: 11px;
+}
+.text-bad {
+  color: var(--bad, #ef4444);
+}
+.text-warn {
+  color: var(--warn, #f59e0b);
+}
 
 @media (max-width: 1100px) {
   .traffic-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }

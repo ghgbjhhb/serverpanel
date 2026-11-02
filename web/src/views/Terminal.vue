@@ -1,14 +1,64 @@
 <template>
-  <div v-if="blocked" class="card"><p>Agent 不在线，无法打开终端。</p><el-button @click="retry">重试</el-button></div>
+  <PageHead v-if="isGlobalView" title="Web 终端" desc="多服务器全功能实时 SSH / PTY 命令行终端">
+    <template #icon><TerminalSquare class="hicon text-brand" /></template>
+    <template #actions>
+      <span class="lbl-srv">目标服务器：</span>
+      <el-select
+        v-model="activeServerId"
+        placeholder="选择服务器"
+        filterable
+        style="width: 230px"
+        @change="onServerChange"
+      >
+        <el-option
+          v-for="s in serverList"
+          :key="s.id"
+          :label="`${s.name || s.hostname || s.id} (${s.status === 'online' ? '在线' : '离线'})`"
+          :value="s.id"
+          :disabled="s.status !== 'online'"
+        />
+      </el-select>
+    </template>
+  </PageHead>
+
+  <div v-if="blocked" class="card">
+    <p>目标服务器未在线或连接异常，无法打开终端。</p>
+    <el-button type="primary" size="small" @click="retry">重试连接</el-button>
+  </div>
   <template v-else>
     <div class="sharebar">
-      <el-button type="primary" plain size="small" :disabled="!shareCap" @click="openShare">临时远程链接</el-button>
-      <span v-if="opened && !shareCap" class="muted">Agent 需升级到 0.6.0+ 启用远程链接</span>
+      <div class="sharebar-left">
+        <el-button type="primary" plain size="small" :disabled="!shareCap" @click="openShare">临时远程链接</el-button>
+        <span v-if="opened && !shareCap" class="muted">需 Agent 0.6.0+</span>
+      </div>
       <div class="term-actions">
+        <!-- 字体缩放控制 -->
+        <div class="font-controls">
+          <button class="t-btn" title="减小字体" @click="adjustFontSize(-1)">A-</button>
+          <span class="t-font-lbl">{{ fontSize }}px</span>
+          <button class="t-btn" title="增大字体" @click="adjustFontSize(1)">A+</button>
+        </div>
+        <el-button size="small" @click="clearTerminal">清屏</el-button>
+        <el-button size="small" @click="retry">重连</el-button>
         <span class="conn-status" :class="{ on: connected }"><span class="dot"></span>{{ connected ? "已连接" : "重连中" }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
       </div>
     </div>
+
+    <!-- 高频常用命令胶囊栏 -->
+    <div class="quick-pills-bar">
+      <span class="qp-label">常用快捷：</span>
+      <button
+        v-for="cmd in QUICK_COMMANDS"
+        :key="cmd.label"
+        class="qp-pill"
+        :title="cmd.cmd"
+        @click="runCmdDirect(cmd.cmd)"
+      >
+        {{ cmd.label }}
+      </button>
+    </div>
+
     <div class="tlayout">
       <div class="term" :class="{ 'term-fullscreen': isFullscreen }">
         <div v-if="isFullscreen" class="fs-exit-bar">
@@ -181,13 +231,14 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
-import { Bot, ChevronDown, ChevronUp, Copy } from "lucide-vue-next";
+import { Bot, ChevronDown, ChevronUp, Copy, TerminalSquare } from "lucide-vue-next";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { api, copyText, errMsg, fmtTime, wsTerminalURL } from "../api";
 import { createShareLink, listShareLinks, revokeShareLink } from "../api";
 import type { ShareLink, ShareLinkCreated } from "../api";
 import type { Server } from "../types";
+import PageHead from "../components/PageHead.vue";
 import "@xterm/xterm/css/xterm.css";
 defineOptions({ name: "ServerTerminal" });
 // 常用命令：本机 localStorage，各机器通用；备注必填方便辨认。
@@ -238,6 +289,66 @@ async function remove(s: Snip) {
 }
 const box = ref<HTMLDivElement>();
 const route = useRoute();
+const serverList = ref<Server[]>([]);
+const activeServerId = ref(localStorage.getItem("last_term_server") || "");
+const isGlobalView = computed(() => !route.params.id);
+const currentServerId = computed(() => (route.params.id as string) || activeServerId.value);
+
+const fontSize = ref(14);
+function adjustFontSize(delta: number) {
+  const next = Math.min(22, Math.max(11, fontSize.value + delta));
+  if (next !== fontSize.value) {
+    fontSize.value = next;
+    if (term) {
+      term.options.fontSize = next;
+      sendResize();
+    }
+  }
+}
+
+function clearTerminal() {
+  if (term) {
+    term.clear();
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ op: "input", data: "\x0c" }));
+    }
+  }
+}
+
+const QUICK_COMMANDS = [
+  { label: "htop", cmd: "htop" },
+  { label: "docker ps", cmd: "docker ps" },
+  { label: "df -h", cmd: "df -h" },
+  { label: "free -m", cmd: "free -m" },
+  { label: "ss -tulpn", cmd: "ss -tulpn" },
+  { label: "公网IP", cmd: "curl -s ifconfig.me && echo" },
+  { label: "BBR状态", cmd: "sysctl net.ipv4.tcp_congestion_control" },
+  { label: "清理缓存", cmd: "sync; echo 3 > /proc/sys/vm/drop_caches && echo '缓存已清理'" },
+];
+
+function runCmdDirect(cmd: string) {
+  run({ id: "q", name: cmd, cmd });
+}
+
+async function onServerChange(newId: string) {
+  if (!newId) return;
+  activeServerId.value = newId;
+  localStorage.setItem("last_term_server", newId);
+  closeConn();
+  opened = false;
+  blocked.value = false;
+  if (term) term.reset();
+  await open();
+}
+
+function retry() {
+  blocked.value = false;
+  opened = false;
+  closeConn();
+  if (term) term.reset();
+  void open();
+}
+
 const blocked = ref(false);
 const connected = ref(false);
 const isFullscreen = ref(false);
@@ -317,22 +428,44 @@ function waitOpen(ms: number): Promise<boolean> {
   });
 }
 async function open() {
+  if (isGlobalView.value && !serverList.value.length) {
+    try {
+      const { data } = await api.get<{ items: Server[] }>("/servers");
+      serverList.value = data.items || [];
+      if (!activeServerId.value || !serverList.value.some(s => s.id === activeServerId.value)) {
+        const first = serverList.value.find(s => s.status === "online");
+        if (first) {
+          activeServerId.value = first.id;
+          localStorage.setItem("last_term_server", first.id);
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const sid = currentServerId.value;
+  if (!sid) {
+    blocked.value = true;
+    return;
+  }
+
   if (opened) return;
   opened = true;
   try {
-    const { data } = await api.get(`/servers/${route.params.id}`);
+    const { data } = await api.get(`/servers/${sid}`);
     serverInfo.value = data;
     if (data.status !== "online") { blocked.value = true; return; }
     shareCap.value = !!data.capabilities?.exec_stream;
   } catch { blocked.value = true; return; }
   await nextTick();
-  term = new Terminal({ cursorBlink: true, fontSize: 14 });
-  fit = new FitAddon();
-  term.loadAddon(fit);
-  term.open(box.value!);
-  fit.fit();
+  if (!term) {
+    term = new Terminal({ cursorBlink: true, fontSize: fontSize.value });
+    fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(box.value!);
+  }
+  fit?.fit();
   // 输入监听全生命周期只注册一次：每次重连都 onData 会叠加监听，一键变多键。
-  if (!dataDisp) {
+  if (!dataDisp && term) {
     dataDisp = term.onData((d) => {
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         bufferInput(d);
@@ -348,7 +481,7 @@ async function open() {
   window.addEventListener("keydown", onKeyDown);
   // 侧栏折叠/抽屉打开只改变容器宽度、不触发 window.resize：用 RO 监听
   // 终端外壳尺寸，避免 PTY 列数与服务端不一致（输出换行错位）。
-  if (typeof ResizeObserver !== "undefined" && box.value) {
+  if (typeof ResizeObserver !== "undefined" && box.value && !ro) {
     ro = new ResizeObserver(() => sendResize());
     ro.observe(box.value);
   }
@@ -367,7 +500,7 @@ function connect() {
 async function openSocket(session: string, mySeq: number) {
   let url: string;
   try {
-    url = await wsTerminalURL(route.params.id as string, session);
+    url = await wsTerminalURL(currentServerId.value, session);
   } catch {
     if (mySeq === connSeq && term) term.writeln("\r\n\x1b[31m── 鉴权失败，请刷新页面重试 ──\x1b[0m");
     return;
@@ -400,11 +533,6 @@ async function openSocket(session: string, mySeq: number) {
   };
   term?.writeln("connecting to agent PTY ...");
 }
-function retry() {
-  blocked.value = false;
-  opened = false;
-  open();
-}
 // 远程链接：给 AI 的临时命令执行入口（share token，有效期+次数+可撤销）。
 // shareCap 老 Agent（<0.6.0）不懂 exec_stream，按钮禁用并提示升级。
 const shareCap = ref(true);
@@ -420,7 +548,7 @@ const aiGuide = computed(() => {
   const r = shareResult.value;
   if (!r) return "";
   const srv = serverInfo.value;
-  const srvName = srv?.name || (route.params.id as string);
+  const srvName = srv?.name || currentServerId.value;
   const srvIP = srv?.ipv4 || srv?.hostname || "";
   const maxUsesStr = r.max_uses === 0 ? "不限次数" : `${r.max_uses} 次`;
   const expireStr = fmtTime(r.expires_at);
@@ -450,7 +578,7 @@ const aiGuide = computed(() => {
     `- 请求方法：GET`,
     `- 作用说明：在下发任务前探测当前 Token 是否有效以及剩余可用次数。`,
     `- 响应格式 (JSON)：`,
-    `  {"server_id":"${route.params.id}","server_name":"${srvName}","expires_at":"${r.expires_at}","uses_left":${r.max_uses === 0 ? -1 : r.max_uses}}`,
+    `  {"server_id":"${currentServerId.value}","server_name":"${srvName}","expires_at":"${r.expires_at}","uses_left":${r.max_uses === 0 ? -1 : r.max_uses}}`,
     `  (注: uses_left 为 -1 表示不限次数；若返回 HTTP 404 或 401 表示该授权已过期、用尽或被撤销，请立即停止请求并向用户汇报)`,
     ``,
     `#### 2. 命令执行接口 (POST - SSE 流式响应)`,
@@ -514,7 +642,7 @@ async function openShare() {
   showShare.value = true;
   if (!serverInfo.value) {
     try {
-      const { data } = await api.get(`/servers/${route.params.id}`);
+      const { data } = await api.get(`/servers/${currentServerId.value}`);
       serverInfo.value = data;
     } catch { /* ignore */ }
   }
@@ -523,7 +651,7 @@ async function openShare() {
 
 async function loadShares() {
   try {
-    shareLinks.value = await listShareLinks(route.params.id as string);
+    shareLinks.value = await listShareLinks(currentServerId.value);
   } catch { /* ignore */ }
 }
 
@@ -532,7 +660,7 @@ async function createShare() {
   if (!ttl || ttl < 60 || ttl > 86400) { ElMessage.warning("有效期填 60~86400 秒"); return; }
   creating.value = true;
   try {
-    shareResult.value = await createShareLink(route.params.id as string, {
+    shareResult.value = await createShareLink(currentServerId.value, {
       label: shareForm.value.label.trim(), ttl_seconds: ttl, max_uses: shareForm.value.maxUses || 0,
     });
     void loadShares();
@@ -564,7 +692,7 @@ async function revokeShare(row: ShareLink) {
     await ElMessageBox.confirm(`撤销远程链接「${row.label || row.id}」？AI 将立即无法使用。`, "确认撤销", { type: "warning", confirmButtonText: "撤销", cancelButtonText: "取消" });
   } catch { return; }
   try {
-    await revokeShareLink(route.params.id as string, row.id);
+    await revokeShareLink(currentServerId.value, row.id);
     ElMessage.success("已撤销");
     void loadShares();
   } catch (e) {
@@ -780,6 +908,74 @@ onUnmounted(() => {
 .scmd { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 4px; }
 .sops { display: flex; gap: 2px; }
 .mono { font-family: monospace; }
+.lbl-srv { font-size: 13px; color: var(--ink-2); font-weight: 500; }
+.font-controls {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  overflow: hidden;
+  height: 28px;
+}
+.t-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0 8px;
+  height: 100%;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-2);
+  transition: all 0.15s ease;
+}
+.t-btn:hover {
+  background: var(--bg-hover);
+  color: var(--brand);
+}
+.t-font-lbl {
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 0 4px;
+  min-width: 32px;
+  text-align: center;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+.quick-pills-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.qp-label {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.qp-pill {
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--ink-2);
+  border-radius: 14px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-family: monospace;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.qp-pill:hover {
+  border-color: var(--brand);
+  background: var(--brand-bg);
+  color: var(--brand);
+  transform: translateY(-1px);
+}
 @media (max-width: 900px) {
   .tlayout { flex-direction: column; }
   .snips { width: auto; max-height: none; }

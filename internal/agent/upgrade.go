@@ -130,7 +130,14 @@ func secureUpgradePath(path string, directory bool) error {
 }
 
 func (m *upgradeManager) command(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	timeout := 45 * time.Second
+	for _, a := range args {
+		if a == "daemon-reload" {
+			timeout = 90 * time.Second
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	b, err := m.run(ctx, "systemctl", args...)
 	if err != nil {
@@ -410,7 +417,8 @@ func (m *upgradeManager) apply(binURL, expected string) error {
 		return e
 	}
 	if oldHash == got {
-		return fmt.Errorf("already running requested binary")
+		// 目标二进制与当前正在运行的二进制一致：属于幂等就绪状态，返回成功（无报错），避免误报告警
+		return nil
 	}
 	if e = copyUpgradeFile(m.exe, filepath.Join(m.dir, "previous"), 0700); e != nil {
 		return e
@@ -455,8 +463,17 @@ func (m *upgradeManager) arm(s upgradeState) error {
 			return e
 		}
 	}
-	if _, e = m.command("daemon-reload"); e != nil {
-		return e
+	// daemon-reload 支持重试 1 次（应对慢 IO 或偶发锁竞争）
+	var reloadErr error
+	for retry := 0; retry < 2; retry++ {
+		_, reloadErr = m.command("daemon-reload")
+		if reloadErr == nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if reloadErr != nil {
+		return reloadErr
 	}
 	if _, e = m.command("enable", rollbackUnit+".timer"); e != nil {
 		return e

@@ -2,6 +2,7 @@
   <PageHead title="维护设置" desc="每日快照、异地备份与告警通道配置">
     <template #actions>
       <el-button :disabled="loading" @click="load">刷新</el-button>
+      <el-button :loading="testingNotify" :disabled="loading || !ready" @click="testNotification('all')">测试通知通道</el-button>
       <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存设置</el-button>
     </template>
   </PageHead>
@@ -33,23 +34,68 @@
       <p class="muted">上次推送：<template v-if="offsiteLastAt">{{ fmtTime(offsiteLastAt) }} · </template><template v-if="offsiteLastAt !== null">{{ offsiteLastOk ? '成功' : '失败' }}</template><template v-else>尚未推送</template></p>
     </div>
     <div class="card">
-      <h3>通知通道（触发与恢复）</h3>
-      <el-form label-width="140px">
-        <el-form-item label="Webhook 通道"><el-switch v-model="cfg.webhook_enabled" /></el-form-item>
-        <el-form-item label="Webhook URL"><el-input v-model="secrets.webhook_url" type="password" autocomplete="new-password" :placeholder="webhookConfigured ? '已配置；留空保留' : 'http(s) 接收地址'" /><el-checkbox v-model="secrets.clear_webhook">清除</el-checkbox></el-form-item>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">通知通道（触发与恢复）</h3>
+        <el-button size="small" :loading="testingNotify" :disabled="!ready" @click="testNotification('all')">测试已配置通道</el-button>
+      </div>
+      <el-form label-width="160px">
+        <!-- Webhook -->
+        <el-form-item label="通用 Webhook"><el-switch v-model="cfg.webhook_enabled" /></el-form-item>
+        <el-form-item label="Webhook URL">
+          <el-input v-model="secrets.webhook_url" type="password" autocomplete="new-password" :placeholder="webhookConfigured ? '已配置；留空保留' : 'http(s) 接收地址'" />
+          <el-checkbox v-model="secrets.clear_webhook">清除</el-checkbox>
+        </el-form-item>
+
+        <el-divider />
+
+        <!-- Telegram -->
         <el-form-item label="Telegram 通道"><el-switch v-model="cfg.telegram_enabled" /></el-form-item>
-        <el-form-item label="Bot Token"><el-input v-model="secrets.telegram_token" type="password" autocomplete="new-password" :placeholder="tokenConfigured ? '已配置；留空保留' : 'Telegram Bot Token'" /><el-checkbox v-model="secrets.clear_telegram_token">清除</el-checkbox></el-form-item>
-        <el-form-item label="Chat ID"><el-input v-model="secrets.telegram_chat_id" type="password" autocomplete="new-password" :placeholder="chatConfigured ? '已配置；留空保留' : '接收消息的 Chat ID'" /><el-checkbox v-model="secrets.clear_telegram_chat">清除</el-checkbox></el-form-item>
+        <el-form-item label="Bot Token">
+          <el-input v-model="secrets.telegram_token" type="password" autocomplete="new-password" :placeholder="tokenConfigured ? '已配置；留空保留' : 'Telegram Bot Token'" />
+          <el-checkbox v-model="secrets.clear_telegram_token">清除</el-checkbox>
+        </el-form-item>
+        <el-form-item label="Chat ID">
+          <el-input v-model="secrets.telegram_chat_id" type="password" autocomplete="new-password" :placeholder="chatConfigured ? '已配置；留空保留' : '接收消息的 Chat ID'" />
+          <el-checkbox v-model="secrets.clear_telegram_chat">清除</el-checkbox>
+        </el-form-item>
+
+        <el-divider />
+
+        <!-- Bark (iOS 极简推送) -->
+        <el-form-item label="Bark 通道 (iOS)"><el-switch v-model="cfg.bark_enabled" /></el-form-item>
+        <el-form-item label="Bark URL">
+          <el-input v-model="secrets.bark_url" type="password" autocomplete="new-password" :placeholder="barkConfigured ? '已配置；留空保留' : '如 https://api.day.app/YOUR_KEY/'" />
+          <el-checkbox v-model="secrets.clear_bark">清除</el-checkbox>
+        </el-form-item>
+
+        <el-divider />
+
+        <!-- 飞书机器人 -->
+        <el-form-item label="飞书自定义机器人"><el-switch v-model="cfg.feishu_enabled" /></el-form-item>
+        <el-form-item label="飞书 Webhook URL">
+          <el-input v-model="secrets.feishu_url" type="password" autocomplete="new-password" :placeholder="feishuConfigured ? '已配置；留空保留' : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'" />
+          <el-checkbox v-model="secrets.clear_feishu">清除</el-checkbox>
+        </el-form-item>
+
+        <el-divider />
+
+        <!-- 企业微信机器人 -->
+        <el-form-item label="企业微信群机器人"><el-switch v-model="cfg.wecom_enabled" /></el-form-item>
+        <el-form-item label="企微 Webhook URL">
+          <el-input v-model="secrets.wecom_url" type="password" autocomplete="new-password" :placeholder="wecomConfigured ? '已配置；留空保留' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'" />
+          <el-checkbox v-model="secrets.clear_wecom">清除</el-checkbox>
+        </el-form-item>
       </el-form>
     </div>
     <div class="card">
-      <h3>Master 本地自监控</h3>
-      <el-form label-width="140px">
+      <h3>Master 本地自监控与抑制</h3>
+      <el-form label-width="160px">
         <el-form-item label="证书提前预警天数"><el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" /></el-form-item>
         <el-form-item label="Master 磁盘阈值 %"><el-input-number v-model="cfg.master_disk_warn" :min="1" :max="100" /></el-form-item>
       </el-form>
       <p class="muted">证书状态：{{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
       <p class="muted">数据磁盘：<code>{{ health.disk_path }}</code> · 已用 {{ health.disk_percent == null ? '无法读取' : health.disk_percent.toFixed(1) + '%' }}</p>
+      <p class="muted">雪崩抑制已启用：单周期失联 ≥3 台节点时，自动合并为 1 条集群告警，抑制消息轰炸。</p>
     </div>
     <div class="card">
       <h3>最近通知记录</h3>
@@ -68,34 +114,103 @@ import { onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api, errMsg, fmtTime } from '../api';
 import PageHead from '../components/PageHead.vue';
-const cfg = ref({ auto_backup_enabled:false, backup_time:'03:00', backup_keep:7, last_backup_day:'', webhook_enabled:false, telegram_enabled:false, cert_warn_days:30, master_disk_warn:90, offsite_enabled:false });
-const emptySecrets = () => ({ webhook_url:'', telegram_token:'', telegram_chat_id:'', offsite_target:'', clear_webhook:false, clear_telegram_token:false, clear_telegram_chat:false, clear_offsite_target:false });
+
+const cfg = ref({
+  auto_backup_enabled: false,
+  backup_time: '03:00',
+  backup_keep: 7,
+  last_backup_day: '',
+  webhook_enabled: false,
+  telegram_enabled: false,
+  bark_enabled: false,
+  feishu_enabled: false,
+  wecom_enabled: false,
+  cert_warn_days: 30,
+  master_disk_warn: 90,
+  offsite_enabled: false
+});
+
+const emptySecrets = () => ({
+  webhook_url: '',
+  telegram_token: '',
+  telegram_chat_id: '',
+  bark_url: '',
+  feishu_url: '',
+  wecom_url: '',
+  offsite_target: '',
+  clear_webhook: false,
+  clear_telegram_token: false,
+  clear_telegram_chat: false,
+  clear_bark: false,
+  clear_feishu: false,
+  clear_wecom: false,
+  clear_offsite_target: false
+});
+
 const secrets = ref(emptySecrets());
-const loading = ref(false), saving = ref(false), ready = ref(false), error = ref(''), timezone = ref('');
+const loading = ref(false), saving = ref(false), testingNotify = ref(false), ready = ref(false), error = ref(''), timezone = ref('');
 const webhookConfigured = ref(false), tokenConfigured = ref(false), chatConfigured = ref(false);
+const barkConfigured = ref(false), feishuConfigured = ref(false), wecomConfigured = ref(false);
 const offsiteConfigured = ref(false), offsiteAvailable = ref(false), offsiteLastOk = ref(false), offsiteLastAt = ref<string | null>(null);
 const health = ref<{cert_path:string;cert_state:string;cert_expires:string|null;cert_days:number;disk_path:string;disk_percent:number|null}>({cert_path:'',cert_state:'',cert_expires:null,cert_days:0,disk_path:'',disk_percent:null});
 const logs = ref<{id:number;channel:string;event_id:number;event_status:string;success:boolean;created_at:string}[]>([]);
 const certStates:Record<string,string> = { not_configured:'未配置', unreadable:'无法读取', invalid:'证书格式无效', valid:'有效', expired:'已过期', not_yet_valid:'尚未生效' };
+
 async function load() {
   loading.value = true; error.value = ''; ready.value = false;
   try {
     const { data } = await api.get('/maintenance');
-    cfg.value = data.config; health.value = data.status; timezone.value = data.timezone;
-    webhookConfigured.value = data.webhook_configured; tokenConfigured.value = data.telegram_token_configured; chatConfigured.value = data.telegram_chat_configured;
-    offsiteConfigured.value = !!data.offsite_configured; offsiteAvailable.value = !!data.offsite_available;
-    offsiteLastOk.value = !!data.offsite_last_ok; offsiteLastAt.value = data.offsite_last_at ?? null;
-    secrets.value = emptySecrets(); ready.value = true;
-    const result = await api.get('/maintenance/notifications'); logs.value = result.data.items || [];
-  } catch (e) { error.value = errMsg(e, '维护模块未接入或状态加载失败'); }
-  finally { loading.value = false; }
+    cfg.value = { ...cfg.value, ...data.config };
+    health.value = data.status;
+    timezone.value = data.timezone;
+    webhookConfigured.value = !!data.webhook_configured;
+    tokenConfigured.value = !!data.telegram_token_configured;
+    chatConfigured.value = !!data.telegram_chat_configured;
+    barkConfigured.value = !!data.bark_configured;
+    feishuConfigured.value = !!data.feishu_configured;
+    wecomConfigured.value = !!data.wecom_configured;
+    offsiteConfigured.value = !!data.offsite_configured;
+    offsiteAvailable.value = !!data.offsite_available;
+    offsiteLastOk.value = !!data.offsite_last_ok;
+    offsiteLastAt.value = data.offsite_last_at ?? null;
+    secrets.value = emptySecrets();
+    ready.value = true;
+    const result = await api.get('/maintenance/notifications');
+    logs.value = result.data.items || [];
+  } catch (e) {
+    error.value = errMsg(e, '维护模块未接入或状态加载失败');
+  } finally {
+    loading.value = false;
+  }
 }
+
 async function save() {
   saving.value = true;
-  try { await api.put('/maintenance', { ...cfg.value, ...secrets.value }); ElMessage.success('设置已保存，未发送测试通知'); await load(); }
-  catch (e) { ElMessage.error(errMsg(e, '保存失败')); }
-  finally { saving.value = false; }
+  try {
+    await api.put('/maintenance', { ...cfg.value, ...secrets.value });
+    ElMessage.success('维护设置已成功保存');
+    await load();
+  } catch (e) {
+    ElMessage.error(errMsg(e, '保存失败'));
+  } finally {
+    saving.value = false;
+  }
 }
+
+async function testNotification(channel: string = 'all') {
+  testingNotify.value = true;
+  try {
+    const res = await api.post('/maintenance/test-notify', { channel });
+    ElMessage.success(res.data?.message || '测试通知已投递，请在接收端查看');
+    const result = await api.get('/maintenance/notifications');
+    logs.value = result.data.items || [];
+  } catch (e) {
+    ElMessage.error(errMsg(e, '测试通知投递失败，请检查通道配置'));
+  } finally {
+    testingNotify.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 <style scoped>

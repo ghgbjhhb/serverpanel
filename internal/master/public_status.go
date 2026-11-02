@@ -1,0 +1,221 @@
+package master
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/example/server-panel/internal/proto"
+	"github.com/gin-gonic/gin"
+)
+
+// GetLatestProbes 快速读取近 15 分钟内所有机器的三网最新探测（电信/联通/移动）
+func (a *App) GetLatestProbes() map[string]map[string]ProbeSummary {
+	since := time.Now().Add(-15 * time.Minute)
+	var rows []NetworkProbeSample
+	a.DB.Where("sampled_at >= ?", since).Order("sampled_at desc").Find(&rows)
+	res := make(map[string]map[string]ProbeSummary)
+	for _, r := range rows {
+		if res[r.ServerID] == nil {
+			res[r.ServerID] = make(map[string]ProbeSummary)
+		}
+		if _, exists := res[r.ServerID][r.Carrier]; !exists {
+			loss := 0.0
+			if r.Sent > 0 {
+				loss = float64(r.Sent-r.Received) * 100.0 / float64(r.Sent)
+			}
+			res[r.ServerID][r.Carrier] = ProbeSummary{
+				LatencyMS:   math.Round(r.LatencyMS*10) / 10,
+				LossPercent: math.Round(loss*10) / 10,
+			}
+		}
+	}
+	return res
+}
+
+type PublicServerItem struct {
+	ID            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	Group         string                  `json:"group"`
+	Region        string                  `json:"region"`
+	Flag          string                  `json:"flag"`
+	Status        string                  `json:"status"`
+	OS            string                  `json:"os"`
+	Arch          string                  `json:"arch"`
+	CPUUsage      float64                 `json:"cpu_usage"`
+	MemUsed       uint64                  `json:"mem_used"`
+	MemTotal      uint64                  `json:"mem_total"`
+	MemPercent    float64                 `json:"mem_percent"`
+	DiskUsage     float64                 `json:"disk_usage"`
+	NetRxBps      uint64                  `json:"net_rx_bps"`
+	NetTxBps      uint64                  `json:"net_tx_bps"`
+	NetTotalRx    uint64                  `json:"net_total_rx"`
+	NetTotalTx    uint64                  `json:"net_total_tx"`
+	BootTime      uint64                  `json:"boot_time"`
+	LastHeartbeat *time.Time              `json:"last_heartbeat"`
+	Probes        map[string]ProbeSummary `json:"probes,omitempty"`
+}
+
+type PublicClusterStats struct {
+	TotalServers     int       `json:"total_servers"`
+	OnlineServers    int       `json:"online_servers"`
+	OfflineServers   int       `json:"offline_servers"`
+	ClusterUptimePct float64   `json:"cluster_uptime_pct"`
+	ClusterRxBps     uint64    `json:"cluster_rx_bps"`
+	ClusterTxBps     uint64    `json:"cluster_tx_bps"`
+	AvgTelecomMs     float64   `json:"avg_telecom_ms"`
+	AvgUnicomMs      float64   `json:"avg_unicom_ms"`
+	AvgMobileMs      float64   `json:"avg_mobile_ms"`
+	HealthStatus     string    `json:"health_status"` // "operational", "degraded", "critical"
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+func detectFlagAndRegion(name, note, group string) (string, string) {
+	text := strings.ToLower(name + " " + note + " " + group)
+	if strings.Contains(text, "hk") || strings.Contains(text, "香港") || strings.Contains(text, "hongkong") {
+		return "🇭🇰", "中国香港"
+	}
+	if strings.Contains(text, "美") || strings.Contains(text, "us") || strings.Contains(text, "usa") || strings.Contains(text, "cn2") || strings.Contains(text, "joy") {
+		return "🇺🇸", "美国"
+	}
+	if strings.Contains(text, "英") || strings.Contains(text, "uk") || strings.Contains(text, "london") {
+		return "🇬🇧", "英国"
+	}
+	if strings.Contains(text, "新") || strings.Contains(text, "sg") || strings.Contains(text, "singapore") || strings.Contains(text, "新加坡") {
+		return "🇸🇬", "新加坡"
+	}
+	if strings.Contains(text, "日") || strings.Contains(text, "jp") || strings.Contains(text, "japan") || strings.Contains(text, "tokyo") {
+		return "🇯🇵", "日本"
+	}
+	if strings.Contains(text, "韩") || strings.Contains(text, "kr") || strings.Contains(text, "korea") || strings.Contains(text, "seoul") {
+		return "🇰🇷", "韩国"
+	}
+	if strings.Contains(text, "德") || strings.Contains(text, "de") || strings.Contains(text, "germany") || strings.Contains(text, "frankfurt") {
+		return "🇩🇪", "德国"
+	}
+	if strings.Contains(text, "加") || strings.Contains(text, "ca") || strings.Contains(text, "canada") {
+		return "🇨🇦", "加拿大"
+	}
+	if strings.Contains(text, "国内") || strings.Contains(text, "北京") || strings.Contains(text, "上海") || strings.Contains(text, "广州") || strings.Contains(text, "深圳") || strings.Contains(text, "9929") || strings.Contains(text, "929") {
+		return "🇨🇳", "中国大陆"
+	}
+	return "🌐", "全球节点"
+}
+
+// handlePublicStatus 提供免登录的集群公共状态大屏数据（脱敏，安全）
+func (a *App) handlePublicStatus(c *gin.Context) {
+	var servers []Server
+	if err := a.DB.Order("created_at desc").Find(&servers).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db query failed"})
+		return
+	}
+
+	probes := a.GetLatestProbes()
+	items := make([]PublicServerItem, 0, len(servers))
+	onlineCount := 0
+	var totalRxBps, totalTxBps uint64
+	var sumCT, sumCU, sumCM float64
+	var countCT, countCU, countCM int
+
+	for i := range servers {
+		a.fillLive(&servers[i], false)
+		flag, region := detectFlagAndRegion(servers[i].Name, servers[i].Note, servers[i].Group)
+		item := PublicServerItem{
+			ID:            servers[i].ID,
+			Name:          servers[i].Name,
+			Group:         servers[i].Group,
+			Region:        region,
+			Flag:          flag,
+			Status:        servers[i].Status,
+			OS:            servers[i].OS,
+			Arch:          servers[i].Arch,
+			BootTime:      servers[i].BootTime,
+			LastHeartbeat: servers[i].LastHeartbeat,
+		}
+
+		if servers[i].Status == "online" {
+			onlineCount++
+			if len(servers[i].LastMetricsView) > 0 {
+				var m proto.MetricsPayload
+				if err := json.Unmarshal(servers[i].LastMetricsView, &m); err == nil {
+					item.CPUUsage = math.Round(m.CPUUsage*10) / 10
+					item.MemUsed = m.MemUsed
+					item.MemTotal = m.MemTotal
+					if m.MemTotal > 0 {
+						item.MemPercent = math.Round(float64(m.MemUsed)/float64(m.MemTotal)*1000) / 10
+					}
+					item.DiskUsage = math.Round(proto.DiskUsage(m.Disks, true)*10) / 10
+					item.NetRxBps = m.NetRxBps
+					item.NetTxBps = m.NetTxBps
+					item.NetTotalRx = m.NetTotalRx
+					item.NetTotalTx = m.NetTotalTx
+					totalRxBps += m.NetRxBps
+					totalTxBps += m.NetTxBps
+				}
+			}
+		}
+
+		if p, ok := probes[servers[i].ID]; ok {
+			item.Probes = p
+			if ct, has := p["telecom"]; has && ct.LatencyMS > 0 {
+				sumCT += ct.LatencyMS
+				countCT++
+			}
+			if cu, has := p["unicom"]; has && cu.LatencyMS > 0 {
+				sumCU += cu.LatencyMS
+				countCU++
+			}
+			if cm, has := p["mobile"]; has && cm.LatencyMS > 0 {
+				sumCM += cm.LatencyMS
+				countCM++
+			}
+		}
+
+		items = append(items, item)
+	}
+
+	total := len(servers)
+	offlineCount := total - onlineCount
+	uptimePct := 100.0
+	if total > 0 {
+		uptimePct = float64(onlineCount) / float64(total) * 100.0
+	}
+
+	health := "operational"
+	if offlineCount > 0 && offlineCount < 3 {
+		health = "degraded"
+	} else if offlineCount >= 3 {
+		health = "critical"
+	}
+
+	var avgCT, avgCU, avgCM float64
+	if countCT > 0 {
+		avgCT = math.Round(sumCT/float64(countCT)*10) / 10
+	}
+	if countCU > 0 {
+		avgCU = math.Round(sumCU/float64(countCU)*10) / 10
+	}
+	if countCM > 0 {
+		avgCM = math.Round(sumCM/float64(countCM)*10) / 10
+	}
+
+	stats := PublicClusterStats{
+		TotalServers:     total,
+		OnlineServers:    onlineCount,
+		OfflineServers:   offlineCount,
+		ClusterUptimePct: math.Round(uptimePct*100) / 100,
+		ClusterRxBps:     totalRxBps,
+		ClusterTxBps:     totalTxBps,
+		AvgTelecomMs:     avgCT,
+		AvgUnicomMs:      avgCU,
+		AvgMobileMs:      avgCM,
+		HealthStatus:     health,
+		UpdatedAt:        time.Now(),
+	}
+
+	c.JSON(200, gin.H{
+		"cluster": stats,
+		"servers": items,
+	})
+}

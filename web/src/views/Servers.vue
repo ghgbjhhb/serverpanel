@@ -30,6 +30,9 @@
         </el-button>
       </div>
       <div class="batch-actions">
+        <el-button type="success" size="small" @click="openBatchExecDialog">
+          <Play :size="14" style="margin-right: 4px" />批量命令执行
+        </el-button>
         <el-button type="primary" size="small" @click="openBatchShareDialog">
           <Terminal :size="14" style="margin-right: 4px" />批量导出 AI 终端链接
         </el-button>
@@ -129,6 +132,203 @@
       <el-button @click="renShow = false">取消</el-button>
       <el-button type="primary" :loading="renBusy" @click="confirmRename">保存</el-button>
     </template>
+  </el-dialog>
+
+  <!-- 批量命令并发执行弹窗 (Fleet Batch Exec) -->
+  <el-dialog
+    v-model="batchExecShow"
+    title="集群批量命令并发执行 (Fleet Batch Exec)"
+    width="840px"
+    class="batch-exec-dialog"
+    :close-on-click-modal="false"
+  >
+    <!-- 头部机器概况 -->
+    <div class="exec-head-card">
+      <div class="exec-stats">
+        <span>目标节点：共 <b>{{ selectedServers.length }}</b> 台</span>
+        <el-tag size="small" type="success" style="margin-left: 8px;">
+          {{ batchExecOnlineServers.length }} 台在线可执行
+        </el-tag>
+        <el-tag v-if="selectedOfflineCount > 0" size="small" type="info" style="margin-left: 6px;">
+          {{ selectedOfflineCount }} 台离线将跳过
+        </el-tag>
+      </div>
+      <div class="exec-server-tags">
+        <span
+          v-for="s in selectedServers"
+          :key="s.id"
+          class="server-pill"
+          :class="{ online: s.status === 'online', offline: s.status !== 'online' }"
+        >
+          <span class="pill-dot"></span>
+          {{ s.name || s.hostname || s.id }}
+        </span>
+      </div>
+    </div>
+
+    <!-- 脚本配置区域 -->
+    <el-form label-position="top" style="margin-top: 14px;">
+      <el-form-item>
+        <template #label>
+          <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+            <span>常用快捷预置命令</span>
+            <div style="display:flex; gap: 8px;">
+              <el-button link type="primary" size="small" @click="openSaveBookmarkDialog">
+                ⭐ 存为常用脚本
+              </el-button>
+              <el-button v-if="customScripts.length" link size="small" @click="manageBookmarksShow = true">
+                管理自定义 ({{ customScripts.length }})
+              </el-button>
+            </div>
+          </div>
+        </template>
+        <el-select
+          v-model="batchExecPreset"
+          placeholder="从常用脚本库选择，或在下方直接编写 Bash 命令…"
+          clearable
+          style="width: 100%"
+          @change="onBatchExecPresetChange"
+        >
+          <el-option-group v-if="customScripts.length" label="⭐ 我的自定义常用脚本">
+            <el-option
+              v-for="cs in customScripts"
+              :key="cs.id"
+              :label="`⭐ ${cs.name}`"
+              :value="cs.script"
+            />
+          </el-option-group>
+          <el-option-group label="📊 系统体检与资源分析">
+            <el-option label="常用综合体检 (系统内核 / 运行时间 / 磁盘分区 / 内存余量)" value="uname -a && echo '--- UPTIME ---' && uptime && echo '--- DISK ---' && df -h / && echo '--- MEMORY ---' && free -m" />
+            <el-option label="系统负载与高 CPU 消耗进程 Top 6" value="uptime && echo '--- TOP PROCESSES ---' && ps aux --sort=-%cpu | head -n 7" />
+            <el-option label="TCP BBR 拥塞控制与队列规则检查" value="sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc" />
+          </el-option-group>
+          <el-option-group label="🐳 Docker 容器运维">
+            <el-option label="Docker 容器运行清单与端口映射" value="docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'" />
+            <el-option label="清理未使用的 Docker 镜像、容器与构建缓存" value="docker system prune -f" />
+          </el-option-group>
+          <el-option-group label="🌐 网络诊断与出口测速">
+            <el-option label="三网公网出口 IPv4 探测与测速" value="curl -s4m 5 https://api.ipify.org && echo '' && curl -s4m 5 -o /dev/null -w '测速耗时: %{time_total}s 速度: %{speed_download}B/s\n' https://speed.hetzner.de/100MB.bin" />
+          </el-option-group>
+          <el-option-group label="🧹 垃圾清理与维护">
+            <el-option label="清理 apt/yum 软件包缓存与 3 天前日志" value="apt-get clean 2>/dev/null || yum clean all 2>/dev/null; journalctl --vacuum-time=3d 2>/dev/null; echo 'Cleanup done.'" />
+          </el-option-group>
+        </el-select>
+      </el-form-item>
+
+      <el-form-item label="Bash 执行脚本 (每台服务器 root 独立并发执行)">
+        <el-input
+          v-model="batchExecScript"
+          type="textarea"
+          :rows="4"
+          placeholder="请输入需要并发下发的 Shell 脚本，例如：uptime && df -h /"
+          class="exec-textarea"
+          spellcheck="false"
+        />
+      </el-form-item>
+
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; align-items:center; gap: 8px;">
+          <span class="muted" style="font-size: 13px;">单机等待超时：</span>
+          <el-radio-group v-model="batchExecTimeout" size="small">
+            <el-radio-button :label="15">15 秒</el-radio-button>
+            <el-radio-button :label="30">30 秒</el-radio-button>
+            <el-radio-button :label="60">60 秒</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div style="display:flex; gap: 10px;">
+          <el-button
+            type="primary"
+            :loading="batchExecRunning"
+            :disabled="!batchExecScript.trim() || batchExecOnlineServers.length === 0"
+            @click="runFleetBatchExec"
+          >
+            <Play :size="14" style="margin-right: 4px;" />
+            {{ batchExecRunning ? '并发执行中…' : '立即并发下发全部在线节点' }}
+          </el-button>
+        </div>
+      </div>
+    </el-form>
+
+    <!-- 执行结果展示与 AI 导出区域 -->
+    <div v-if="batchExecResults.length > 0" class="exec-results-wrap">
+      <el-divider style="margin: 18px 0 14px;" />
+
+      <!-- 汇总与复制操作栏 -->
+      <div class="results-action-bar">
+        <div class="results-summary">
+          <span class="res-badge ok">成功: {{ batchExecSuccessCount }}</span>
+          <span v-if="batchExecFailCount > 0" class="res-badge fail">失败: {{ batchExecFailCount }}</span>
+          <span v-if="batchExecTimeoutCount > 0" class="res-badge warn">超时: {{ batchExecTimeoutCount }}</span>
+          <span v-if="selectedOfflineCount > 0" class="res-badge gray">离线跳过: {{ selectedOfflineCount }}</span>
+        </div>
+        <div class="results-copy-btns">
+          <el-button
+            v-if="batchExecFailCount > 0 || batchExecTimeoutCount > 0"
+            type="danger"
+            size="small"
+            plain
+            @click="copyStr(batchExecErrorOnlyGuide)"
+          >
+            <Bot :size="13" style="margin-right: 4px;" />仅复制报错节点 (AI 精简排障)
+          </el-button>
+          <el-button type="primary" size="small" @click="copyStr(batchExecMarkdownGuide)">
+            <Copy :size="13" style="margin-right: 4px;" />一键复制全部结果 (Markdown / AI 分析)
+          </el-button>
+          <el-button size="small" @click="copyStr(batchExecJsonGuide)">
+            复制 JSON
+          </el-button>
+        </div>
+      </div>
+
+      <!-- 结果状态筛选与快捷展开/折叠栏 -->
+      <div class="results-filter-bar">
+        <div class="filter-left">
+          <span class="filter-label muted">结果筛选：</span>
+          <el-radio-group v-model="batchExecFilter" size="small">
+            <el-radio-button label="all">全部 ({{ batchExecResults.length }})</el-radio-button>
+            <el-radio-button label="error">
+              仅看失败与异常 ({{ batchExecFailCount + batchExecTimeoutCount }})
+            </el-radio-button>
+            <el-radio-button label="ok">仅看成功 ({{ batchExecSuccessCount }})</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="filter-right">
+          <el-button link size="small" @click="setAllExpand(true)">全部展开</el-button>
+          <el-divider direction="vertical" />
+          <el-button link size="small" @click="setAllExpand(false)">全部折叠</el-button>
+        </div>
+      </div>
+
+      <!-- 节点执行进度与输出列表 -->
+      <div class="nodes-output-list">
+        <div
+          v-for="r in displayedBatchExecResults"
+          :key="r.serverId"
+          class="node-output-card"
+          :class="r.status"
+        >
+          <div class="node-output-head" @click="r.expanded = !r.expanded">
+            <div class="node-output-left">
+              <span class="st-dot" :class="r.status"></span>
+              <span class="node-name">{{ r.serverName }}</span>
+              <span class="node-ip muted mono">{{ r.serverIp || '—' }}</span>
+            </div>
+            <div class="node-output-right">
+              <span v-if="r.duration != null" class="duration-text mono">{{ (r.duration / 1000).toFixed(1) }}s</span>
+              <el-tag size="small" :type="r.status === 'ok' ? 'success' : r.status === 'running' ? 'warning' : r.status === 'pending' ? 'info' : 'danger'">
+                {{ r.status === 'ok' ? '执行成功' : r.status === 'running' ? '执行中…' : r.status === 'pending' ? '等待下发' : r.status === 'timeout' ? '超时' : r.status === 'offline' ? '离线跳过' : '报错失败' }}
+              </el-tag>
+              <component :is="r.expanded ? ChevronUp : ChevronDown" :size="15" class="toggle-icon" />
+            </div>
+          </div>
+          <el-collapse-transition>
+            <div v-show="r.expanded" class="node-output-body">
+              <pre class="terminal-box">{{ r.output || (r.status === 'running' ? '指令已送达 Agent，正在实时执行中…' : '无标准输出') }}</pre>
+            </div>
+          </el-collapse-transition>
+        </div>
+      </div>
+    </div>
   </el-dialog>
 
   <!-- 批量生成/导出 AI 终端链接弹窗 -->
@@ -319,6 +519,34 @@
       <el-button type="primary" :loading="batchGroupBusy" @click="confirmBatchGroup">保存分组</el-button>
     </template>
   </el-dialog>
+
+  <!-- 管理自定义常用脚本弹窗 -->
+  <el-dialog v-model="manageBookmarksShow" title="管理自定义常用脚本库" width="560px">
+    <div v-if="!customScripts.length" class="muted" style="text-align: center; padding: 24px 0;">
+      暂无自定义常用脚本，可在执行器中输入脚本后点击「⭐ 存为常用脚本」
+    </div>
+    <el-table v-else :data="customScripts" size="small" max-height="350px">
+      <el-table-column prop="name" label="脚本名称" min-width="140">
+        <template #default="{ row }">
+          <span style="font-weight: 600;">⭐ {{ row.name }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="script" label="命令内容" min-width="240" show-overflow-tooltip>
+        <template #default="{ row }">
+          <code class="mono" style="font-size: 11px;">{{ row.script }}</code>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="120" align="center">
+        <template #default="{ row, $index }">
+          <el-button link type="primary" size="small" @click="useCustomScript(row)">套用</el-button>
+          <el-button link type="danger" size="small" @click="deleteCustomScript($index)">删除</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <el-button @click="manageBookmarksShow = false">关闭</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
@@ -327,7 +555,7 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import {
   Server as ServerIcon, Terminal, FolderInput, Trash2, Copy,
-  Bot, ChevronDown, ChevronUp
+  Bot, ChevronDown, ChevronUp, Play
 } from "lucide-vue-next";
 import {
   api, ago, copyText, createShareLink, errMsg, fmtTime, memPct,
@@ -351,7 +579,6 @@ const grp = ref("");
 const q = ref("");
 const masterVer = ref("");
 
-// 多选与批量操作状态
 // 表格行对象每 15 秒会随数据快照整体替换；选择必须以稳定的服务器 ID 为准，
 // 操作时始终从最新的完整列表取得当前对象（包括被筛选隐藏的服务器）。
 const tableRef = ref();
@@ -392,6 +619,325 @@ function onRowClick(row: Server, column: any) {
   if (column?.type === "selection") return;
   router.push(`/servers/${row.id}`);
 }
+
+// ==================== 集群批量并发命令执行 (Fleet Batch Exec) ====================
+interface BatchExecNodeResult {
+  serverId: string;
+  serverName: string;
+  serverIp: string;
+  status: "pending" | "running" | "ok" | "fail" | "timeout" | "offline";
+  output: string;
+  duration?: number;
+  expanded: boolean;
+}
+
+// 自定义常用脚本
+interface CustomScript {
+  id: string;
+  name: string;
+  script: string;
+}
+
+const customScripts = ref<CustomScript[]>([]);
+const manageBookmarksShow = ref(false);
+
+function loadCustomScripts() {
+  try {
+    const raw = localStorage.getItem("server_panel_custom_scripts");
+    if (raw) {
+      customScripts.value = JSON.parse(raw);
+    }
+  } catch (e) {
+    console.error("Failed to parse custom scripts", e);
+  }
+}
+
+function saveCustomScripts() {
+  try {
+    localStorage.setItem("server_panel_custom_scripts", JSON.stringify(customScripts.value));
+  } catch (e) {
+    console.error("Failed to save custom scripts", e);
+  }
+}
+
+async function openSaveBookmarkDialog() {
+  const currentScript = batchExecScript.value.trim();
+  if (!currentScript) {
+    ElMessage.warning("当前脚本内容为空，无法保存");
+    return;
+  }
+  try {
+    const { value } = await ElMessageBox.prompt(
+      "请输入常用脚本的展示名称（例如：查看 Nginx 错误日志 / 检测磁盘大文件）：",
+      "保存为自定义常用脚本",
+      {
+        confirmButtonText: "保存",
+        cancelButtonText: "取消",
+        inputPlaceholder: "常用脚本名称",
+        inputPattern: /\S+/,
+        inputErrorMessage: "脚本名称不能为空",
+      }
+    );
+    const name = value.trim();
+    if (!name) return;
+    const item: CustomScript = {
+      id: Date.now().toString(),
+      name,
+      script: currentScript,
+    };
+    customScripts.value.unshift(item);
+    saveCustomScripts();
+    batchExecPreset.value = item.script;
+    ElMessage.success(`已保存常用脚本「${name}」`);
+  } catch {
+    // cancelled
+  }
+}
+
+function useCustomScript(row: CustomScript) {
+  batchExecPreset.value = row.script;
+  batchExecScript.value = row.script;
+  manageBookmarksShow.value = false;
+  ElMessage.success(`已载入脚本「${row.name}」`);
+}
+
+function deleteCustomScript(index: number) {
+  const item = customScripts.value[index];
+  if (!item) return;
+  customScripts.value.splice(index, 1);
+  saveCustomScripts();
+  ElMessage.success("已删除该常用脚本");
+}
+
+const batchExecShow = ref(false);
+const batchExecScript = ref("uname -a && uptime && df -h / && free -m");
+const batchExecPreset = ref("");
+const batchExecTimeout = ref(30);
+const batchExecRunning = ref(false);
+const batchExecResults = ref<BatchExecNodeResult[]>([]);
+const batchExecFilter = ref<"all" | "error" | "ok">("all");
+
+const batchExecOnlineServers = computed(() => {
+  return selectedServers.value.filter(s => s.status === "online");
+});
+
+const batchExecSuccessCount = computed(() => batchExecResults.value.filter(r => r.status === "ok").length);
+const batchExecFailCount = computed(() => batchExecResults.value.filter(r => r.status === "fail").length);
+const batchExecTimeoutCount = computed(() => batchExecResults.value.filter(r => r.status === "timeout").length);
+
+const displayedBatchExecResults = computed(() => {
+  if (batchExecFilter.value === "error") {
+    return batchExecResults.value.filter(r => r.status === "fail" || r.status === "timeout");
+  }
+  if (batchExecFilter.value === "ok") {
+    return batchExecResults.value.filter(r => r.status === "ok");
+  }
+  return batchExecResults.value;
+});
+
+function setAllExpand(expanded: boolean) {
+  displayedBatchExecResults.value.forEach(r => {
+    r.expanded = expanded;
+  });
+}
+
+function openBatchExecDialog() {
+  if (!selectedServers.value.length) {
+    ElMessage.warning("请先勾选需要操作的服务器");
+    return;
+  }
+  batchExecResults.value = [];
+  batchExecFilter.value = "all";
+  batchExecShow.value = true;
+}
+
+function onBatchExecPresetChange(val: string) {
+  if (val) {
+    batchExecScript.value = val;
+  }
+}
+
+async function runFleetBatchExec() {
+  const script = batchExecScript.value.trim();
+  if (!script) {
+    ElMessage.warning("请输入要执行的脚本");
+    return;
+  }
+  const online = batchExecOnlineServers.value;
+  if (!online.length) {
+    ElMessage.warning("所选服务器中没有在线节点");
+    return;
+  }
+
+  batchExecRunning.value = true;
+  const list: BatchExecNodeResult[] = selectedServers.value.map(s => {
+    const isOnline = s.status === "online";
+    return {
+      serverId: s.id,
+      serverName: s.name || s.hostname || s.id,
+      serverIp: s.ipv4 || s.hostname || "",
+      status: isOnline ? "pending" : "offline",
+      output: isOnline ? "" : "服务器当前离线，已自动跳过执行",
+      expanded: true
+    };
+  });
+  batchExecResults.value = list;
+
+  const timeoutMs = batchExecTimeout.value * 1000;
+  const rounds = Math.max(10, Math.ceil(batchExecTimeout.value / 2));
+
+  await Promise.all(
+    list.filter(item => item.status === "pending").map(async (node) => {
+      node.status = "running";
+      const start = Date.now();
+      try {
+        const post = await api.post(`/servers/${encodeURIComponent(node.serverId)}/exec`, {
+          script,
+          confirm: true
+        });
+        const trace = post.data?.trace_id as string;
+        if (!trace) {
+          node.status = "fail";
+          node.output = "下发失败：主控未返回 trace_id";
+          node.duration = Date.now() - start;
+          return;
+        }
+
+        let finished = false;
+        for (let i = 0; i < rounds; i++) {
+          if (Date.now() - start > timeoutMs) {
+            break;
+          }
+          await new Promise(r => setTimeout(r, 1000));
+          try {
+            const res = await api.get(`/servers/${encodeURIComponent(node.serverId)}/exec/${encodeURIComponent(trace)}`);
+            const st = res.data?.status;
+            if (st === "ok") {
+              node.status = "ok";
+              node.output = String(res.data?.output ?? "");
+              node.duration = Date.now() - start;
+              finished = true;
+              break;
+            } else if (st === "fail" || st === "busy") {
+              node.status = "fail";
+              node.output = String(res.data?.output || st);
+              node.duration = Date.now() - start;
+              finished = true;
+              break;
+            } else if (st === "pending" || res.status === 202) {
+              continue;
+            } else if (res.status === 200) {
+              node.status = "ok";
+              node.output = String(res.data?.output ?? "");
+              node.duration = Date.now() - start;
+              finished = true;
+              break;
+            }
+          } catch (e: any) {
+            if (e?.response?.status === 202) continue;
+            node.status = "fail";
+            node.output = errMsg(e, "轮询回执出错");
+            node.duration = Date.now() - start;
+            finished = true;
+            break;
+          }
+        }
+        if (!finished) {
+          node.status = "timeout";
+          node.output = `执行等待超时 (${batchExecTimeout.value}s)，命令可能仍在后台运行`;
+          node.duration = Date.now() - start;
+        }
+      } catch (err: any) {
+        node.status = "fail";
+        node.output = errMsg(err, "下发指令失败");
+        node.duration = Date.now() - start;
+      }
+    })
+  );
+
+  batchExecRunning.value = false;
+  ElMessage.success(`批量执行完成：${batchExecSuccessCount.value} 成功, ${batchExecFailCount.value} 失败`);
+}
+
+const batchExecMarkdownGuide = computed(() => {
+  if (!batchExecResults.value.length) return "";
+  const now = new Date().toLocaleString("zh-CN", { hour12: false });
+  const script = batchExecScript.value.trim();
+  const total = batchExecResults.value.length;
+  const ok = batchExecSuccessCount.value;
+  const fail = batchExecFailCount.value;
+  const timeout = batchExecTimeoutCount.value;
+
+  const lines = [
+    `# 集群批量命令执行报告`,
+    `- 执行脚本: \`${script}\``,
+    `- 执行时间: ${now}`,
+    `- 节点统计: 共 ${total} 台 (成功: ${ok}, 失败: ${fail}, 超时: ${timeout}, 离线跳过: ${selectedOfflineCount.value})`,
+    ``,
+    `---`,
+    ``
+  ];
+
+  batchExecResults.value.forEach((r, idx) => {
+    const dur = r.duration != null ? ` | 耗时: ${(r.duration / 1000).toFixed(1)}s` : "";
+    const stText = r.status === "ok" ? "成功" : r.status === "fail" ? "失败" : r.status === "timeout" ? "超时" : r.status === "offline" ? "离线跳过" : r.status;
+    lines.push(`## ${idx + 1}. ${r.serverName} (\`${r.serverIp || '无IP'}\` | ID: \`${r.serverId}\`) [状态: ${stText}${dur}]`);
+    lines.push("```bash");
+    lines.push(r.output ? r.output.trim() : "(无输出)");
+    lines.push("```");
+    lines.push("");
+  });
+
+  return lines.join("\n");
+});
+
+const batchExecErrorOnlyGuide = computed(() => {
+  const errNodes = batchExecResults.value.filter(r => r.status === "fail" || r.status === "timeout");
+  if (!errNodes.length) {
+    return `# 集群批量命令执行报告（全部正常）\n所有节点均执行成功，无报错或超时节点。`;
+  }
+  const now = new Date().toLocaleString("zh-CN", { hour12: false });
+  const script = batchExecScript.value.trim();
+  const lines = [
+    `# 集群批量命令执行异常分析求助 (仅含报错与超时节点)`,
+    `- **执行脚本**: \`${script}\``,
+    `- **执行时间**: ${now}`,
+    `- **集群整体概况**: 共下发 ${batchExecResults.value.length} 台，其中【${batchExecSuccessCount.value} 台成功】，【${errNodes.length} 台异常】（已自动过滤正常节点日志以节省分析 Token）`,
+    ``,
+    `---`,
+    ``,
+    `## 异常节点执行回执与日志明细:`,
+    ``
+  ];
+
+  errNodes.forEach((r, idx) => {
+    const dur = r.duration != null ? ` | 耗时: ${(r.duration / 1000).toFixed(1)}s` : "";
+    const stText = r.status === "fail" ? "执行失败 (exit != 0)" : "执行超时";
+    lines.push(`### [异常节点 ${idx + 1}] ${r.serverName} (\`${r.serverIp || '无IP'}\` | ID: \`${r.serverId}\`)`);
+    lines.push(`- 节点状态: **${stText}**${dur}`);
+    lines.push("```bash");
+    lines.push(r.output ? r.output.trim() : "(无输出)");
+    lines.push("```");
+    lines.push("");
+  });
+
+  lines.push("---");
+  lines.push("## 给 AI 的排障指令:");
+  lines.push("请分析上述异常节点在执行该脚本时的失败/超时原因（对比其他成功节点可能存在的环境依赖缺失、系统权限限制、端口占用或网络不通），并针对每一台报错节点给出修复排查的 Bash 命令。");
+
+  return lines.join("\n");
+});
+
+const batchExecJsonGuide = computed(() => {
+  return JSON.stringify(batchExecResults.value.map(r => ({
+    server_id: r.serverId,
+    name: r.serverName,
+    ip: r.serverIp,
+    status: r.status,
+    duration_ms: r.duration,
+    output: r.output
+  })), null, 2);
+});
 
 // 批量生成 AI 终端链接
 interface BatchShareResult {
@@ -827,6 +1373,7 @@ function enter() {
 }
 
 onMounted(load);
+onMounted(loadCustomScripts);
 onMounted(async () => {
   try {
     const { data } = await api.get("/version");
@@ -1051,6 +1598,185 @@ onUnmounted(() => { window.clearInterval(clock); });
 
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Batch Exec Dialog Styles */
+.batch-exec-dialog :deep(.el-dialog__body) {
+  padding-top: 10px;
+}
+.exec-head-card {
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+.exec-stats {
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.exec-server-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 90px;
+  overflow-y: auto;
+}
+.server-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+.server-pill .pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+}
+.server-pill.online .pill-dot {
+  background: var(--ok);
+}
+.exec-textarea :deep(.el-textarea__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #1e1e2e;
+  color: #cdd6f4;
+  border-radius: 6px;
+}
+.results-action-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.results-summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.res-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+.res-badge.ok { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
+.res-badge.fail { background: rgba(239, 68, 68, 0.15); color: #dc2626; }
+.res-badge.warn { background: rgba(245, 158, 11, 0.15); color: #d97706; }
+.res-badge.gray { background: rgba(148, 163, 184, 0.15); color: #64748b; }
+.results-copy-btns {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.results-filter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.filter-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filter-right {
+  display: flex;
+  align-items: center;
+}
+
+.nodes-output-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.node-output-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.node-output-card.ok { border-left: 4px solid var(--ok); }
+.node-output-card.fail { border-left: 4px solid var(--bad); }
+.node-output-card.timeout { border-left: 4px solid var(--warn); }
+.node-output-card.offline { border-left: 4px solid var(--border); opacity: 0.7; }
+.node-output-card.running { border-left: 4px solid var(--brand); }
+
+.node-output-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  cursor: pointer;
+  background: var(--hover);
+  user-select: none;
+}
+.node-output-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.node-output-left .st-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.node-output-left .st-dot.ok { background: var(--ok); }
+.node-output-left .st-dot.fail { background: var(--bad); }
+.node-output-left .st-dot.timeout { background: var(--warn); }
+.node-output-left .st-dot.running { background: var(--brand); animation: pulse 1.2s infinite; }
+.node-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.node-ip {
+  font-size: 12px;
+}
+.node-output-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.duration-text {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.toggle-icon {
+  color: var(--ink-3);
+}
+.node-output-body {
+  padding: 0;
+}
+.terminal-box {
+  margin: 0;
+  padding: 10px 14px;
+  background: #11111b;
+  color: #a6adc8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow-y: auto;
+}
 
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }

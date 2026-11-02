@@ -3,8 +3,10 @@ package master
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +33,12 @@ type MaintenanceConfig struct {
 	TelegramEnabled   bool    `json:"telegram_enabled"`
 	TelegramToken     string  `json:"-"`
 	TelegramChatID    string  `json:"-"`
+	BarkEnabled       bool    `json:"bark_enabled"`
+	BarkURL           string  `json:"-"`
+	FeishuEnabled     bool    `json:"feishu_enabled"`
+	FeishuURL         string  `json:"-"`
+	WecomEnabled      bool    `json:"wecom_enabled"`
+	WecomURL          string  `json:"-"`
 	CertWarnDays      int     `json:"cert_warn_days"`
 	MasterDiskWarn    float64 `json:"master_disk_warn"`
 	// Offsite 异地备份：自动快照成功后用 rclone 推送副本到远端存储。
@@ -92,6 +100,7 @@ func (a *App) maintenanceConfig() (MaintenanceConfig, error) {
 func (a *App) RegisterMaintenanceRoutes(rg *gin.RouterGroup) {
 	rg.GET("/maintenance", a.handleGetMaintenance)
 	rg.PUT("/maintenance", a.handlePutMaintenance)
+	rg.POST("/maintenance/test-notify", a.handleTestMaintenanceNotify)
 	rg.GET("/maintenance/notifications", func(c *gin.Context) {
 		var rows []MaintenanceNotification
 		if err := a.DB.Order("id desc").Limit(100).Find(&rows).Error; err != nil {
@@ -102,6 +111,78 @@ func (a *App) RegisterMaintenanceRoutes(rg *gin.RouterGroup) {
 	})
 }
 
+// handleTestMaintenanceNotify 触发一次测试通知，验证通道连通性。
+func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
+	var in struct {
+		Channel string `json:"channel"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	channel := strings.TrimSpace(in.Channel)
+	if channel == "" {
+		channel = "all"
+	}
+	cfg, err := a.maintenanceConfig()
+	if err != nil {
+		c.JSON(503, gin.H{"error": "maintenance unavailable"})
+		return
+	}
+	now := time.Now()
+	testEv := AlertEvent{
+		ID:        999999,
+		ServerID:  "master-test",
+		Kind:      "test_channel",
+		Message:   "【连通性测试】服务器管理面板通知通道已成功接入并正常工作！",
+		Status:    "firing",
+		CreatedAt: now,
+	}
+	body, _ := json.Marshal(map[string]any{
+		"event_id": testEv.ID, "server_id": testEv.ServerID, "kind": testEv.Kind, "message": testEv.Message,
+		"status": testEv.Status, "created_at": testEv.CreatedAt, "ts": now.Unix(),
+	})
+
+	sent := 0
+	if (channel == "all" || channel == "webhook") && cfg.WebhookEnabled && cfg.WebhookURL != "" {
+		a.sendMaintenanceNotification(testEv, "webhook", cfg.WebhookURL, body)
+		sent++
+	}
+	if (channel == "all" || channel == "telegram") && cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
+		text := fmt.Sprintf("[%s] %s / %s\n%s\n%s", testEv.Status, testEv.ServerID, testEv.Kind, testEv.Message, now.Format(time.RFC3339))
+		payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
+		a.sendMaintenanceNotification(testEv, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload)
+		sent++
+	}
+	if (channel == "all" || channel == "bark") && cfg.BarkEnabled && cfg.BarkURL != "" {
+		barkPayload, _ := json.Marshal(map[string]any{
+			"title": "【服务器面板】通道测试",
+			"body":  fmt.Sprintf("%s (%s)", testEv.Message, now.Format("15:04:05")),
+			"group": "server-panel",
+		})
+		a.sendMaintenanceNotification(testEv, "bark", cfg.BarkURL, barkPayload)
+		sent++
+	}
+	if (channel == "all" || channel == "feishu") && cfg.FeishuEnabled && cfg.FeishuURL != "" {
+		feishuPayload, _ := json.Marshal(map[string]any{
+			"msg_type": "text",
+			"content":  map[string]any{"text": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+		})
+		a.sendMaintenanceNotification(testEv, "feishu", cfg.FeishuURL, feishuPayload)
+		sent++
+	}
+	if (channel == "all" || channel == "wecom") && cfg.WecomEnabled && cfg.WecomURL != "" {
+		wecomPayload, _ := json.Marshal(map[string]any{
+			"msgtype": "text",
+			"text":    map[string]any{"content": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+		})
+		a.sendMaintenanceNotification(testEv, "wecom", cfg.WecomURL, wecomPayload)
+		sent++
+	}
+	if sent == 0 {
+		c.JSON(400, gin.H{"error": "未启用任何通知通道或未配置对应地址，请先配置并启用通道"})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "sent": sent, "message": "测试通知已投递，请在接收端检查"})
+}
+
 func (a *App) maintenanceView(s MaintenanceConfig) gin.H {
 	rt, _ := maintenanceApps.Load(a)
 	path := ""
@@ -109,6 +190,7 @@ func (a *App) maintenanceView(s MaintenanceConfig) gin.H {
 		path = r.certPath
 	}
 	return gin.H{"config": s, "webhook_configured": s.WebhookURL != "", "telegram_token_configured": s.TelegramToken != "", "telegram_chat_configured": s.TelegramChatID != "",
+		"bark_configured": s.BarkURL != "", "feishu_configured": s.FeishuURL != "", "wecom_configured": s.WecomURL != "",
 		"offsite_configured": s.OffsiteTarget != "", "offsite_last_at": s.LastOffsiteAt, "offsite_last_ok": s.LastOffsiteOk, "offsite_available": rcloneAvailable(),
 		"timezone": time.Now().Location().String(), "status": a.maintenanceStatus(path)}
 }
@@ -126,10 +208,16 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 		WebhookURL         string `json:"webhook_url"`
 		TelegramToken      string `json:"telegram_token"`
 		TelegramChatID     string `json:"telegram_chat_id"`
+		BarkURL            string `json:"bark_url"`
+		FeishuURL          string `json:"feishu_url"`
+		WecomURL           string `json:"wecom_url"`
 		OffsiteTarget      string `json:"offsite_target"`
 		ClearWebhook       bool   `json:"clear_webhook"`
 		ClearTelegramToken bool   `json:"clear_telegram_token"`
 		ClearTelegramChat  bool   `json:"clear_telegram_chat"`
+		ClearBark          bool   `json:"clear_bark"`
+		ClearFeishu        bool   `json:"clear_feishu"`
+		ClearWecom         bool   `json:"clear_wecom"`
 		ClearOffsiteTarget bool   `json:"clear_offsite_target"`
 	}
 	if c.ShouldBindJSON(&in) != nil {
@@ -149,6 +237,7 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 	}
 	s.AutoBackupEnabled, s.BackupTime, s.BackupKeep = in.AutoBackupEnabled, in.BackupTime, in.BackupKeep
 	s.WebhookEnabled, s.TelegramEnabled = in.WebhookEnabled, in.TelegramEnabled
+	s.BarkEnabled, s.FeishuEnabled, s.WecomEnabled = in.BarkEnabled, in.FeishuEnabled, in.WecomEnabled
 	s.CertWarnDays, s.MasterDiskWarn = in.CertWarnDays, in.MasterDiskWarn
 	s.OffsiteEnabled = in.OffsiteEnabled
 	// Empty means unchanged; clearing is always explicit. No mask is ever returned.
@@ -182,6 +271,21 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 	} else if strings.TrimSpace(in.TelegramChatID) != "" {
 		s.TelegramChatID = strings.TrimSpace(in.TelegramChatID)
 	}
+	if in.ClearBark {
+		s.BarkURL = ""
+	} else if strings.TrimSpace(in.BarkURL) != "" {
+		s.BarkURL = strings.TrimSpace(in.BarkURL)
+	}
+	if in.ClearFeishu {
+		s.FeishuURL = ""
+	} else if strings.TrimSpace(in.FeishuURL) != "" {
+		s.FeishuURL = strings.TrimSpace(in.FeishuURL)
+	}
+	if in.ClearWecom {
+		s.WecomURL = ""
+	} else if strings.TrimSpace(in.WecomURL) != "" {
+		s.WecomURL = strings.TrimSpace(in.WecomURL)
+	}
 	if s.WebhookURL != "" {
 		// 复用严格校验：阻止 http://127.0.0.1 / 169.254.169.254 / RFC1918 内网
 		// 探测面（之前的 scheme 校验放行这些；严格校验本应复用 Settings 同款）。
@@ -190,11 +294,30 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 			return
 		}
 	}
+	if s.BarkURL != "" {
+		if err := validateWebhookURL(s.BarkURL); err != nil {
+			c.JSON(400, gin.H{"error": "invalid bark URL"})
+			return
+		}
+	}
+	if s.FeishuURL != "" {
+		if err := validateWebhookURL(s.FeishuURL); err != nil {
+			c.JSON(400, gin.H{"error": "invalid feishu URL"})
+			return
+		}
+	}
+	if s.WecomURL != "" {
+		if err := validateWebhookURL(s.WecomURL); err != nil {
+			c.JSON(400, gin.H{"error": "invalid wecom URL"})
+			return
+		}
+	}
 	if strings.ContainsAny(s.TelegramToken, "/?# \r\n") || len(s.TelegramToken) > 256 || len(s.TelegramChatID) > 128 || len(s.WebhookURL) > 2048 {
 		c.JSON(400, gin.H{"error": "invalid notification credentials"})
 		return
 	}
-	if (s.WebhookEnabled && s.WebhookURL == "") || (s.TelegramEnabled && (s.TelegramToken == "" || s.TelegramChatID == "")) {
+	if (s.WebhookEnabled && s.WebhookURL == "") || (s.TelegramEnabled && (s.TelegramToken == "" || s.TelegramChatID == "")) ||
+		(s.BarkEnabled && s.BarkURL == "") || (s.FeishuEnabled && s.FeishuURL == "") || (s.WecomEnabled && s.WecomURL == "") {
 		c.JSON(400, gin.H{"error": "enabled channel requires credentials"})
 		return
 	}

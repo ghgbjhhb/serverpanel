@@ -7,7 +7,32 @@
           description="在「管理」页升级 Agent 后可用。" />
       </div>
       <template v-else>
-        <div class="card file-manager-card">
+        <div
+          class="card file-manager-card"
+          :class="{ 'is-dragging-over': isDraggingOver }"
+          @dragenter.prevent.stop="onDragEnter"
+          @dragover.prevent.stop="onDragOver"
+          @dragleave.prevent.stop="onDragLeave"
+          @drop.prevent.stop="onDrop"
+        >
+          <!-- 拖动上传全域动效遮罩 -->
+          <transition name="drag-fade">
+            <div v-if="isDraggingOver" class="drag-upload-overlay">
+              <div class="drag-overlay-content">
+                <div class="drag-icon-pulse">
+                  <UploadCloud class="drag-icon" />
+                </div>
+                <div class="drag-title">释放鼠标，立即上传到当前目录</div>
+                <div class="drag-path mono">{{ path || '/' }}</div>
+                <div class="drag-features">
+                  <span class="drag-badge">📁 完整文件夹递归解析</span>
+                  <span class="drag-badge">📄 多文件批量队列</span>
+                  <span class="drag-badge">⚡ 自动保持目录层级</span>
+                </div>
+              </div>
+            </div>
+          </transition>
+
           <div class="toolbar">
             <el-breadcrumb separator="/" class="crumbs">
               <el-breadcrumb-item><a @click.prevent="goTo('/')">/</a></el-breadcrumb-item>
@@ -21,9 +46,42 @@
             <el-button size="small" @click="refresh">刷新</el-button>
             <el-button size="small" @click="promptMkdir">新建目录</el-button>
             <el-button size="small" @click="promptNewFile">新建文件</el-button>
-            <el-upload :show-file-list="false" :auto-upload="false" :on-change="onUploadPick" accept="*">
-              <el-button size="small" type="primary">上传</el-button>
-            </el-upload>
+
+            <!-- 多选文件与文件夹上传下拉按钮 -->
+            <el-dropdown trigger="click" @command="handleUploadCommand">
+              <el-button size="small" type="primary">
+                <UploadCloud :size="14" style="margin-right:4px;" />上传
+                <ChevronDown :size="12" style="margin-left:4px;" />
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="files">
+                    <FileUp :size="14" style="margin-right:6px;" />上传文件 (支持多选)
+                  </el-dropdown-item>
+                  <el-dropdown-item command="folder">
+                    <FolderUp :size="14" style="margin-right:6px;" />上传整个文件夹
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+
+            <!-- 隐藏的原生多选/文件夹选择器 -->
+            <input
+              ref="fileInputRef"
+              type="file"
+              multiple
+              style="display: none;"
+              @change="onFileInputChange"
+            />
+            <input
+              ref="folderInputRef"
+              type="file"
+              webkitdirectory
+              directory
+              multiple
+              style="display: none;"
+              @change="onFolderInputChange"
+            />
           </div>
 
           <div class="quick-bar">
@@ -83,6 +141,77 @@
             </div>
           </template>
         </el-dialog>
+
+        <!-- 批量上传任务进度浮窗 -->
+        <transition name="slide-up">
+          <div v-if="uploadQueue.length > 0 && showProgressWidget" class="upload-progress-widget card">
+            <div class="widget-header" @click="widgetMinimized = !widgetMinimized">
+              <div class="widget-title">
+                <span class="widget-spinner" v-if="isUploading"></span>
+                <CheckCircle2 v-else-if="uploadFailCount === 0" :size="16" class="text-success" />
+                <AlertCircle v-else :size="16" class="text-danger" />
+                <span>{{ isUploading ? '正在上传文件与目录…' : '上传任务已完成' }}</span>
+                <span class="widget-count">({{ uploadSuccessCount + uploadFailCount }}/{{ uploadQueue.length }})</span>
+              </div>
+              <div class="widget-actions" @click.stop>
+                <button class="w-btn" :title="widgetMinimized ? '展开明细' : '收起'" @click="widgetMinimized = !widgetMinimized">
+                  <component :is="widgetMinimized ? ChevronUp : ChevronDown" :size="15" />
+                </button>
+                <button v-if="!isUploading" class="w-btn" title="关闭" @click="closeProgressWidget">
+                  <X :size="15" />
+                </button>
+              </div>
+            </div>
+
+            <!-- 总体进度条 -->
+            <div class="widget-progress-bar">
+              <el-progress
+                :percentage="overallPercentage"
+                :status="uploadFailCount > 0 ? (isUploading ? 'warning' : 'exception') : (overallPercentage === 100 ? 'success' : '')"
+                :stroke-width="6"
+              />
+              <div class="widget-stats muted">
+                <span>{{ fmtBytes(uploadedBytes) }} / {{ fmtBytes(totalUploadBytes) }}</span>
+                <span v-if="uploadFailCount > 0" class="text-danger">{{ uploadFailCount }} 项失败</span>
+              </div>
+            </div>
+
+            <!-- 当前执行中项提示 -->
+            <div v-if="isUploading && currentUploadingItem" class="widget-current mono" :title="currentUploadingItem.relPath">
+              正在处理: {{ currentUploadingItem.relPath }}
+            </div>
+
+            <!-- 展开的文件明细清单 -->
+            <el-collapse-transition>
+              <div v-show="!widgetMinimized" class="widget-details-list">
+                <div
+                  v-for="item in uploadQueue"
+                  :key="item.id"
+                  class="widget-item"
+                  :class="item.status"
+                >
+                  <div class="item-left">
+                    <Folder v-if="item.isDir" class="item-icon dir" />
+                    <FileText v-else class="item-icon file" />
+                    <span class="item-name mono" :title="item.relPath">{{ item.relPath }}</span>
+                  </div>
+                  <div class="item-right">
+                    <span class="item-size muted">{{ item.isDir ? '目录' : fmtBytes(item.size) }}</span>
+                    <span v-if="item.status === 'pending'" class="item-badge pending">等待</span>
+                    <span v-else-if="item.status === 'uploading'" class="item-badge uploading">上传中</span>
+                    <span v-else-if="item.status === 'success'" class="item-badge success">完成</span>
+                    <span v-else-if="item.status === 'error'" class="item-badge error" :title="item.error">失败</span>
+                  </div>
+                </div>
+              </div>
+            </el-collapse-transition>
+
+            <!-- 底部操作按钮 -->
+            <div v-if="isUploading" class="widget-footer">
+              <el-button link type="danger" size="small" @click="cancelUpload">取消剩余任务</el-button>
+            </div>
+          </div>
+        </transition>
       </template>
     </template>
     <div v-else class="card"><el-empty description="加载中…" /></div>
@@ -92,7 +221,10 @@
 import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { FileText, Folder } from "lucide-vue-next";
+import {
+  FileText, Folder, UploadCloud, FileUp, FolderUp,
+  ChevronDown, ChevronUp, CheckCircle2, AlertCircle, X
+} from "lucide-vue-next";
 import { api, errMsg, fmtBytes, fmtTime } from "../api";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServer } from "../composables/useServers";
@@ -288,23 +420,372 @@ async function download(row: FileEntry) {
   } catch (e: unknown) { ElMessage.error(errMsg(e, "下载失败")); }
 }
 
-// 上传
-async function onUploadPick(file: any) {
-  if (file.size > 2 * 1024 * 1024) { ElMessage.error("上传上限 2MB"); return; }
-  try {
-    // 二进制原样上传：不能 file.raw.text() 按 UTF-8 解码再 btoa，
-    // 否则 PNG/证书包会被破坏还提示成功。
-    const buf = await file.raw.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    const res = await api.put(`/servers/${sid()}/files/content`, {
-      path: join(path.value, file.name), content_b64: btoa(bin),
+// ==================== 拖拽与多文件/文件夹上传引擎 ====================
+interface UploadTaskItem {
+  id: string;
+  relPath: string;
+  targetFullPath: string;
+  isDir: boolean;
+  size: number;
+  file?: File;
+  status: "pending" | "uploading" | "success" | "error";
+  error?: string;
+}
+
+const isDraggingOver = ref(false);
+let dragCounter = 0;
+const fileInputRef = ref<HTMLInputElement>();
+const folderInputRef = ref<HTMLInputElement>();
+
+const uploadQueue = ref<UploadTaskItem[]>([]);
+const showProgressWidget = ref(false);
+const widgetMinimized = ref(false);
+const isUploading = ref(false);
+const abortUpload = ref(false);
+const currentUploadingItem = ref<UploadTaskItem | null>(null);
+
+const totalUploadBytes = computed(() => {
+  return uploadQueue.value.reduce((sum, item) => sum + (item.isDir ? 0 : item.size), 0);
+});
+
+const uploadedBytes = computed(() => {
+  return uploadQueue.value.reduce((sum, item) => {
+    if (item.isDir) return sum;
+    if (item.status === "success") return sum + item.size;
+    return sum;
+  }, 0);
+});
+
+const uploadSuccessCount = computed(() => {
+  return uploadQueue.value.filter(item => item.status === "success").length;
+});
+
+const uploadFailCount = computed(() => {
+  return uploadQueue.value.filter(item => item.status === "error").length;
+});
+
+const overallPercentage = computed(() => {
+  if (uploadQueue.value.length === 0) return 0;
+  const doneCount = uploadSuccessCount.value + uploadFailCount.value;
+  return Math.min(100, Math.round((doneCount / uploadQueue.value.length) * 100));
+});
+
+function handleUploadCommand(command: string) {
+  if (command === "files") {
+    fileInputRef.value?.click();
+  } else if (command === "folder") {
+    folderInputRef.value?.click();
+  }
+}
+
+function onFileInputChange(e: Event) {
+  const target = e.target as HTMLInputElement;
+  const files = target.files;
+  if (!files || files.length === 0) return;
+
+  const baseDir = path.value || "/";
+  const items: UploadTaskItem[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    items.push({
+      id: Math.random().toString(36).substring(2),
+      relPath: file.name,
+      targetFullPath: join(baseDir, file.name),
+      isDir: false,
+      size: file.size,
+      file,
+      status: "pending",
     });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success(`已上传 ${file.name}`);
-    refresh();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "上传失败")); }
+  }
+
+  target.value = "";
+  void startUploadQueue(items);
+}
+
+function onFolderInputChange(e: Event) {
+  const target = e.target as HTMLInputElement;
+  const files = target.files;
+  if (!files || files.length === 0) return;
+
+  const baseDir = path.value || "/";
+  const items: UploadTaskItem[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const relPath = file.webkitRelativePath || file.name;
+    items.push({
+      id: Math.random().toString(36).substring(2),
+      relPath,
+      targetFullPath: join(baseDir, relPath),
+      isDir: false,
+      size: file.size,
+      file,
+      status: "pending",
+    });
+  }
+
+  target.value = "";
+  void startUploadQueue(items);
+}
+
+function onDragEnter(e: DragEvent) {
+  dragCounter++;
+  if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
+    isDraggingOver.value = true;
+  }
+}
+
+function onDragOver(e: DragEvent) {
+  e.preventDefault();
+  if (e.dataTransfer) {
+    e.dataTransfer.dropEffect = "copy";
+  }
+}
+
+function onDragLeave(e: DragEvent) {
+  dragCounter--;
+  if (dragCounter <= 0) {
+    dragCounter = 0;
+    isDraggingOver.value = false;
+  }
+}
+
+async function onDrop(e: DragEvent) {
+  dragCounter = 0;
+  isDraggingOver.value = false;
+
+  if (!e.dataTransfer) return;
+  const items = await parseDropItems(e.dataTransfer);
+  if (items.length > 0) {
+    void startUploadQueue(items);
+  }
+}
+
+async function parseDropItems(dataTransfer: DataTransfer): Promise<UploadTaskItem[]> {
+  const items = dataTransfer.items;
+  const taskItems: UploadTaskItem[] = [];
+  const baseDir = path.value || "/";
+
+  if (items && items.length > 0 && "webkitGetAsEntry" in DataTransferItem.prototype) {
+    const entries: any[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const entry = (item as any).webkitGetAsEntry();
+        if (entry) entries.push(entry);
+      }
+    }
+    for (const entry of entries) {
+      await traverseEntry(entry, "", taskItems, baseDir);
+    }
+  } else {
+    const files = dataTransfer.files;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      taskItems.push({
+        id: Math.random().toString(36).substring(2),
+        relPath: f.name,
+        targetFullPath: join(baseDir, f.name),
+        isDir: false,
+        size: f.size,
+        file: f,
+        status: "pending",
+      });
+    }
+  }
+  return taskItems;
+}
+
+async function traverseEntry(entry: any, parentRelPath: string, result: UploadTaskItem[], baseDir: string) {
+  const currentRelPath = parentRelPath ? `${parentRelPath}/${entry.name}` : entry.name;
+  const targetFullPath = join(baseDir, currentRelPath);
+
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) => {
+      entry.file(resolve, reject);
+    });
+    result.push({
+      id: Math.random().toString(36).substring(2),
+      relPath: currentRelPath,
+      targetFullPath,
+      isDir: false,
+      size: file.size,
+      file,
+      status: "pending",
+    });
+  } else if (entry.isDirectory) {
+    result.push({
+      id: Math.random().toString(36).substring(2),
+      relPath: currentRelPath,
+      targetFullPath,
+      isDir: true,
+      size: 0,
+      status: "pending",
+    });
+
+    const dirReader = entry.createReader();
+    const children = await readAllEntriesFromReader(dirReader);
+    for (const child of children) {
+      await traverseEntry(child, currentRelPath, result, baseDir);
+    }
+  }
+}
+
+async function readAllEntriesFromReader(reader: any): Promise<any[]> {
+  const entries: any[] = [];
+  while (true) {
+    const batch = await new Promise<any[]>((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (!batch || batch.length === 0) break;
+    entries.push(...batch);
+  }
+  return entries;
+}
+
+function ensureAllParentDirs(items: UploadTaskItem[], baseDir: string): UploadTaskItem[] {
+  const dirMap = new Map<string, UploadTaskItem>();
+  const fileTasks: UploadTaskItem[] = [];
+
+  for (const item of items) {
+    if (item.isDir) {
+      dirMap.set(item.targetFullPath, item);
+    } else {
+      fileTasks.push(item);
+    }
+  }
+
+  for (const f of fileTasks) {
+    const parts = f.relPath.split("/");
+    if (parts.length > 1) {
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        const dirPath = join(baseDir, acc);
+        if (!dirMap.has(dirPath)) {
+          dirMap.set(dirPath, {
+            id: Math.random().toString(36).substring(2),
+            relPath: acc,
+            targetFullPath: dirPath,
+            isDir: true,
+            size: 0,
+            status: "pending",
+          });
+        }
+      }
+    }
+  }
+
+  const sortedDirs = Array.from(dirMap.values()).sort(
+    (a, b) => a.targetFullPath.split("/").length - b.targetFullPath.split("/").length
+  );
+
+  return [...sortedDirs, ...fileTasks];
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = reader.result as string;
+      const commaIdx = res.indexOf(",");
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("读取文件数据失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function startUploadQueue(rawItems: UploadTaskItem[]) {
+  if (!rawItems.length) return;
+
+  const baseDir = path.value || "/";
+  const normalizedItems = ensureAllParentDirs(rawItems, baseDir);
+
+  uploadQueue.value = normalizedItems;
+  showProgressWidget.value = true;
+  widgetMinimized.value = false;
+  isUploading.value = true;
+  abortUpload.value = false;
+
+  const dirTasks = normalizedItems.filter(item => item.isDir);
+  const fileTasks = normalizedItems.filter(item => !item.isDir);
+
+  // 1. 优先创建目录结构
+  for (const dirItem of dirTasks) {
+    if (abortUpload.value) break;
+    currentUploadingItem.value = dirItem;
+    dirItem.status = "uploading";
+    try {
+      await api.post(`/servers/${sid()}/files/mkdir`, { path: dirItem.targetFullPath });
+      dirItem.status = "success";
+    } catch (e: any) {
+      const msg = errMsg(e, "");
+      if (msg.includes("exist") || msg.includes("已存在")) {
+        dirItem.status = "success";
+      } else {
+        dirItem.status = "error";
+        dirItem.error = msg || "创建目录失败";
+      }
+    }
+  }
+
+  // 2. 顺序上传文件
+  for (const fileItem of fileTasks) {
+    if (abortUpload.value) {
+      if (fileItem.status === "pending") {
+        fileItem.status = "error";
+        fileItem.error = "已取消上传";
+      }
+      continue;
+    }
+
+    currentUploadingItem.value = fileItem;
+    fileItem.status = "uploading";
+
+    if (fileItem.size > 2 * 1024 * 1024) {
+      fileItem.status = "error";
+      fileItem.error = "超过单文件 2MB 上限";
+      continue;
+    }
+
+    try {
+      if (!fileItem.file) throw new Error("文件对象缺失");
+      const b64 = await fileToBase64(fileItem.file);
+      await api.put(`/servers/${sid()}/files/content`, {
+        path: fileItem.targetFullPath,
+        content_b64: b64,
+      });
+      fileItem.status = "success";
+    } catch (e: any) {
+      fileItem.status = "error";
+      fileItem.error = errMsg(e, "上传失败");
+    }
+  }
+
+  isUploading.value = false;
+  currentUploadingItem.value = null;
+
+  const successCount = uploadSuccessCount.value;
+  const failCount = uploadFailCount.value;
+
+  if (failCount === 0) {
+    ElMessage.success(`成功上传全部 ${successCount} 个文件/目录`);
+  } else {
+    ElMessage.warning(`上传结束：${successCount} 个成功，${failCount} 个失败（可点击浮窗查看详情）`);
+  }
+
+  void refresh();
+}
+
+function cancelUpload() {
+  abortUpload.value = true;
+  ElMessage.info("正在停止剩余文件上传…");
+}
+
+function closeProgressWidget() {
+  showProgressWidget.value = false;
 }
 
 // 建目录/新建文件/改名/删除
@@ -388,4 +869,262 @@ onMounted(refresh);
 .ficon.dir { color: #f59e0b; }
 .ficon.file { color: var(--ink-3); }
 .mono :deep(textarea) { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+
+/* 拖拽上传遮罩 & 动效 */
+.file-manager-card {
+  position: relative;
+  transition: all 0.25s ease;
+}
+.file-manager-card.is-dragging-over {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand-bg), 0 10px 28px rgba(59, 130, 246, 0.2);
+}
+.drag-upload-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  border-radius: 12px;
+  background: var(--surface);
+  opacity: 0.96;
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--brand);
+  animation: dashPulse 2s infinite ease-in-out;
+  pointer-events: none;
+}
+.drag-overlay-content {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 480px;
+  padding: 24px;
+}
+.drag-icon-pulse {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--brand-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand);
+  animation: floatBounce 2s infinite ease-in-out;
+  box-shadow: 0 0 20px rgba(59, 130, 246, 0.25);
+}
+.drag-icon {
+  width: 38px;
+  height: 38px;
+}
+.drag-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.drag-path {
+  font-size: 13px;
+  color: var(--brand);
+  background: var(--brand-bg);
+  padding: 4px 12px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+.drag-features {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 4px;
+}
+.drag-badge {
+  font-size: 11px;
+  color: var(--ink-2);
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 2px 10px;
+}
+
+@keyframes floatBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+@keyframes dashPulse {
+  0%, 100% { border-color: var(--brand); }
+  50% { border-color: #38bdf8; }
+}
+
+/* 上传进度悬浮窗 */
+.upload-progress-widget {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 2000;
+  width: 380px;
+  max-width: calc(100vw - 48px);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.widget-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--hover);
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+}
+.widget-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.widget-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--brand-bg);
+  border-top-color: var(--brand);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.widget-count {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.widget-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.w-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  color: var(--ink-3);
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+}
+.w-btn:hover {
+  background: var(--border);
+  color: var(--ink);
+}
+.widget-progress-bar {
+  padding: 12px 14px 6px;
+}
+.widget-stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  margin-top: 6px;
+}
+.widget-current {
+  padding: 4px 14px 8px;
+  font-size: 11px;
+  color: var(--brand);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.widget-details-list {
+  max-height: 200px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.widget-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.item-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  flex: 1;
+  margin-right: 8px;
+}
+.item-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.item-icon.dir { color: #f59e0b; }
+.item-icon.file { color: var(--ink-3); }
+.item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ink);
+}
+.item-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.item-size {
+  font-size: 11px;
+}
+.item-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+.item-badge.pending { background: var(--hover); color: var(--ink-3); }
+.item-badge.uploading { background: var(--brand-bg); color: var(--brand); }
+.item-badge.success { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
+.item-badge.error { background: rgba(239, 68, 68, 0.15); color: #dc2626; cursor: help; }
+.widget-footer {
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--surface);
+}
+
+.text-success { color: #16a34a; }
+.text-danger { color: #dc2626; }
+
+.drag-fade-enter-active, .drag-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.drag-fade-enter-from, .drag-fade-leave-to {
+  opacity: 0;
+  transform: scale(0.98);
+}
+.slide-up-enter-active, .slide-up-leave-active {
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.slide-up-enter-from, .slide-up-leave-to {
+  opacity: 0;
+  transform: translateY(16px);
+}
 </style>

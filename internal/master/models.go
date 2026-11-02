@@ -43,10 +43,20 @@ type Server struct {
 	LastMetrics     string          `gorm:"type:text" json:"-"`
 	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
 	// Capabilities 运行时能力标记（不入库）：前端据此选择流式或回退通道。
-	Capabilities   map[string]bool `gorm:"-" json:"capabilities,omitempty"`
-	LastHeartbeat  *time.Time      `json:"last_heartbeat"`
+	Capabilities    map[string]bool `gorm:"-" json:"capabilities,omitempty"`
+	// Probes 最近三网探测摘要（不入库）：前端总览卡片/状态大屏直显
+	Probes          map[string]ProbeSummary `gorm:"-" json:"probes,omitempty"`
+	// 流量限额与预警保护（0 表示不限额，AlertPct 缺省 80%）
+	TrafficLimitGB  float64         `gorm:"default:0" json:"traffic_limit_gb"`
+	TrafficAlertPct int             `gorm:"default:80" json:"traffic_alert_pct"`
+	LastHeartbeat   *time.Time      `json:"last_heartbeat"`
 	CreatedAt      time.Time       `json:"created_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+type ProbeSummary struct {
+	LatencyMS   float64 `json:"latency_ms"`
+	LossPercent float64 `json:"loss_percent"`
 }
 
 type AgentToken struct {
@@ -66,6 +76,8 @@ type ServerMetric struct {
 	DiskUsage   float64   `json:"disk_usage"`
 	NetworkRx   uint64    `json:"network_rx"`
 	NetworkTx   uint64    `json:"network_tx"`
+	DiskRead    uint64    `json:"disk_read"`
+	DiskWrite   uint64    `json:"disk_write"`
 	Load1       float64   `json:"load1"`
 	Load5       float64   `json:"load5"`
 	Load15      float64   `json:"load15"`

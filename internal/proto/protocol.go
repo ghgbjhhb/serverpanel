@@ -177,12 +177,16 @@ type MetricsPayload struct {
 	MemAvail      uint64            `json:"mem_avail"`
 	SwapUsed      uint64            `json:"swap_used"`
 	Disks         []DiskStat        `json:"disks"`
-	NetRxBps      uint64            `json:"net_rx_bps"`
-	NetTxBps      uint64            `json:"net_tx_bps"`
-	NetTotalRx    uint64            `json:"net_total_rx"`
-	NetTotalTx    uint64            `json:"net_total_tx"`
-	Procs         []ProcStat        `json:"procs,omitempty"`
-	ServiceStatus map[string]string `json:"services,omitempty"`
+	NetRxBps       uint64            `json:"net_rx_bps"`
+	NetTxBps       uint64            `json:"net_tx_bps"`
+	NetTotalRx     uint64            `json:"net_total_rx"`
+	NetTotalTx     uint64            `json:"net_total_tx"`
+	DiskReadBps    uint64            `json:"disk_read_bps"`
+	DiskWriteBps   uint64            `json:"disk_write_bps"`
+	DiskTotalRead  uint64            `json:"disk_total_read"`
+	DiskTotalWrite uint64            `json:"disk_total_write"`
+	Procs          []ProcStat        `json:"procs,omitempty"`
+	ServiceStatus  map[string]string `json:"services,omitempty"`
 	// CertExpiry 站点证书剩余天数（domain -> days；-1 表示探测失败），0.4.0+。
 	CertExpiry map[string]int `json:"cert_expiry,omitempty"`
 	Timestamp  int64          `json:"ts"`

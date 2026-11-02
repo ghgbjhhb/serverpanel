@@ -29,13 +29,17 @@ const OpsLogs = () => import("./views/OpsLogs.vue");
 const Containers = () => import("./views/Containers.vue");
 const Traffic = () => import("./views/Traffic.vue");
 const StatusMonitor = () => import("./views/StatusMonitor.vue");
+const PublicStatus = () => import("./views/PublicStatus.vue");
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/login", component: Login },
+    { path: "/status", component: PublicStatus },
     { path: "/", component: Dashboard },
     { path: "/servers", component: Servers },
+    { path: "/terminal", component: Terminal },
+    { path: "/store", redirect: "/containers?tab=store" },
     {
       path: "/servers/:id",
       component: ServerShell,
@@ -44,6 +48,7 @@ const router = createRouter({
         { path: "terminal", component: Terminal },
         { path: "firewall", component: Firewall },
         { path: "realm", component: Realm },
+        { path: "containers", component: Containers },
         { path: "logs", component: Logs },
         { path: "files", component: Files },
         { path: "manage", component: ServerManage }
@@ -67,6 +72,7 @@ const router = createRouter({
 });
 
 router.beforeEach((to) => {
+  if (to.path === "/status" || to.path.startsWith("/status/")) return true;
   if (to.path !== "/login" && !localStorage.getItem("token")) return "/login";
   if (localStorage.getItem("must_change") === "1" && to.path !== "/settings" && to.path !== "/login") return "/settings";
 });

@@ -291,14 +291,72 @@ func (a *App) webhook(ev AlertEvent) {
 		payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
 		a.sendMaintenanceNotification(ev, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload)
 	}
+	// Bark (iOS 极简推送)
+	if cfg.BarkEnabled && cfg.BarkURL != "" {
+		barkPayload, _ := json.Marshal(map[string]any{
+			"title": fmt.Sprintf("【服务器%s】%s", alertStatusText(ev.Status), ev.ServerID),
+			"body":  fmt.Sprintf("%s: %s (%s)", ev.Kind, ev.Message, stamp.Format("15:04:05")),
+			"group": "server-panel",
+		})
+		a.sendMaintenanceNotification(ev, "bark", cfg.BarkURL, barkPayload)
+	}
+	// 飞书机器人
+	if cfg.FeishuEnabled && cfg.FeishuURL != "" {
+		content := fmt.Sprintf("【服务器%s】\n节点: %s\n类型: %s\n详情: %s\n时间: %s",
+			alertStatusText(ev.Status), ev.ServerID, ev.Kind, ev.Message, stamp.Format("2006-01-02 15:04:05"))
+		feishuPayload, _ := json.Marshal(map[string]any{
+			"msg_type": "text",
+			"content":  map[string]any{"text": content},
+		})
+		a.sendMaintenanceNotification(ev, "feishu", cfg.FeishuURL, feishuPayload)
+	}
+	// 企业微信机器人
+	if cfg.WecomEnabled && cfg.WecomURL != "" {
+		content := fmt.Sprintf("【服务器%s】\n节点: %s\n类型: %s\n详情: %s\n时间: %s",
+			alertStatusText(ev.Status), ev.ServerID, ev.Kind, ev.Message, stamp.Format("2006-01-02 15:04:05"))
+		wecomPayload, _ := json.Marshal(map[string]any{
+			"msgtype": "text",
+			"text":    map[string]any{"content": content},
+		})
+		a.sendMaintenanceNotification(ev, "wecom", cfg.WecomURL, wecomPayload)
+	}
+}
+
+func alertStatusText(st string) string {
+	if st == "resolved" {
+		return "恢复正常"
+	}
+	return "发生告警"
 }
 
 func (a *App) sendMaintenanceNotification(ev AlertEvent, channel, target string, body []byte) {
 	success := false
 	for i := 0; i < 3; i++ {
 		current, err := a.maintenanceConfig()
-		if err != nil || (channel == "webhook" && (!current.WebhookEnabled || current.WebhookURL != target)) || (channel == "telegram" && (!current.TelegramEnabled || "https://api.telegram.org/bot"+current.TelegramToken+"/sendMessage" != target)) {
+		if err != nil {
 			return
+		}
+		switch channel {
+		case "webhook":
+			if !current.WebhookEnabled || current.WebhookURL != target {
+				return
+			}
+		case "telegram":
+			if !current.TelegramEnabled || "https://api.telegram.org/bot"+current.TelegramToken+"/sendMessage" != target {
+				return
+			}
+		case "bark":
+			if !current.BarkEnabled || current.BarkURL != target {
+				return
+			}
+		case "feishu":
+			if !current.FeishuEnabled || current.FeishuURL != target {
+				return
+			}
+		case "wecom":
+			if !current.WecomEnabled || current.WecomURL != target {
+				return
+			}
 		}
 		if postWebhook(target, body) {
 			success = true

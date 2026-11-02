@@ -3,10 +3,16 @@ export interface LiveMetrics {
   cpu_usage: number; mem_used: number; mem_total: number;
   disks: { path: string; fstype: string; total: number; used: number; usage: number }[];
   net_rx_bps: number; net_tx_bps: number; net_total_rx: number; net_total_tx: number;
+  disk_read_bps?: number; disk_write_bps?: number; disk_total_read?: number; disk_total_write?: number;
   load1: number; load5: number; load15: number;
   procs: { pid: number; user: string; name: string; cpu: number; mem: number }[];
   services?: Record<string, string>;
   cert_expiry?: Record<string, number>;
+}
+
+export interface ProbeSummary {
+  latency_ms: number;
+  loss_percent: number;
 }
 
 export interface Server {
@@ -14,8 +20,52 @@ export interface Server {
   os: string; arch: string; agent_version: string; cpu_model: string; cpu_cores: number;
   mem_total: number; boot_time: number; status: string;
   group?: string; note?: string; last_apply?: string;
+  traffic_limit_gb?: number; traffic_alert_pct?: number;
   last_heartbeat: string; last_metrics?: LiveMetrics;
   capabilities?: { log_stream?: boolean; files?: boolean; exec_stream?: boolean };
+  probes?: Record<string, ProbeSummary>;
+}
+
+export interface PublicServerItem {
+  id: string;
+  name: string;
+  group?: string;
+  region: string;
+  flag: string;
+  status: string;
+  os: string;
+  arch: string;
+  cpu_usage: number;
+  mem_used: number;
+  mem_total: number;
+  mem_percent: number;
+  disk_usage: number;
+  net_rx_bps: number;
+  net_tx_bps: number;
+  net_total_rx: number;
+  net_total_tx: number;
+  boot_time: number;
+  last_heartbeat?: string;
+  probes?: Record<string, ProbeSummary>;
+}
+
+export interface PublicClusterStats {
+  total_servers: number;
+  online_servers: number;
+  offline_servers: number;
+  cluster_uptime_pct: number;
+  cluster_rx_bps: number;
+  cluster_tx_bps: number;
+  avg_telecom_ms: number;
+  avg_unicom_ms: number;
+  avg_mobile_ms: number;
+  health_status: "operational" | "degraded" | "critical";
+  updated_at: string;
+}
+
+export interface PublicStatusData {
+  cluster: PublicClusterStats;
+  servers: PublicServerItem[];
 }
 
 export interface MetricRow {
@@ -24,6 +74,8 @@ export interface MetricRow {
   disk_usage?: number;
   network_rx?: number;
   network_tx?: number;
+  disk_read?: number;
+  disk_write?: number;
   load1?: number;
   load5?: number;
   load15?: number;

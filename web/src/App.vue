@@ -1,5 +1,5 @@
 <template>
-  <div v-if="$route.path === '/login'"><router-view /></div>
+  <div v-if="$route.path === '/login' || $route.path === '/status' || $route.path.startsWith('/status/')"><router-view /></div>
   <div v-else class="shell">
     <div v-if="mobileOpen" class="mask" @click="mobileOpen = false"></div>
     <aside class="side" :class="{ open: mobileOpen, mini: collapsed && !isMobile }">
@@ -104,7 +104,8 @@ function active(n: NavItem) {
   return route.path === n.path;
 }
 const crumbs: Record<string, string> = {
-  "/": "总览", "/servers": "服务器", "/network": "网络 / 转发总览", "/frp": "网络 / 内网穿透", "/sites": "网络 / 我的服务",
+  "/": "总览", "/servers": "服务器", "/terminal": "Web 终端", "/store": "应用商店",
+  "/network": "网络 / 转发总览", "/frp": "网络 / 内网穿透", "/sites": "网络 / 我的服务",
   "/status-monitor": "监控 / 服务可用性", "/alerts": "监控 / 告警", "/containers": "监控 / 容器", "/traffic": "监控 / 流量报表",
   "/ops-logs": "监控 / 日志中心",
   "/audit": "运维 / 操作审计", "/backups": "运维 / 数据备份", "/maintenance": "运维 / 维护与通知", "/settings": "设置"

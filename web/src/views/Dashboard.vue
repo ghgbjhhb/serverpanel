@@ -2,6 +2,7 @@
   <PageHead title="总览" desc="集群实时监控与服务器资源全景">
     <template #icon><LayoutDashboard class="hicon" /></template>
     <template #actions>
+      <el-button size="small" @click="openPublicStatus">公开大屏 ↗</el-button>
       <el-button size="small" @click="$router.push('/status-monitor')">可用性监控</el-button>
       <el-button size="small" :loading="refreshing" @click="handleRefresh">刷新</el-button>
       <el-button type="primary" size="small" @click="$router.push('/servers')">＋ 添加服务器</el-button>
@@ -197,6 +198,33 @@
             </span>
           </div>
 
+          <!-- 三网延迟胶囊 (CT/CU/CM) -->
+          <div v-if="s.probes && hasProbes(s.probes)" class="card-probes">
+            <span v-if="s.probes.telecom" class="c-pill" :class="probePillClass(s.probes.telecom)" :title="probeTooltip('电信', s.probes.telecom)">
+              <span class="cp-lbl">电信</span>
+              <span class="cp-val">{{ formatProbeVal(s.probes.telecom) }}</span>
+            </span>
+            <span v-if="s.probes.unicom" class="c-pill" :class="probePillClass(s.probes.unicom)" :title="probeTooltip('联通', s.probes.unicom)">
+              <span class="cp-lbl">联通</span>
+              <span class="cp-val">{{ formatProbeVal(s.probes.unicom) }}</span>
+            </span>
+            <span v-if="s.probes.mobile" class="c-pill" :class="probePillClass(s.probes.mobile)" :title="probeTooltip('移动', s.probes.mobile)">
+              <span class="cp-lbl">移动</span>
+              <span class="cp-val">{{ formatProbeVal(s.probes.mobile) }}</span>
+            </span>
+          </div>
+
+          <!-- 月度账期流量进度条（若配置了限额） -->
+          <div v-if="s.traffic_limit_gb && s.traffic_limit_gb > 0" class="card-traffic-bar">
+            <div class="traffic-bar-info">
+              <span class="tb-lbl">月流量</span>
+              <span class="tb-val"><b>{{ fmtTrafficUsed(s) }}</b> / {{ s.traffic_limit_gb }} GB</span>
+            </div>
+            <div class="tb-track">
+              <div class="tb-fill" :class="trafficBarColor(s)" :style="{ width: `${trafficPct(s)}%` }"></div>
+            </div>
+          </div>
+
           <!-- 底栏：开机时间与心跳 -->
           <div class="card-foot">
             <span class="foot-time">开机 {{ fmtUptime(s.boot_time) }}</span>
@@ -301,6 +329,23 @@
         </template>
       </el-table-column>
 
+      <el-table-column label="三网延迟" min-width="190">
+        <template #default="{ row }">
+          <div v-if="row.status === 'online' && row.probes && hasProbes(row.probes)" class="table-probes">
+            <span v-if="row.probes.telecom" class="c-pill-mini" :class="probePillClass(row.probes.telecom)" :title="probeTooltip('电信', row.probes.telecom)">
+              <span class="cp-lbl">电</span> {{ formatProbeVal(row.probes.telecom) }}
+            </span>
+            <span v-if="row.probes.unicom" class="c-pill-mini" :class="probePillClass(row.probes.unicom)" :title="probeTooltip('联通', row.probes.unicom)">
+              <span class="cp-lbl">联</span> {{ formatProbeVal(row.probes.unicom) }}
+            </span>
+            <span v-if="row.probes.mobile" class="c-pill-mini" :class="probePillClass(row.probes.mobile)" :title="probeTooltip('移动', row.probes.mobile)">
+              <span class="cp-lbl">移</span> {{ formatProbeVal(row.probes.mobile) }}
+            </span>
+          </div>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+
       <el-table-column label="负载" width="80">
         <template #default="{ row }">
           <b v-if="row.status === 'online' && row.last_metrics" class="mono table-load-val">
@@ -383,6 +428,7 @@ import {
   api, ago, copyText, errMsg, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct,
   type AlertItem, type Server as Srv
 } from "../api";
+import type { ProbeSummary } from "../types";
 import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import RingGauge from "../components/RingGauge.vue";
@@ -503,6 +549,55 @@ function textColor(val: number): string {
   if (val >= 90) return "text-bad";
   if (val >= 75) return "text-warn";
   return "";
+}
+
+function openPublicStatus() {
+  window.open("/status", "_blank");
+}
+
+function hasProbes(p?: Record<string, ProbeSummary>) {
+  return !!(p && (p.telecom || p.unicom || p.mobile));
+}
+
+function formatProbeVal(p?: ProbeSummary): string {
+  if (!p || p.latency_ms <= 0) return "—";
+  if (p.loss_percent > 0) {
+    return `${p.latency_ms.toFixed(0)}ms (${p.loss_percent}%)`;
+  }
+  return `${p.latency_ms.toFixed(0)}ms`;
+}
+
+function probePillClass(p?: ProbeSummary): string {
+  if (!p || p.latency_ms <= 0) return "empty";
+  if (p.loss_percent >= 15 || p.latency_ms >= 250) return "bad";
+  if (p.loss_percent > 0 || p.latency_ms >= 120) return "warn";
+  return "good";
+}
+
+function probeTooltip(name: string, p?: ProbeSummary): string {
+  if (!p || p.latency_ms <= 0) return `${name}: 暂无探测数据`;
+  return `${name}: 延时 ${p.latency_ms}ms, 丢包率 ${p.loss_percent}%`;
+}
+
+function fmtTrafficUsed(s: Srv): string {
+  const bytes = (s.last_metrics?.net_total_rx ?? 0) + (s.last_metrics?.net_total_tx ?? 0);
+  const gb = bytes / (1024 * 1024 * 1024);
+  return gb.toFixed(1);
+}
+
+function trafficPct(s: Srv): number {
+  if (!s.traffic_limit_gb || s.traffic_limit_gb <= 0) return 0;
+  const bytes = (s.last_metrics?.net_total_rx ?? 0) + (s.last_metrics?.net_total_tx ?? 0);
+  const gb = bytes / (1024 * 1024 * 1024);
+  return Math.min(100, Math.round((gb / s.traffic_limit_gb) * 100));
+}
+
+function trafficBarColor(s: Srv): string {
+  const pct = trafficPct(s);
+  const alertThresh = s.traffic_alert_pct || 80;
+  if (pct >= 95) return "crit";
+  if (pct >= alertThresh) return "warn";
+  return "ok";
 }
 
 // 过滤后的服务器列表
@@ -1132,7 +1227,86 @@ onUnmounted(() => {
 .name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name .muted { font-weight: 400; margin-left: 6px; }
 .why { font-size: 12px; }
-.go { color: var(--brand); font-size: 13px; white-space: nowrap; }
+/* 三网微胶囊与账期流量条 */
+.card-probes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+.c-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 11px;
+}
+.cp-lbl {
+  font-weight: 600;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+.cp-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.c-pill.good .cp-val { color: var(--ok); }
+.c-pill.warn .cp-val { color: var(--warn); }
+.c-pill.bad .cp-val { color: var(--bad); }
+.c-pill.empty .cp-val { color: var(--ink-3); opacity: 0.5; }
+
+.card-traffic-bar {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.traffic-bar-info {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.tb-lbl { font-weight: 600; }
+.tb-val b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.tb-track {
+  height: 5px;
+  background: var(--hover);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.tb-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width .3s ease;
+}
+.tb-fill.ok { background: var(--brand); }
+.tb-fill.warn { background: var(--warn); }
+.tb-fill.crit { background: var(--bad); }
+
+.table-probes {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.c-pill-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.c-pill-mini.good { color: var(--ok); }
+.c-pill-mini.warn { color: var(--warn); }
+.c-pill-mini.bad { color: var(--bad); }
+.c-pill-mini.empty { color: var(--ink-3); opacity: 0.5; }
 
 /* 响应式适配 */
 @media (max-width: 1200px) {

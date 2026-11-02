@@ -79,6 +79,16 @@
             {{ rootDisk ? `${fmtBytes(rootDisk.used)} / ${fmtBytes(rootDisk.total)}` : "—" }}
           </div>
         </div>
+        <div class="disk-io-stat" title="实时磁盘读写速率">
+          <div class="kpi-name">实时 I/O 速率</div>
+          <div class="kpi-disk-speed mono">
+            <span class="io-read">读 {{ lm && lm.disk_read_bps !== undefined ? fmtBps(lm.disk_read_bps) : "—" }}</span>
+            <span class="io-write">写 {{ lm && lm.disk_write_bps !== undefined ? fmtBps(lm.disk_write_bps) : "—" }}</span>
+          </div>
+          <div class="kpi-sub mono" title="累计磁盘读写总量">
+            累计 读{{ lm && lm.disk_total_read !== undefined ? fmtBytes(lm.disk_total_read) : "—" }} 写{{ lm && lm.disk_total_write !== undefined ? fmtBytes(lm.disk_total_write) : "—" }}
+          </div>
+        </div>
       </div>
 
       <!-- 实时网络与累计卡片 -->
@@ -111,6 +121,7 @@
             <el-radio-button label="cpu_mem">CPU 与内存</el-radio-button>
             <el-radio-button label="load">系统平均负载</el-radio-button>
             <el-radio-button label="net">网络速率吞吐</el-radio-button>
+            <el-radio-button label="disk_io">磁盘读写速率</el-radio-button>
           </el-radio-group>
           <el-radio-group v-model="range" size="small" style="margin-left:10px" @change="draw">
             <el-radio-button label="1h">1小时</el-radio-button>
@@ -235,7 +246,7 @@ const loading = ref(true);
 const activeTab = ref<"svc" | "proc">("svc");
 const chart = ref<HTMLDivElement>();
 const range = ref("24h");
-const metricType = ref<"cpu_mem" | "load" | "net">("cpu_mem");
+const metricType = ref<"cpu_mem" | "load" | "net" | "disk_io">("cpu_mem");
 let ch: echarts.ECharts | null = null;
 let liveTimer = 0;
 let chartTimer = 0;
@@ -383,7 +394,7 @@ async function draw() {
           { name: "15分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load15 || 0).toFixed(2)), lineStyle: { color: "#10b981", width: 2 } }
         ]
       }, true);
-    } else {
+    } else if (metricType.value === "net") {
       const rxRates: number[] = [];
       const txRates: number[] = [];
       for (let i = 0; i < rows.length; i++) {
@@ -419,6 +430,58 @@ async function draw() {
         series: [
           { name: "下行 Rx", type: "line", smooth: true, showSymbol: false, data: rxRates, lineStyle: { color: "#4f46e5", width: 2 }, areaStyle: { color: "rgba(79, 70, 229, 0.12)" } },
           { name: "上行 Tx", type: "line", smooth: true, showSymbol: false, data: txRates, lineStyle: { color: "#10b981", width: 2 }, areaStyle: { color: "rgba(16, 185, 129, 0.08)" } }
+        ]
+      }, true);
+    } else if (metricType.value === "disk_io") {
+      const readRates: number[] = [];
+      const writeRates: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const curr = rows[i];
+        const prev = rows[i - 1];
+        if (i === 0 || !curr || !prev) {
+          readRates.push(0);
+          writeRates.push(0);
+          continue;
+        }
+        const dt = (new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime()) / 1000;
+        const curRead = curr.disk_read ?? 0;
+        const prevRead = prev.disk_read ?? 0;
+        const curWrite = curr.disk_write ?? 0;
+        const prevWrite = prev.disk_write ?? 0;
+        // 兼容历史老数据（原记录中 disk_read/write 为 0）以及计数器重置
+        const readRate = (dt > 0 && prevRead > 0 && curRead >= prevRead) ? Math.round((curRead - prevRead) / dt) : 0;
+        const writeRate = (dt > 0 && prevWrite > 0 && curWrite >= prevWrite) ? Math.round((curWrite - prevWrite) / dt) : 0;
+        readRates.push(readRate);
+        writeRates.push(writeRate);
+      }
+      ch.setOption({
+        tooltip: {
+          trigger: "axis",
+          valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
+        },
+        legend: { textStyle: { color: "var(--ink-2)" } },
+        grid: { left: 56, right: 14, top: 32, bottom: 24 },
+        xAxis: { type: "category", data: xData },
+        yAxis: { type: "value", axisLabel: { formatter: (v: number) => fmtBytes(v) + "/s" } },
+        series: [
+          {
+            name: "磁盘读取",
+            type: "line",
+            smooth: true,
+            showSymbol: false,
+            data: readRates,
+            lineStyle: { color: "#06b6d4", width: 2 },
+            areaStyle: { color: "rgba(6, 182, 212, 0.12)" }
+          },
+          {
+            name: "磁盘写入",
+            type: "line",
+            smooth: true,
+            showSymbol: false,
+            data: writeRates,
+            lineStyle: { color: "#f59e0b", width: 2 },
+            areaStyle: { color: "rgba(245, 158, 11, 0.08)" }
+          }
         ]
       }, true);
     }
@@ -612,6 +675,25 @@ onUnmounted(() => {
 .kpi-net-speed .rx { color: var(--brand); }
 .kpi-net-speed .tx { color: var(--ok); }
 
+.disk-io-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+  flex-shrink: 0;
+}
+.kpi-disk-speed {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 2px 0;
+}
+.kpi-disk-speed .io-read { color: #0284c7; }
+.kpi-disk-speed .io-write { color: var(--warn); }
+[data-theme="dark"] .kpi-disk-speed .io-read { color: #38bdf8; }
+
 /* 趋势图卡片 */
 .chart-card {
   padding: 16px 20px;
@@ -716,9 +798,11 @@ onUnmounted(() => {
 }
 
 /* 响应式适配 */
+@media (max-width: 1240px) {
+  .metric-kpis { grid-template-columns: repeat(2, 1fr); }
+}
 @media (max-width: 1100px) {
   .spec-grid { grid-template-columns: repeat(3, 1fr); gap: 12px; }
-  .metric-kpis { grid-template-columns: repeat(2, 1fr); }
   .detail-two-col { grid-template-columns: 1fr; }
 }
 @media (max-width: 700px) {

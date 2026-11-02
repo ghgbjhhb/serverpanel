@@ -27,3 +27,6 @@ master.err.log
 
 *.exe
 
+
+# 本机临时远程执行辅助脚本（可能包含授权 URL，不入库）。
+exec_remote.py

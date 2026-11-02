@@ -4,7 +4,9 @@
 package agent
 
 import (
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,10 +51,15 @@ var (
 	netMu     sync.Mutex
 	lastNet   net.IOCountersStat
 	lastNetAt time.Time
+
+	diskMu        sync.Mutex
+	lastDiskRead  uint64
+	lastDiskWrite uint64
+	lastDiskAt    time.Time
 )
 
 // Sample 采集一次动态指标（cpu.Percent(0) 相对上次调用，不阻塞 1s）。
-// 线程安全：net 基线受 netMu 保护，gopsutil 调用本身无共享状态。
+// 线程安全：net/disk 基线受互斥锁保护，gopsutil 调用本身无共享状态。
 func Sample() proto.MetricsPayload {
 	m := proto.MetricsPayload{Timestamp: time.Now().Unix()}
 	if pct, err := cpu.Percent(0, false); err == nil && len(pct) > 0 {
@@ -96,6 +103,36 @@ func Sample() proto.MetricsPayload {
 		}
 		lastNet, lastNetAt = cur, time.Now()
 		netMu.Unlock()
+	}
+	if ioMap, err := disk.IOCounters(); err == nil && len(ioMap) > 0 {
+		var curRead, curWrite uint64
+		hasSysBlock := false
+		if st, err := os.Stat("/sys/block"); err == nil && st.IsDir() {
+			hasSysBlock = true
+		}
+		for name, stat := range ioMap {
+			if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "sr") || strings.HasPrefix(name, "ram") {
+				continue
+			}
+			if hasSysBlock {
+				if _, err := os.Stat("/sys/block/" + name); err != nil {
+					continue
+				}
+			}
+			curRead += stat.ReadBytes
+			curWrite += stat.WriteBytes
+		}
+		m.DiskTotalRead, m.DiskTotalWrite = curRead, curWrite
+		diskMu.Lock()
+		if !lastDiskAt.IsZero() {
+			dt := time.Since(lastDiskAt).Seconds()
+			if dt > 0 && curRead >= lastDiskRead && curWrite >= lastDiskWrite {
+				m.DiskReadBps = uint64(float64(curRead-lastDiskRead) / dt)
+				m.DiskWriteBps = uint64(float64(curWrite-lastDiskWrite) / dt)
+			}
+		}
+		lastDiskRead, lastDiskWrite, lastDiskAt = curRead, curWrite, time.Now()
+		diskMu.Unlock()
 	}
 	m.Procs = TopProcs(10)
 	m.ServiceStatus = ServiceStatus()
