@@ -306,3 +306,45 @@ func TestMaintenanceReadOnlyHealth(t *testing.T) {
 		t.Fatal("certificate was modified")
 	}
 }
+
+// A configured destination must be a complete matching rclone remote, not
+// just a similarly named prefix. Never infer readiness from the target field.
+func TestRemoteListed(t *testing.T) {
+	remotes := "s3-archive:\nb2:\n"
+	for _, tc := range []struct {
+		target string
+		want   bool
+	}{
+		{"s3-archive:panel", true},
+		{"b2:panel/backups", true},
+		{"s3:panel", false},
+		{"b2extra:path", false},
+		{"", false},
+		{"/tmp/backup", false},
+		{"b2:sub:folder", true},
+	} {
+		if got := remoteListed(tc.target, remotes); got != tc.want {
+			t.Errorf("remoteListed(%q)=%v, want %v", tc.target, got, tc.want)
+		}
+	}
+}
+
+func TestOffsiteReadinessRequired(t *testing.T) {
+	for _, tc := range []struct {
+		previousEnabled bool
+		previousTarget  string
+		nextEnabled     bool
+		nextTarget      string
+		expected        bool
+	}{
+		{true, "missing:bucket", true, "missing:bucket", false}, // unrelated settings can be saved
+		{false, "missing:bucket", true, "missing:bucket", true},
+		{true, "missing:bucket", true, "new:bucket", true},
+		{true, "missing:bucket", false, "missing:bucket", false},
+		{false, "", false, "", false},
+	} {
+		if got := offsiteReadinessRequired(tc.previousEnabled, tc.previousTarget, tc.nextEnabled, tc.nextTarget); got != tc.expected {
+			t.Errorf("offsiteReadinessRequired(%+v)=%v", tc, got)
+		}
+	}
+}

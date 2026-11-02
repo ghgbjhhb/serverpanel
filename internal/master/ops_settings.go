@@ -192,7 +192,8 @@ func (a *App) maintenanceView(s MaintenanceConfig) gin.H {
 	return gin.H{"config": s, "webhook_configured": s.WebhookURL != "", "telegram_token_configured": s.TelegramToken != "", "telegram_chat_configured": s.TelegramChatID != "",
 		"bark_configured": s.BarkURL != "", "feishu_configured": s.FeishuURL != "", "wecom_configured": s.WecomURL != "",
 		"offsite_configured": s.OffsiteTarget != "", "offsite_last_at": s.LastOffsiteAt, "offsite_last_ok": s.LastOffsiteOk, "offsite_available": rcloneAvailable(),
-		"timezone": time.Now().Location().String(), "status": a.maintenanceStatus(path)}
+		"offsite_remote_ready": offsiteRemoteReady(s.OffsiteTarget),
+		"timezone":             time.Now().Location().String(), "status": a.maintenanceStatus(path)}
 }
 func (a *App) handleGetMaintenance(c *gin.Context) {
 	s, err := a.maintenanceConfig()
@@ -235,6 +236,7 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "maintenance unavailable"})
 		return
 	}
+	previousOffsiteEnabled, previousOffsiteTarget := s.OffsiteEnabled, s.OffsiteTarget
 	s.AutoBackupEnabled, s.BackupTime, s.BackupKeep = in.AutoBackupEnabled, in.BackupTime, in.BackupKeep
 	s.WebhookEnabled, s.TelegramEnabled = in.WebhookEnabled, in.TelegramEnabled
 	s.BarkEnabled, s.FeishuEnabled, s.WecomEnabled = in.BarkEnabled, in.FeishuEnabled, in.WecomEnabled
@@ -253,6 +255,13 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 		}
 		if !rcloneAvailable() {
 			c.JSON(400, gin.H{"error": "rclone not installed on master host; install rclone and configure its remote first"})
+			return
+		}
+		// Allow unrelated maintenance settings to be saved when an existing
+		// offsite destination becomes unavailable. Revalidate on enabling or
+		// changing it, without silently disabling the existing configuration.
+		if offsiteReadinessRequired(previousOffsiteEnabled, previousOffsiteTarget, s.OffsiteEnabled, s.OffsiteTarget) && !offsiteRemoteReady(s.OffsiteTarget) {
+			c.JSON(400, gin.H{"error": "offsite destination not ready: configure the named rclone remote on the master host first"})
 			return
 		}
 	}
@@ -467,14 +476,56 @@ func rcloneAvailable() bool {
 	return err == nil
 }
 
+func offsiteReadinessRequired(previousEnabled bool, previousTarget string, nextEnabled bool, nextTarget string) bool {
+	return nextEnabled && (!previousEnabled || previousTarget != nextTarget)
+}
+
+// remoteListed matches the complete rclone remote name only. It rejects
+// prefix matches (e.g. "s3" must not accidentally resolve "s3-backup").
+func remoteListed(target, remotes string) bool {
+	remote, _, ok := strings.Cut(target, ":")
+	if !ok || remote == "" || strings.Contains(remote, "/") {
+		return false
+	}
+	for _, name := range strings.Split(remotes, "\n") {
+		if strings.TrimSpace(name) == remote+":" {
+			return true
+		}
+	}
+	return false
+}
+
+// offsiteRemoteReady is a *configuration* check, not a successful transfer.
+// Never expose rclone config output, remote credentials or error text in API.
+func offsiteRemoteReady(target string) bool {
+	if target == "" || !rcloneAvailable() {
+		return false
+	}
+	if filepath.IsAbs(target) {
+		// A local path can be an external mount, but do not claim a missing
+		// directory is a ready backup destination.
+		st, err := os.Stat(target)
+		return err == nil && st.IsDir()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "rclone", "listremotes").Output()
+	return err == nil && remoteListed(target, string(output))
+}
+
 // offsitePush rclone copy 单文件到远端；10 分钟熔断，不重试（等下一次自动快照）。
 // 返回布尔而非 error：调用方只记录成败，不把远端细节带回 API。
 func offsitePush(path, target string) bool {
+	if !offsiteRemoteReady(target) {
+		logHub("offsite push skipped: missing or unavailable rclone remote configuration")
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "rclone", "copy", path, target).CombinedOutput()
-	if err != nil {
-		logHub("offsite push failed: " + err.Error() + " (" + strings.TrimSpace(string(out)) + ")")
+	if err := exec.CommandContext(ctx, "rclone", "copy", path, target).Run(); err != nil {
+		// rclone may write sensitive remote paths or account details to
+		// stderr. Discard them rather than logging the combined output.
+		logHub("offsite push failed: rclone copy returned an error; check rclone on the Master host")
 		return false
 	}
 	return true

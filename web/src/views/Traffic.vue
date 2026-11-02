@@ -601,6 +601,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import "echarts/theme/v5";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } from "echarts/components";
@@ -611,6 +612,7 @@ import {
 } from "lucide-vue-next";
 import { api, errMsg, fmtBytes } from "../api";
 import PageHead from "../components/PageHead.vue";
+import { escapeHTML } from "../utils/escapeHTML";
 import { useServers } from "../composables/useServers";
 
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, CanvasRenderer]);
@@ -1037,7 +1039,7 @@ function ensureOverviewChart(): boolean {
   if (!overviewChartRef.value) return false;
   if (!overviewChart || overviewChart.getDom() !== overviewChartRef.value) {
     overviewChart?.dispose();
-    overviewChart = echarts.init(overviewChartRef.value);
+    overviewChart = echarts.init(overviewChartRef.value, "v5");
     overviewChart.on("click", (params) => {
       const srv = overviewServers.value.find(s => s.name === params.name);
       if (srv) switchToDetail(srv.id);
@@ -1074,7 +1076,7 @@ function renderOverviewChart() {
       textStyle: { color: dark ? "#f8fafc" : "#0f172a" },
       formatter: (params: any) => {
         if (!Array.isArray(params) || !params.length) return "";
-        const name = params[0].name;
+        const name = escapeHTML(params[0].name);
         const rx = params.find((p: any) => p.seriesName === "接收 RX")?.value || 0;
         const tx = params.find((p: any) => p.seriesName === "发送 TX")?.value || 0;
         const total = rx + tx;
@@ -1150,7 +1152,7 @@ function ensureDetailChart(): boolean {
   if (!detailChartRef.value) return false;
   if (!detailChart || detailChart.getDom() !== detailChartRef.value) {
     detailChart?.dispose();
-    detailChart = echarts.init(detailChartRef.value);
+    detailChart = echarts.init(detailChartRef.value, "v5");
     roDetail?.disconnect();
     if (typeof ResizeObserver !== "undefined") {
       roDetail = new ResizeObserver(() => detailChart?.resize());
@@ -1189,7 +1191,7 @@ function renderDetailChart() {
       textStyle: { color: dark ? "#f8fafc" : "#0f172a" },
       formatter: (params: any) => {
         if (!Array.isArray(params) || !params.length) return "";
-        const title = params[0].name;
+        const title = escapeHTML(params[0].name);
         const rx = params.find((p: any) => p.seriesName === "接收 RX")?.value || 0;
         const tx = params.find((p: any) => p.seriesName === "发送 TX")?.value || 0;
         const total = rx + tx;

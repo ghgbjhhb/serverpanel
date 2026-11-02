@@ -31,6 +31,16 @@
           <el-checkbox v-model="secrets.clear_offsite_target">清除目标</el-checkbox>
         </el-form-item>
       </el-form>
+      <el-alert
+        v-if="cfg.offsite_enabled && !offsiteRemoteReady"
+        title="异地备份尚不可用：rclone 远端未配置或目标目录不存在"
+        description="请在 Master 服务器上配置对应的 rclone remote 并验证连接，再刷新此页。启用开关不代表备份已成功。"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin:12px 0"
+      />
+      <p class="muted">远端配置检查：{{ offsiteRemoteReady ? '已找到对应目标（尚需实际推送验证）' : '未就绪' }} · rclone：{{ offsiteAvailable ? '已安装' : '未安装' }}</p>
       <p class="muted">上次推送：<template v-if="offsiteLastAt">{{ fmtTime(offsiteLastAt) }} · </template><template v-if="offsiteLastAt !== null">{{ offsiteLastOk ? '成功' : '失败' }}</template><template v-else>尚未推送</template></p>
     </div>
     <div class="card">
@@ -151,7 +161,7 @@ const secrets = ref(emptySecrets());
 const loading = ref(false), saving = ref(false), testingNotify = ref(false), ready = ref(false), error = ref(''), timezone = ref('');
 const webhookConfigured = ref(false), tokenConfigured = ref(false), chatConfigured = ref(false);
 const barkConfigured = ref(false), feishuConfigured = ref(false), wecomConfigured = ref(false);
-const offsiteConfigured = ref(false), offsiteAvailable = ref(false), offsiteLastOk = ref(false), offsiteLastAt = ref<string | null>(null);
+const offsiteConfigured = ref(false), offsiteAvailable = ref(false), offsiteRemoteReady = ref(false), offsiteLastOk = ref(false), offsiteLastAt = ref<string | null>(null);
 const health = ref<{cert_path:string;cert_state:string;cert_expires:string|null;cert_days:number;disk_path:string;disk_percent:number|null}>({cert_path:'',cert_state:'',cert_expires:null,cert_days:0,disk_path:'',disk_percent:null});
 const logs = ref<{id:number;channel:string;event_id:number;event_status:string;success:boolean;created_at:string}[]>([]);
 const certStates:Record<string,string> = { not_configured:'未配置', unreadable:'无法读取', invalid:'证书格式无效', valid:'有效', expired:'已过期', not_yet_valid:'尚未生效' };
@@ -171,6 +181,7 @@ async function load() {
     wecomConfigured.value = !!data.wecom_configured;
     offsiteConfigured.value = !!data.offsite_configured;
     offsiteAvailable.value = !!data.offsite_available;
+    offsiteRemoteReady.value = !!data.offsite_remote_ready;
     offsiteLastOk.value = !!data.offsite_last_ok;
     offsiteLastAt.value = data.offsite_last_at ?? null;
     secrets.value = emptySecrets();

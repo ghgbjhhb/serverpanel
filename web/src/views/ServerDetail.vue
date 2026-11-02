@@ -228,6 +228,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Activity } from "lucide-vue-next";
+import "echarts/theme/v5";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
@@ -498,7 +499,7 @@ watch(s, async () => {
   if (!s.value || ch) return;
   await nextTick();
   if (chart.value) {
-    ch = echarts.init(chart.value);
+    ch = echarts.init(chart.value, "v5");
     resizeObs?.observe(chart.value);
     void draw();
   }
@@ -513,7 +514,7 @@ onMounted(async () => {
   await load();
   await nextTick();
   if (chart.value) {
-    ch = echarts.init(chart.value);
+    ch = echarts.init(chart.value, "v5");
     resizeObs?.observe(chart.value);
   }
   await draw();

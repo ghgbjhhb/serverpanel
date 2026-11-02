@@ -42,6 +42,14 @@ const server = http.createServer((req, res) => {
           net_rx_bps: 0, net_tx_bps: 0, net_total_rx: 0, net_total_tx: 0 }
       })) });
     }
+    if (url.pathname === "/api/v1/traffic/summary") return json({
+      items: [
+        { server_id: "mock-0", today_rx_bytes: "12300000", today_tx_bytes: "3200000",
+          month_rx_bytes: "40000000", month_tx_bytes: "20000000", total_rx_bytes: "60000000", total_tx_bytes: "30000000" },
+        { server_id: "mock-1", today_rx_bytes: "8000000", today_tx_bytes: "2000000",
+          month_rx_bytes: "30000000", month_tx_bytes: "10000000", total_rx_bytes: "40000000", total_tx_bytes: "20000000" }
+      ]
+    });
     if (url.pathname.endsWith("/docker")) return json({
       containers: [
         { name: "dozzle", image: "amir20/dozzle:latest", state: "running" },
@@ -57,10 +65,11 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/audit-count") return json({ listCalls, writes });
   if (url.pathname === "/e2e") {
     const scenario = url.searchParams.get("scenario");
-    const location = scenario === "store" ? "/containers?tab=store&e2e=store" : "/servers?e2e=selection";
+    const location = scenario === "store" ? "/containers?tab=store&e2e=store" :
+      scenario === "traffic" ? "/traffic?e2e=traffic" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
-  if ((url.pathname === "/servers" || url.pathname === "/containers") && url.searchParams.has("e2e")) {
+  if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic") && url.searchParams.has("e2e")) {
     let html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
     const scenario = url.searchParams.get("e2e");
     const injected = fs.readFileSync(path.join(root, "tests", "e2e", scenario + "-client.js"), "utf8");
@@ -74,7 +83,7 @@ const server = http.createServer((req, res) => {
 });
 
 async function runBrowser(scenario, port) {
-  const timeout = scenario === "selection" ? 21500 : 6500;
+  const timeout = scenario === "selection" ? 21500 : scenario === "traffic" ? 12500 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -116,6 +125,7 @@ try {
   const port = server.address().port;
   await runBrowser("selection", port);
   if (process.env.BROWSER_E2E_STORE === "1") await runBrowser("store", port);
+  if (process.env.BROWSER_E2E_CHARTS === "1") await runBrowser("traffic", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
