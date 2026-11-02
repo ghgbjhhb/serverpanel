@@ -443,6 +443,7 @@ import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import RingGauge from "../components/RingGauge.vue";
 import { useServers } from "../composables/useServers";
+import { loadSharedAlerts } from "../composables/sharedAlerts";
 
 const router = useRouter();
 const { servers, refresh, failed, ready: serversReady } = useServers();
@@ -759,9 +760,9 @@ async function loadSide() {
     await Promise.all([
       (async () => {
         try {
-          const a = await api.get("/alerts");
-          alerts.value = a.data.items ?? [];
-          firingCount.value = a.data.firing ?? alerts.value.length;
+          const a = await loadSharedAlerts();
+          alerts.value = a.items;
+          firingCount.value = a.firing;
         } catch {
           // Keep last known good state during intermittent network errors.
         }

@@ -47,3 +47,4 @@ jobs:
           BROWSER_E2E_CHARTS: "1"
           BROWSER_E2E_DASHBOARD: "1"
           BROWSER_E2E_PAGINATION: "1"
+          BROWSER_E2E_PREFETCH: "1"

@@ -10,7 +10,7 @@
         <template v-for="g in navs" :key="g.label">
           <div v-if="g.label && (!collapsed || isMobile)" class="glabel">{{ g.label }}</div>
           <button v-for="n in g.items" :key="n.path" class="nav" :class="{ on: active(n) }"
-            :title="n.label" @click="go(n.path)">
+            :title="n.label" @pointerenter="prefetchNav(n.path, $event)" @focus="prefetchNav(n.path)" @click="go(n.path)">
             <component :is="n.icon" class="nico" />
             <span v-if="!collapsed || isMobile" class="nlabel">{{ n.label }}</span>
             <i v-if="(!collapsed || isMobile) && n.badge" class="badge">{{ n.badge }}</i>
@@ -61,6 +61,8 @@ import {
   ShieldAlert, Sun
 } from "lucide-vue-next";
 import { api } from "./api";
+import { prefetchOnIntent } from "./utils/routePrefetch";
+import { loadSharedAlerts } from "./composables/sharedAlerts";
 import { useTheme } from "./composables/useTheme";
 import { syncTimezone } from "./composables/useTimezone";
 const router = useRouter();
@@ -114,6 +116,9 @@ const crumb = computed(() => {
   if (route.path.startsWith("/servers/")) return "服务器 / 详情";
   return crumbs[route.path] || "多服务器统一管理面板";
 });
+function prefetchNav(path: string, e?: PointerEvent) {
+  prefetchOnIntent(path, e?.pointerType);
+}
 function go(p: string) {
   mobileOpen.value = false;
   router.push(p);
@@ -121,7 +126,7 @@ function go(p: string) {
 let t = 0;
 async function pingAlerts() {
   if (document.hidden) return;
-  try { const { data } = await api.get("/alerts"); firing.value = data.firing ?? (data.items ?? []).length; } catch { /* ignore */ }
+  try { firing.value = (await loadSharedAlerts()).firing; } catch { /* ignore */ }
 }
 async function loadBuildVersion() {
   try {

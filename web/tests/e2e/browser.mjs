@@ -76,7 +76,8 @@ const server = http.createServer((req, res) => {
     const location = scenario === "store" ? "/containers?tab=store&e2e=store" :
       scenario === "traffic" ? "/traffic?e2e=traffic" :
       scenario === "dashboard" ? "/?e2e=dashboard" :
-      scenario === "pagination" ? "/servers?e2e=pagination" : "/servers?e2e=selection";
+      scenario === "pagination" ? "/servers?e2e=pagination" :
+      scenario === "prefetch" ? "/?e2e=prefetch" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
@@ -95,7 +96,7 @@ const server = http.createServer((req, res) => {
 
 async function runBrowser(scenario, port) {
   const timeout = scenario === "selection" ? 21500 : scenario === "pagination" ? 14000 : scenario === "traffic" ? 12500 :
-    scenario === "dashboard" ? 9500 : 6500;
+    scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -140,6 +141,7 @@ try {
   if (process.env.BROWSER_E2E_CHARTS === "1") await runBrowser("traffic", port);
   if (process.env.BROWSER_E2E_DASHBOARD === "1") await runBrowser("dashboard", port);
   if (process.env.BROWSER_E2E_PAGINATION === "1") await runBrowser("pagination", port);
+  if (process.env.BROWSER_E2E_PREFETCH === "1") await runBrowser("prefetch", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
