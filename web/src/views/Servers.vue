@@ -43,21 +43,23 @@
     </div>
   </transition>
 
-  <div class="card">
-    <el-empty v-if="!shown.length" :description="servers.length ? '没有匹配的服务器，试试清空筛选' : '还没有服务器，添加第一台'">
-      <el-button v-if="!servers.length" type="primary" @click="add">＋ 添加服务器</el-button>
-    </el-empty>
+  <div class="card server-table-card">
     <el-table
-      v-else
       ref="tableRef"
       :data="shown"
+      row-key="id"
       class="click-rows"
       style="width:100%"
       v-loading="loading"
       @row-click="onRowClick"
       @selection-change="handleSelectionChange"
     >
-      <el-table-column type="selection" width="45" />
+      <template #empty>
+        <el-empty :description="servers.length ? '没有匹配的服务器，试试清空筛选' : '还没有服务器，添加第一台'">
+          <el-button v-if="!servers.length" type="primary" @click="add">＋ 添加服务器</el-button>
+        </el-empty>
+      </template>
+      <el-table-column type="selection" :reserve-selection="true" width="45" />
       <el-table-column label="状态" width="90" sortable :sort-method="(a: Server, b: Server) => a.status.localeCompare(b.status)">
         <template #default="{ row }"><span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span></template>
       </el-table-column>
@@ -320,7 +322,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import {
@@ -335,6 +337,7 @@ import Meter from "../components/Meter.vue";
 import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServers } from "../composables/useServers";
+import { resolveSelectedServers, retainSelectedIds } from "../utils/serverSelection";
 
 const router = useRouter();
 const { servers, refresh, failed } = useServers();
@@ -349,16 +352,30 @@ const q = ref("");
 const masterVer = ref("");
 
 // 多选与批量操作状态
+// 表格行对象每 15 秒会随数据快照整体替换；选择必须以稳定的服务器 ID 为准，
+// 操作时始终从最新的完整列表取得当前对象（包括被筛选隐藏的服务器）。
 const tableRef = ref();
-const selectedServers = ref<Server[]>([]);
+const selectedServerIds = ref<string[]>([]);
+const selectedServers = computed(() => resolveSelectedServers(servers.value, selectedServerIds.value));
 const selectedOnlineCount = computed(() => selectedServers.value.filter(s => s.status === "online").length);
 const selectedOfflineCount = computed(() => selectedServers.value.filter(s => s.status !== "online").length);
 
 function handleSelectionChange(val: Server[]) {
-  selectedServers.value = val;
+  selectedServerIds.value = retainSelectedIds(val.map(s => s.id), servers.value);
 }
 
+// 真正删除了服务器时才取消其选择；普通轮询、状态变化、筛选和重新排序都保留选择。
+watch(servers, (items) => {
+  const valid = new Set(items.map(s => s.id));
+  const remaining = retainSelectedIds(selectedServerIds.value, items);
+  if (remaining.length !== selectedServerIds.value.length) selectedServerIds.value = remaining;
+  for (const row of (tableRef.value?.getSelectionRows() ?? []) as Server[]) {
+    if (!valid.has(row.id)) tableRef.value?.toggleRowSelection(row, false);
+  }
+}, { flush: "post" });
+
 function clearSelection() {
+  selectedServerIds.value = [];
   tableRef.value?.clearSelection();
 }
 
@@ -839,15 +856,28 @@ onUnmounted(() => { window.clearInterval(clock); });
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
   padding: 10px 18px;
-  margin-bottom: 14px;
+  max-height: 50vh;
+  overflow-y: auto;
+  /* 脱离文档流：勾选时不会把表格向下推，鼠标目标位置始终稳定。 */
+  position: fixed;
+  left: max(260px, calc(50vw - 520px));
+  right: max(32px, calc(50vw - 520px));
+  bottom: 18px;
+  z-index: 8;
+  margin-bottom: 0;
   background: var(--brand-bg);
   border: 1px solid var(--brand);
   border-radius: 10px;
   box-shadow: var(--card-shadow);
 }
+/* 保持稳定的末尾滚动空间，最后一行也不会被浮动操作栏遮住。 */
+.server-table-card { margin-bottom: 100px; }
 .batch-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 13px;
@@ -865,6 +895,7 @@ onUnmounted(() => { window.clearInterval(clock); });
 }
 .batch-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1023,8 +1054,8 @@ onUnmounted(() => { window.clearInterval(clock); });
 
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }
-  .batch-bar { flex-direction: column; align-items: stretch; gap: 10px; }
-  .batch-actions { flex-wrap: wrap; }
+  .batch-bar { left: 14px; right: 14px; bottom: 14px; flex-direction: column; align-items: stretch; gap: 10px; }
+  .server-table-card { margin-bottom: 160px; }
   .form-row-compact { flex-direction: column; gap: 0; }
 }
 </style>
