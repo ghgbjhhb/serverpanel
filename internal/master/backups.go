@@ -417,11 +417,28 @@ func safeJoin(dir, name string) string {
 	}
 	return filepath.Join(dir, name)
 }
+
+type backupListItem struct {
+	Backup
+	Available bool `json:"available"`
+}
+
 func (a *App) handleListBackups(c *gin.Context) {
 	var rows []Backup
 	if err := a.DB.Order("id desc").Find(&rows).Error; err != nil {
 		c.JSON(500, gin.H{"error": "list snapshots failed"})
 		return
 	}
-	c.JSON(200, gin.H{"items": rows})
+	items := make([]backupListItem, 0, len(rows))
+	for _, b := range rows {
+		available := false
+		if path, err := snapshotPath(a.backupDir(), b.Filename); err == nil {
+			if st, err := os.Stat(path); err == nil {
+				available = b.Size > 0 && st.Size() == b.Size
+			}
+		}
+		items = append(items, backupListItem{Backup: b, Available: available})
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, gin.H{"items": items})
 }

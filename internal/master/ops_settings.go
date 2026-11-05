@@ -418,6 +418,48 @@ func (a *App) CheckMaintenance(tlsCertPath string) {
 	}
 }
 
+// hasAutoBackupForDay checks both the metadata ownership and the on-disk
+// file, without deleting orphan records that might later be recovered.
+// backupMu must be held by the caller.
+func (a *App) hasAutoBackupForDay(day string, loc *time.Location) (bool, error) {
+	var owned []MaintenanceBackup
+	if err := a.DB.Order("created_at desc, backup_id desc").Find(&owned).Error; err != nil {
+		return false, err
+	}
+	for _, o := range owned {
+		if o.CreatedAt.In(loc).Format("2006-01-02") != day {
+			continue
+		}
+		var b Backup
+		err := a.DB.Where("id = ? AND filename = ? AND version = ?",
+			o.BackupID, o.Filename, autoBackupVersion).First(&b).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		path, err := snapshotPath(a.backupDir(), b.Filename)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		st, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if b.Size > 0 && st.Size() == b.Size {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (a *App) autoBackupOnce(now time.Time) error {
 	backupMu.Lock()
 	maintenanceSettingsMu.Lock()
@@ -427,11 +469,32 @@ func (a *App) autoBackupOnce(now time.Time) error {
 		maintenanceSettingsMu.Unlock()
 		return err
 	}
-	day := now.Format("2006-01-02")
-	if !cfg.AutoBackupEnabled || cfg.LastBackupDay >= day || now.Format("15:04") < cfg.BackupTime {
+	// Schedule in the panel's configured display timezone, independent of the
+	// host OS timezone. This avoids shifting midnight backups after moving the
+	// Master from an Asia/Shanghai host to a UTC host.
+	loc, err := time.LoadLocation(normalizeTimezone(a.loadSettings().Timezone))
+	if err != nil {
+		backupMu.Unlock()
+		maintenanceSettingsMu.Unlock()
+		return err
+	}
+	localNow := now.In(loc)
+	day := localNow.Format("2006-01-02")
+	if !cfg.AutoBackupEnabled || localNow.Format("15:04") < cfg.BackupTime {
 		backupMu.Unlock()
 		maintenanceSettingsMu.Unlock()
 		return nil
+	}
+	if cfg.LastBackupDay >= day {
+		// Migration may preserve DB rows and last_backup_day but not the
+		// snapshot files. A missing or truncated automatic snapshot cannot
+		// count as today's successful backup.
+		available, checkErr := a.hasAutoBackupForDay(day, loc)
+		if checkErr != nil || available {
+			backupMu.Unlock()
+			maintenanceSettingsMu.Unlock()
+			return checkErr
+		}
 	}
 	_, err = a.createSnapshotLocked(true)
 	if err != nil {

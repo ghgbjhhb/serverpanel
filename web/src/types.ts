@@ -94,6 +94,7 @@ export interface AuditItem {
 
 export interface BackupItem {
   id: number; filename: string; version: string; size: number; created_at: string;
+  available?: boolean;
 }
 
 export interface FirewallRule {

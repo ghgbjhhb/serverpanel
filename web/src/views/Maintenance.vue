@@ -14,7 +14,7 @@
         <el-form-item label="启用自动快照"><el-switch v-model="cfg.auto_backup_enabled" /></el-form-item>
         <el-form-item label="执行时间">
           <el-time-select v-model="cfg.backup_time" start="00:00" step="00:01" end="23:59" :clearable="false" style="width:130px" />
-          <span class="muted" style="margin-left:10px">Master 时区：{{ timezone || "系统默认" }}</span>
+          <span class="muted" style="margin-left:10px">按面板设置的时区执行：{{ timezone || "Asia/Shanghai（默认）" }}</span>
         </el-form-item>
         <el-form-item label="快照保留上限"><el-input-number v-model="cfg.backup_keep" :min="1" :max="365" /></el-form-item>
       </el-form>

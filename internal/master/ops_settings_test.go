@@ -96,7 +96,11 @@ func TestMaintenancePostWebhookStatus(t *testing.T) {
 
 func TestMaintenanceAutoBackupRetention(t *testing.T) {
 	a := maintenanceTestApp(t)
-	now := time.Date(2026, 9, 17, 12, 0, 0, 0, time.Local)
+	zone, err := time.LoadLocation(DefaultTimezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 17, 12, 0, 0, 0, zone)
 	if err := a.autoBackupOnce(now); err != nil {
 		t.Fatal(err)
 	}
