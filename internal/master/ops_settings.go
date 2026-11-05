@@ -513,10 +513,12 @@ func (a *App) retryLatestOffsite(now time.Time, upload func(string, string) bool
 	}
 	ok := upload(src, cfg.OffsiteTarget)
 	attemptedAt := now
-	if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Updates(map[string]any{
-		"last_offsite_at": attemptedAt, "last_offsite_ok": ok,
-		"last_offsite_backup_id": snapshot.ID, "last_offsite_target": cfg.OffsiteTarget,
-	}).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Updates(map[string]any{
+			"last_offsite_at": attemptedAt, "last_offsite_ok": ok,
+			"last_offsite_backup_id": snapshot.ID, "last_offsite_target": cfg.OffsiteTarget,
+		}).Error
+	}); err != nil {
 		return fmt.Errorf("persist offsite result: %w", err)
 	}
 	if !ok {

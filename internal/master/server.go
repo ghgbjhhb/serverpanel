@@ -40,7 +40,7 @@ type App struct {
 	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
 	metricsCh chan metricsJob
 	// probeCh network probe 异步落库队列
-	probeCh   chan networkProbeJob
+	probeCh chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
 	upgradeThrottle *upgradeThrottler
 }
@@ -192,10 +192,12 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 	if len(samples) == 0 {
 		return
 	}
-	err := a.DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "server_id"}, {Name: "carrier"}, {Name: "sampled_at"}},
-		DoNothing: true,
-	}).Create(&samples).Error
+	err := retrySQLiteWrite(func() error {
+		return a.DB.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "server_id"}, {Name: "carrier"}, {Name: "sampled_at"}},
+			DoNothing: true,
+		}).Create(&samples).Error
+	})
 	if err != nil {
 		networkProbeWriteFail.Add(1)
 		logHub("network probe persist fail: " + err.Error())
@@ -204,24 +206,28 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 
 func (a *App) processMetricsJob(job metricsJob) {
 	a.Hub.SetLive(job.serverID, job.raw)
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&ServerMetric{
-			ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
-			MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
-			NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
-			DiskRead: job.m.DiskTotalRead, DiskWrite: job.m.DiskTotalWrite,
-			Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
-			CreatedAt: job.at,
-		}).Error; err != nil {
-			return err
-		}
-		return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
+	err := retrySQLiteWrite(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&ServerMetric{
+				ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
+				MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
+				NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
+				DiskRead: job.m.DiskTotalRead, DiskWrite: job.m.DiskTotalWrite,
+				Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
+				CreatedAt: job.at,
+			}).Error; err != nil {
+				return err
+			}
+			return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
+		})
 	})
 	if err != nil {
 		metricsWriteFail.Add(1)
 		logHub("metric persist fail: " + err.Error())
-	}
-	if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
+		// Never advance a traffic checkpoint for a sample absent from the
+		// metric history. The next successful sample / restart backfill can
+		// still reconcile the unprocessed interval conservatively.
+	} else if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
 		logHub("traffic record failed: " + err.Error())
 	}
 	a.evalMetricsAlerts(job.serverID, job.m)

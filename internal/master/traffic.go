@@ -111,68 +111,70 @@ func (a *App) RecordTraffic(serverID string, rx, tx uint64, at time.Time) error 
 	at = at.UTC()
 	trafficMu.Lock()
 	defer trafficMu.Unlock()
-	return a.DB.Transaction(func(db *gorm.DB) error {
-		var prev TrafficCheckpoint
-		err := db.Where("server_id = ?", serverID).Take(&prev).Error
-		hasPrev := err == nil
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if hasPrev && !at.After(prev.At) {
-			return nil
-		} // duplicate/out-of-order sample
-		day := TrafficDay{ServerID: serverID, Day: at.Format("2006-01-02"), RX: "0", TX: "0", FirstSample: at}
-		err = db.Where("server_id = ? AND day = ?", serverID, day.Day).Take(&day).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		day.Samples++
-		day.LastSample = at
-		if hasPrev {
-			prx, err := strconv.ParseUint(prev.RX, 10, 64)
-			if err != nil {
+	return retrySQLiteWrite(func() error {
+		return a.DB.Transaction(func(db *gorm.DB) error {
+			var prev TrafficCheckpoint
+			err := db.Where("server_id = ?", serverID).Take(&prev).Error
+			hasPrev := err == nil
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			ptx, err := strconv.ParseUint(prev.TX, 10, 64)
-			if err != nil {
+			if hasPrev && !at.After(prev.At) {
+				return nil
+			} // duplicate/out-of-order sample
+			day := TrafficDay{ServerID: serverID, Day: at.Format("2006-01-02"), RX: "0", TX: "0", FirstSample: at}
+			err = db.Where("server_id = ? AND day = ?", serverID, day.Day).Take(&day).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			var drx, dtx uint64
-			reset := rx < prx || tx < ptx
-			if rx >= prx {
-				drx = rx - prx
+			day.Samples++
+			day.LastSample = at
+			if hasPrev {
+				prx, err := strconv.ParseUint(prev.RX, 10, 64)
+				if err != nil {
+					return err
+				}
+				ptx, err := strconv.ParseUint(prev.TX, 10, 64)
+				if err != nil {
+					return err
+				}
+				var drx, dtx uint64
+				reset := rx < prx || tx < ptx
+				if rx >= prx {
+					drx = rx - prx
+				}
+				if tx >= ptx {
+					dtx = tx - ptx
+				}
+				if reset {
+					day.Resets++
+				}
+				if day.RX, err = trafficAdd(day.RX, strconv.FormatUint(drx, 10)); err != nil {
+					return err
+				}
+				if day.TX, err = trafficAdd(day.TX, strconv.FormatUint(dtx, 10)); err != nil {
+					return err
+				}
+				gap := at.Sub(prev.At)
+				boundary := prev.At.UTC().Format("2006-01-02") != day.Day
+				if boundary {
+					day.BoundaryIntervals++
+				}
+				if gap > trafficCoverageGap {
+					day.Gaps++
+				}
+				// Conservative coverage: only short, same-day, non-reset intervals.
+				// A large cumulative delta is retained, but does not imply continuous sampling.
+				if !reset && !boundary && gap <= trafficCoverageGap {
+					day.ObservedSeconds += gap.Seconds()
+				}
 			}
-			if tx >= ptx {
-				dtx = tx - ptx
-			}
-			if reset {
-				day.Resets++
-			}
-			if day.RX, err = trafficAdd(day.RX, strconv.FormatUint(drx, 10)); err != nil {
+			if err := db.Save(&day).Error; err != nil {
 				return err
 			}
-			if day.TX, err = trafficAdd(day.TX, strconv.FormatUint(dtx, 10)); err != nil {
-				return err
-			}
-			gap := at.Sub(prev.At)
-			boundary := prev.At.UTC().Format("2006-01-02") != day.Day
-			if boundary {
-				day.BoundaryIntervals++
-			}
-			if gap > trafficCoverageGap {
-				day.Gaps++
-			}
-			// Conservative coverage: only short, same-day, non-reset intervals.
-			// A large cumulative delta is retained, but does not imply continuous sampling.
-			if !reset && !boundary && gap <= trafficCoverageGap {
-				day.ObservedSeconds += gap.Seconds()
-			}
-		}
-		if err := db.Save(&day).Error; err != nil {
-			return err
-		}
-		next := TrafficCheckpoint{ServerID: serverID, RX: strconv.FormatUint(rx, 10), TX: strconv.FormatUint(tx, 10), At: at}
-		return db.Save(&next).Error
+			next := TrafficCheckpoint{ServerID: serverID, RX: strconv.FormatUint(rx, 10), TX: strconv.FormatUint(tx, 10), At: at}
+			return db.Save(&next).Error
+		})
 	})
 }
 
