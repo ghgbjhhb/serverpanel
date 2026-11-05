@@ -163,36 +163,65 @@ func snapshotPath(dir, name string) (string, error) {
 	}
 	return p, nil
 }
+
+// The caller must hold backupMu while opening the snapshot. Keeping the file
+// descriptor open allows deletion/rotation after unlock without a TOCTOU 404
+// or a truncated download (Unix keeps the unlinked inode alive until close).
+func openSnapshotForDownload(dir, filename string) (*os.File, os.FileInfo, error) {
+	path, err := snapshotPath(dir, filename)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errors.New("snapshot no longer a regular file")
+	}
+	return f, st, nil
+}
+
 func (a *App) handleDownloadBackup(c *gin.Context) {
-	// 下载不持全局锁：先短锁解析出文件路径，流式发送时只保护文件存在性，
-	// 避免大文件下载阻塞快照创建/删除。
+	// Resolve and open the snapshot under lock; release it before streaming.
+	// On Linux the FD stays valid if another request deletes the old backup.
 	backupMu.Lock()
 	b, ok := a.findBackup(c)
-	var p string
-	var perr error
+	var f *os.File
+	var st os.FileInfo
+	var err error
 	if ok {
-		p, perr = snapshotPath(a.backupDir(), b.Filename)
+		f, st, err = openSnapshotForDownload(a.backupDir(), b.Filename)
 	}
-	name := b.Filename
 	backupMu.Unlock()
 	if !ok {
 		return
 	}
-	if perr != nil {
+	if err != nil {
 		c.JSON(404, gin.H{"error": "snapshot file unavailable"})
 		return
 	}
-	// 备份是含全部凭证的 DB 全量，下载是最高价值外泄面——必须落审计。
+	defer f.Close()
+	// The backup contains all panel credentials. Refuse to send it unless
+	// its successful download has been recorded in the audit table.
 	uid, _ := c.Get("uid")
 	var uidU uint
 	if u, ok := uid.(uint); ok {
 		uidU = u
 	}
-	a.DB.Create(&AuditLog{UserID: uidU, ServerID: "",
+	if err := a.DB.Create(&AuditLog{UserID: uidU, ServerID: "",
 		Action: "GET /backups/:id/download", Target: b.Filename,
 		IP: c.ClientIP(), Status: "ok", Detail: "download snapshot",
-		CreatedAt: time.Now()})
-	c.FileAttachment(p, name)
+		CreatedAt: time.Now()}).Error; err != nil {
+		c.JSON(503, gin.H{"error": "cannot audit snapshot download"})
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", "attachment; filename="+strconv.Quote(b.Filename))
+	c.DataFromReader(200, st.Size(), "application/octet-stream", f, nil)
 }
 func (a *App) deleteSnapshotLocked(b Backup) error {
 	p, err := snapshotPath(a.backupDir(), b.Filename)

@@ -43,10 +43,12 @@ type MaintenanceConfig struct {
 	MasterDiskWarn    float64 `json:"master_disk_warn"`
 	// Offsite 异地备份：自动快照成功后用 rclone 推送副本到远端存储。
 	// Target 形如 rclone 远端 "b2:panel-backups" 或本机另一块盘 "/mnt/nas/panel"。
-	OffsiteEnabled bool       `json:"offsite_enabled"`
-	OffsiteTarget  string     `json:"-"`
-	LastOffsiteAt  *time.Time `json:"-"`
-	LastOffsiteOk  bool       `json:"-"`
+	OffsiteEnabled      bool       `json:"offsite_enabled"`
+	OffsiteTarget       string     `json:"-"`
+	LastOffsiteAt       *time.Time `json:"-"`
+	LastOffsiteOk       bool       `json:"-"`
+	LastOffsiteBackupID uint       `json:"-"`
+	LastOffsiteTarget   string     `json:"-"`
 }
 
 // Ownership is recorded only after this module successfully creates an automatic snapshot.
@@ -69,6 +71,11 @@ type maintenanceRuntime struct{ certPath string }
 
 var maintenanceApps sync.Map // *App -> maintenanceRuntime; no changes to shared App required
 var maintenanceSettingsMu sync.Mutex
+
+// Offsite transfers must not overlap, but must not hold backupMu for minutes.
+var offsiteAttemptMu sync.Mutex
+
+const offsiteRetryInterval = 30 * time.Minute
 
 // InitMaintenance migrates only this module. Call once after NewApp, before StartJanitor.
 // It neither sends notifications nor creates snapshots.
@@ -390,6 +397,14 @@ func (a *App) CheckMaintenance(tlsCertPath string) {
 	if err := a.autoBackupOnce(time.Now()); err != nil {
 		logHub("maintenance snapshot failed")
 	}
+	// Remote uploads can take up to ten minutes. They must not delay the
+	// janitor's health checks, pruning, and offline detection. TryLock inside
+	// the worker coalesces concurrent 10-minute scheduled attempts safely.
+	go func() {
+		if err := a.retryLatestOffsite(time.Now(), offsitePush); err != nil {
+			logHub("maintenance offsite backup transfer failed")
+		}
+	}()
 	s := a.maintenanceStatus(tlsCertPath)
 	if s.DiskPercent != nil {
 		a.threshold("master_disk", "master", *s.DiskPercent, cfg.MasterDiskWarn, "Master 数据磁盘 %.0f%% ≥ %.0f%%", 1)
@@ -418,7 +433,7 @@ func (a *App) autoBackupOnce(now time.Time) error {
 		maintenanceSettingsMu.Unlock()
 		return nil
 	}
-	snap, err := a.createSnapshotLocked(true)
+	_, err = a.createSnapshotLocked(true)
 	if err != nil {
 		backupMu.Unlock()
 		maintenanceSettingsMu.Unlock()
@@ -434,23 +449,78 @@ func (a *App) autoBackupOnce(now time.Time) error {
 		maintenanceSettingsMu.Unlock()
 		return err
 	}
-	offsiteTarget := cfg.OffsiteTarget
-	offsiteEnabled := cfg.OffsiteEnabled && offsiteTarget != ""
-	snapFile := snap.Filename
 	backupMu.Unlock()
 	maintenanceSettingsMu.Unlock()
-	// rclone 外推可能长达 10 分钟，绝不能占着 backupMu——否则全站备份
-	// 下载/删除/恢复接口都在 Lock() 上等。快照已落定后才做，与本地链分离。
-	if offsiteEnabled {
-		p := filepath.Join(a.backupDir(), snapFile)
-		ok := offsitePush(p, offsiteTarget)
-		now := time.Now()
-		if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Updates(map[string]any{"last_offsite_at": now, "last_offsite_ok": ok}).Error; err != nil {
-			logHub("offsite status persist failed: " + err.Error())
+	// Offsite runs separately in CheckMaintenance. Local snapshot success must
+	// never be reclassified as a snapshot failure due to an external provider.
+	// The 10-minute rclone timeout also must not block backup/restore/download.
+	return nil
+}
+
+// offsiteRetryDue ties success to both snapshot identity and destination.
+// A successful upload to an old remote must not suppress a changed target.
+func offsiteRetryDue(cfg MaintenanceConfig, backupID uint, now time.Time) bool {
+	if !cfg.OffsiteEnabled || cfg.OffsiteTarget == "" || backupID == 0 {
+		return false
+	}
+	if cfg.LastOffsiteBackupID != backupID || cfg.LastOffsiteTarget != cfg.OffsiteTarget {
+		return true
+	}
+	if cfg.LastOffsiteOk {
+		return false
+	}
+	return cfg.LastOffsiteAt == nil || now.Sub(*cfg.LastOffsiteAt) >= offsiteRetryInterval
+}
+
+// retryLatestOffsite retries the newest owned automatic snapshot every 30
+// minutes after a failure. It never creates another local backup and never
+// retries manual backups. The upload callback permits isolated tests without
+// actually contacting remote object storage.
+func (a *App) retryLatestOffsite(now time.Time, upload func(string, string) bool) error {
+	if !offsiteAttemptMu.TryLock() {
+		return nil
+	}
+	defer offsiteAttemptMu.Unlock()
+	cfg, err := a.maintenanceConfig()
+	if err != nil {
+		return err
+	}
+	if !cfg.OffsiteEnabled || cfg.OffsiteTarget == "" {
+		return nil
+	}
+	var owned MaintenanceBackup
+	if err := a.DB.Order("created_at desc, backup_id desc").Take(&owned).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
 		}
-		if !ok {
-			return errors.New("offsite push failed: " + snapFile)
-		}
+		return err
+	}
+	var snapshot Backup
+	if err := a.DB.Where("id = ? AND filename = ? AND version = ?",
+		owned.BackupID, owned.Filename, autoBackupVersion).Take(&snapshot).Error; err != nil {
+		return err
+	}
+	if !offsiteRetryDue(cfg, snapshot.ID, now) {
+		return nil
+	}
+	// Only protect resolution against an overlapping local delete. Never hold
+	// the global backup lock while rclone performs potentially slow I/O.
+	backupMu.Lock()
+	src, err := snapshotPath(a.backupDir(), snapshot.Filename)
+	backupMu.Unlock()
+	if err != nil {
+		return fmt.Errorf("offsite source missing: %w", err)
+	}
+	ok := upload(src, cfg.OffsiteTarget)
+	attemptedAt := now
+	if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Updates(map[string]any{
+		"last_offsite_at": attemptedAt, "last_offsite_ok": ok,
+		"last_offsite_backup_id": snapshot.ID, "last_offsite_target": cfg.OffsiteTarget,
+	}).Error; err != nil {
+		return fmt.Errorf("persist offsite result: %w", err)
+	}
+	if !ok {
+		return errors.New("offsite backup transfer failed")
 	}
 	return nil
 }
