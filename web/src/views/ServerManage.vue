@@ -139,6 +139,7 @@ async function upgrade() {
   finally { busy.value = ""; }
 }
 async function rebootHost() {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm(
       `确定要重启服务器 ${s.value?.name || sid()} 吗？重启期间所有连接将中断，预计 1~3 分钟后重新上线。`,
@@ -146,11 +147,21 @@ async function rebootHost() {
       { type: "warning", confirmButtonText: "确认重启服务器", cancelButtonText: "取消" }
     );
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消本次重启");
+    return;
+  }
   busy.value = "reboot";
   try {
-    await runExecAndWait(sid(), "sudo reboot || reboot");
-    ElMessage.success("已发送重启指令，服务器正在重启...");
-    setTimeout(load, 3000);
+    const result = await runExecAndWait(serverId, "sudo reboot || reboot");
+    if (result.ok) {
+      ElMessage.success("已确认重启命令执行，正在等待服务器重新上线…");
+    } else {
+      // A reboot often drops the Agent connection before it can acknowledge.
+      // Report uncertainty, not a fabricated success or a definite failure.
+      ElMessage.warning(`未收到重启成功回执，请检查在线状态：${result.output.slice(0, 120)}`);
+    }
+    if (sid() === serverId) setTimeout(load, 3000);
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "下发重启指令失败"));
   } finally {

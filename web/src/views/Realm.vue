@@ -148,9 +148,10 @@ async function installRealm() {
   instBusy.value = true;
   try {
     const r = await runExecAndWait(sid(), REALM_INSTALL_SCRIPT);
+    if (!r.ok) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
     if (/ALREADY_INSTALLED/.test(r.output)) { ElMessage.info("realm 已安装"); return; }
     if (/NEED_ROOT/.test(r.output)) { ElMessage.error("目标不是 root，无法安装"); return; }
-    if (!r.ok || !/INSTALL_STARTED/.test(r.output)) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
+    if (!/INSTALL_STARTED/.test(r.output)) { ElMessage.error("未确认 realm 安装任务启动"); return; }
     installing.value = true;
     ElMessage.success("安装已在后台开始，1-2 分钟后点“安装进度”查看");
   } catch (e: unknown) {

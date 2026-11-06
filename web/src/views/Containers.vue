@@ -182,9 +182,10 @@ async function installDocker() {
   instBusy.value = true;
   try {
     const r = await runExecAndWait(sid.value, DOCKER_INSTALL_SCRIPT);
+    if (!r.ok) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
     if (/ALREADY_INSTALLED/.test(r.output)) { ElMessage.info("Docker 已安装，正在刷新快照"); refresh(); return; }
     if (/NEED_ROOT/.test(r.output)) { ElMessage.error("目标不是 root，无法安装"); return; }
-    if (!r.ok || !/INSTALL_STARTED/.test(r.output)) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
+    if (!/INSTALL_STARTED/.test(r.output)) { ElMessage.error("未确认 Docker 安装任务启动"); return; }
     installing.value = true;
     ElMessage.success("安装已在后台开始，2-3 分钟后点“安装进度”查看");
   } catch (e: unknown) {
@@ -296,6 +297,7 @@ async function fetchContainerLogs(id: string) {
   try {
     const cmd = `docker logs --tail 200 ${id}`;
     const r = await runExecAndWait(sid.value, cmd);
+    if (!r.ok) throw new Error(r.output || "Agent 未确认日志读取成功");
     cLogText.value = r.output || "（无日志输出）";
   } catch (e: unknown) {
     cLogText.value = errMsg(e, "获取日志失败");
