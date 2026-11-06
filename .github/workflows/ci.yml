@@ -53,3 +53,4 @@ jobs:
           BROWSER_E2E_FILES: "1"
           BROWSER_E2E_FILES_PENDING: "1"
           BROWSER_E2E_TERMINAL_SWITCH: "1"
+          BROWSER_E2E_MANAGE_SWITCH: "1"

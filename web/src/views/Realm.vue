@@ -119,12 +119,17 @@ async function toggle(r: RealmRule) {
   finally { busy.value = false; }
 }
 async function remove(r: RealmRule) {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm(`删除转发 ${r.name}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消删除转发");
+    return;
+  }
   busy.value = true;
   try {
-    await api.delete(`/servers/${sid()}/realm/rules/${r.id}`);
+    await api.delete(`/servers/${serverId}/realm/rules/${r.id}`);
     ElMessage.success("已删除"); load(); pingApply();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "删除失败"));
@@ -140,14 +145,19 @@ const logShow = ref(false);
 const logText = ref("");
 const logBusy = ref(false);
 async function installRealm() {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm(
       "在该机器后台安装 realm（官方 release 二进制 + systemd 服务）？需要 root 和外网访问，约 1-2 分钟。",
       "安装 realm", { type: "info", confirmButtonText: "开始安装", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消安装 Realm");
+    return;
+  }
   instBusy.value = true;
   try {
-    const r = await runExecAndWait(sid(), REALM_INSTALL_SCRIPT);
+    const r = await runExecAndWait(serverId, REALM_INSTALL_SCRIPT);
     if (!r.ok) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
     if (/ALREADY_INSTALLED/.test(r.output)) { ElMessage.info("realm 已安装"); return; }
     if (/NEED_ROOT/.test(r.output)) { ElMessage.error("目标不是 root，无法安装"); return; }

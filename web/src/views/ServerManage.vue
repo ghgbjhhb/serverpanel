@@ -117,23 +117,33 @@ async function save() {
   }
 }
 async function restart() {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm("重启该服务器的 Agent？约 5 秒后自动重连。", "确认重启", { type: "warning", confirmButtonText: "重启", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消重启 Agent");
+    return;
+  }
   busy.value = "restart";
   try {
-    await api.post(`/servers/${sid()}/restart`);
+    await api.post(`/servers/${serverId}/restart`);
     ElMessage.success("已下发");
   } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
   finally { busy.value = ""; }
 }
 async function upgrade() {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm("从 Master 拉取新 Agent 二进制并重启？升级失败时 5 分钟内自动回滚。", "确认升级", { type: "warning", confirmButtonText: "升级", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消升级 Agent");
+    return;
+  }
   busy.value = "upgrade";
   try {
-    await api.post(`/servers/${sid()}/upgrade`);
+    await api.post(`/servers/${serverId}/upgrade`);
     ElMessage.success("已下发升级");
   } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
   finally { busy.value = ""; }
@@ -170,12 +180,17 @@ async function rebootHost() {
 }
 
 async function remove() {
+  const serverId = sid();
   try {
     await ElMessageBox.confirm(`删除服务器 ${s.value?.name}？Token 与规则一并清除。`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消本次删除");
+    return;
+  }
   busy.value = "remove";
   try {
-    await api.delete(`/servers/${sid()}?confirm=true`);
+    await api.delete(`/servers/${serverId}?confirm=true`);
     ElMessage.success("已删除");
     router.push("/servers");
   } catch (e: unknown) {

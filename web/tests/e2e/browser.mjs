@@ -151,7 +151,8 @@ const server = http.createServer((req, res) => {
       scenario === "backups" ? "/backups?e2e=backups" :
       scenario === "files" ? "/servers/mock-0/files?e2e=files" :
       scenario === "files-pending" ? "/servers/mock-0/files?e2e=files-pending" :
-      scenario === "terminal-switch" ? "/servers/mock-0/terminal?e2e=terminal-switch" : "/servers?e2e=selection";
+      scenario === "terminal-switch" ? "/servers/mock-0/terminal?e2e=terminal-switch" :
+      scenario === "manage-switch" ? "/servers/mock-0/manage?e2e=manage-switch" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
@@ -177,7 +178,7 @@ async function runBrowser(scenario, port) {
     scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 :
     scenario === "detail" ? 14500 : scenario === "backups" ? 9500 :
     scenario === "files" ? 11000 : scenario === "files-pending" ? 8500 :
-    scenario === "terminal-switch" ? 15000 : 6500;
+    scenario === "terminal-switch" ? 15000 : scenario === "manage-switch" ? 14000 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -228,6 +229,7 @@ try {
   if (process.env.BROWSER_E2E_FILES === "1") await runBrowser("files", port);
   if (process.env.BROWSER_E2E_FILES_PENDING === "1") await runBrowser("files-pending", port);
   if (process.env.BROWSER_E2E_TERMINAL_SWITCH === "1") await runBrowser("terminal-switch", port);
+  if (process.env.BROWSER_E2E_MANAGE_SWITCH === "1") await runBrowser("manage-switch", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));

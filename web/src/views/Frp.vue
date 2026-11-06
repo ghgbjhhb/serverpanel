@@ -110,13 +110,18 @@ async function save() {
   }
 }
 async function push() {
-  if (!sid.value) return;
+  const serverId = sid.value;
+  if (!serverId) return;
   try {
     await ElMessageBox.confirm("下发 frpc.toml 并重启 frpc？若配置错误可能中断 frp 隧道。", "确认下发", { type: "warning", confirmButtonText: "下发", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid.value !== serverId) {
+    ElMessage.warning("服务器已切换，取消下发 FRP 配置");
+    return;
+  }
   pushing.value = true;
   try {
-    await api.post(`/frp/push/${sid.value}`);
+    await api.post(`/frp/push/${serverId}`);
     ElMessage.success("已下发"); load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "下发失败"));

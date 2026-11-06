@@ -175,13 +175,18 @@ const logShow = ref(false);
 const logText = ref("");
 const logBusy = ref(false);
 async function installDocker() {
-  if (!sid.value) return;
+  const serverId = sid.value;
+  if (!serverId) return;
   try {
     await ElMessageBox.confirm("在该机器后台安装 Docker（系统软件源 docker.io，含服务自启）？需要 root 和外网，约 1-3 分钟。", "安装 Docker", { type: "info", confirmButtonText: "开始安装", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid.value !== serverId) {
+    ElMessage.warning("服务器已切换，取消安装 Docker");
+    return;
+  }
   instBusy.value = true;
   try {
-    const r = await runExecAndWait(sid.value, DOCKER_INSTALL_SCRIPT);
+    const r = await runExecAndWait(serverId, DOCKER_INSTALL_SCRIPT);
     if (!r.ok) { ElMessage.error(errMsg(new Error(r.output), "安装启动失败")); return; }
     if (/ALREADY_INSTALLED/.test(r.output)) { ElMessage.info("Docker 已安装，正在刷新快照"); refresh(); return; }
     if (/NEED_ROOT/.test(r.output)) { ElMessage.error("目标不是 root，无法安装"); return; }
@@ -256,7 +261,8 @@ function portItems(row: Container): PortItem[] {
 }
 
 async function controlContainer(row: Container, action: "restart" | "start" | "stop") {
-  if (!sid.value) return;
+  const serverId = sid.value;
+  if (!serverId) return;
   const actText = action === "restart" ? "重启" : action === "start" ? "启动" : "停止";
   try {
     await ElMessageBox.confirm(`确认对容器 “${row.name}” 执行 [${actText}] 操作？`, `${actText}容器`, {
@@ -265,11 +271,14 @@ async function controlContainer(row: Container, action: "restart" | "start" | "s
       cancelButtonText: "取消",
     });
   } catch { return; }
-
+  if (sid.value !== serverId) {
+    ElMessage.warning("服务器已切换，取消容器操作");
+    return;
+  }
   cBusy.value = row.id;
   try {
     const cmd = `docker ${action} ${row.id}`;
-    const r = await runExecAndWait(sid.value, cmd);
+    const r = await runExecAndWait(serverId, cmd);
     if (!r.ok) {
       ElMessage.error(errMsg(new Error(r.output), `${actText}失败`));
     } else {
@@ -292,17 +301,19 @@ async function viewLogs(row: Container) {
 }
 
 async function fetchContainerLogs(id: string) {
-  if (!sid.value || !id) return;
+  const serverId = sid.value;
+  if (!serverId || !id) return;
   cLogLoading.value = true;
   try {
     const cmd = `docker logs --tail 200 ${id}`;
-    const r = await runExecAndWait(sid.value, cmd);
+    const r = await runExecAndWait(serverId, cmd);
+    if (sid.value !== serverId || cLogId.value !== id) return;
     if (!r.ok) throw new Error(r.output || "Agent 未确认日志读取成功");
     cLogText.value = r.output || "（无日志输出）";
   } catch (e: unknown) {
-    cLogText.value = errMsg(e, "获取日志失败");
+    if (sid.value === serverId && cLogId.value === id) cLogText.value = errMsg(e, "获取日志失败");
   } finally {
-    cLogLoading.value = false;
+    if (sid.value === serverId && cLogId.value === id) cLogLoading.value = false;
   }
 }
 

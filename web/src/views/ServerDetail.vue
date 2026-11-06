@@ -357,6 +357,7 @@ async function load() {
 
 const svcBusy = ref("");
 async function controlSvc(name: string, act: "start" | "stop" | "restart") {
+  const serverId = route.params.id as string;
   const actNames = { start: "启动", stop: "停止", restart: "重启" };
   try {
     await ElMessageBox.confirm(`确定${actNames[act]}服务 ${name}？`, `${actNames[act]}服务`, {
@@ -367,9 +368,13 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
   } catch {
     return;
   }
+  if (route.params.id !== serverId || s.value?.id !== serverId) {
+    ElMessage.warning("服务器已切换，取消服务操作");
+    return;
+  }
   svcBusy.value = name;
   try {
-    const res = await runExecAndWait(s.value!.id, `systemctl ${act} ${name}`);
+    const res = await runExecAndWait(serverId, `systemctl ${act} ${name}`);
     if (res.ok) {
       ElMessage.success(`服务 ${name} 已执行${actNames[act]}`);
       setTimeout(reload, 1200);
@@ -384,6 +389,7 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
 }
 
 async function killProc(row: { pid: number; name: string }) {
+  const serverId = route.params.id as string;
   try {
     await ElMessageBox.confirm(`结束进程 ${row.name} (PID: ${row.pid})？强制结束可能导致未保存数据丢失。`, "结束进程", {
       type: "warning",
@@ -393,8 +399,12 @@ async function killProc(row: { pid: number; name: string }) {
   } catch {
     return;
   }
+  if (route.params.id !== serverId || s.value?.id !== serverId) {
+    ElMessage.warning("服务器已切换，取消结束进程");
+    return;
+  }
   try {
-    const res = await runExecAndWait(s.value!.id, `kill -9 ${row.pid}`);
+    const res = await runExecAndWait(serverId, `kill -9 ${row.pid}`);
     if (res.ok) {
       ElMessage.success(`已向进程 ${row.pid} 发送 SIGKILL`);
       setTimeout(reload, 1200);

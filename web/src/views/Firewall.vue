@@ -146,27 +146,38 @@ async function toggle(row: FirewallRule) {
   finally { busy.value = false; }
 }
 async function add() {
+  const serverId = route.params.id as string;
+  const draft = { ...f.value };
   const ok = await formRef.value?.validate().catch(() => false);
   if (!ok) return;
-  if (f.value.port_end < f.value.port_start) { ElMessage.warning("结束端口不能小于起始端口"); return; }
-  const warn = dangerOf(f.value);
+  if (draft.port_end < draft.port_start) { ElMessage.warning("结束端口不能小于起始端口"); return; }
+  const warn = dangerOf(draft);
   if (warn) {
     try {
       await ElMessageBox.confirm(warn, "高危规则", { type: "warning", confirmButtonText: "确认添加", cancelButtonText: "取消" });
     } catch { return; }
   }
+  if (route.params.id !== serverId) {
+    ElMessage.warning("服务器已切换，取消添加防火墙规则");
+    return;
+  }
   busy.value = true;
-  try { await api.post(`/servers/${route.params.id}/firewall/rules`, f.value); ElMessage.success("已下发"); load(); pingApply(); }
+  try { await api.post(`/servers/${serverId}/firewall/rules`, draft); ElMessage.success("已下发"); load(); pingApply(); }
   catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
   finally { busy.value = false; }
 }
 async function remove(row: FirewallRule) {
+  const serverId = route.params.id as string;
   try {
     await ElMessageBox.confirm(`删除 ${row.protocol} ${row.port_start} (${row.action})？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
+  if (route.params.id !== serverId) {
+    ElMessage.warning("服务器已切换，取消删除防火墙规则");
+    return;
+  }
   busy.value = true;
   try {
-    await api.delete(`/servers/${route.params.id}/firewall/rules/${row.id}`);
+    await api.delete(`/servers/${serverId}/firewall/rules/${row.id}`);
     ElMessage.success("已删除并下发"); load(); pingApply();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "删除失败"));
