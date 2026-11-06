@@ -228,7 +228,7 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import { Bot, ChevronDown, ChevronUp, Copy, TerminalSquare } from "lucide-vue-next";
@@ -330,18 +330,16 @@ function runCmdDirect(cmd: string) {
   run({ id: "q", name: cmd, cmd });
 }
 
-async function onServerChange(newId: string) {
+function onServerChange(newId: string) {
   if (!newId) return;
   activeServerId.value = newId;
   localStorage.setItem("last_term_server", newId);
-  closeConn();
-  opened = false;
-  blocked.value = false;
-  if (term) term.reset();
-  await open();
+  // One watcher handles both dropdown switches and route-parameter changes.
 }
 
 function retry() {
+  openSeq++;
+  pendingInput = "";
   blocked.value = false;
   opened = false;
   closeConn();
@@ -357,6 +355,8 @@ let term: Terminal | null = null;
 let ws: WebSocket | null = null;
 let fit: FitAddon | null = null;
 let opened = false;
+let openSeq = 0;
+let connectedServerId = "";
 let dataDisp: { dispose(): void } | null = null;
 
 function toggleFullscreen() {
@@ -395,32 +395,40 @@ function onResize() { sendResize(); }
 function closeConn() {
   connSeq++;
   connected.value = false;
+  connectedServerId = "";
   try { ws?.close(); } catch { /* ignore */ }
   ws = null;
 }
 // 一键运行：命令 + 回车直接发 PTY（与手工输入同一通道）。
 // 连接可能被中间链路静默掐断：非 OPEN 时自动重连一次再下发，而不是点也白点。
 async function run(s: Snip) {
+  const target = currentServerId.value;
+  if (!target) { ElMessage.warning("请先选择目标服务器"); return; }
   const payload = JSON.stringify({ op: "input", data: s.cmd + "\r" });
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if (ws?.readyState === WebSocket.OPEN && connectedServerId === target) {
     ws.send(payload);
     ElMessage.success(`已下发：${s.name}`);
     return;
   }
   ElMessage.info("终端重连中，连上后自动下发");
   connect();
-  if (await waitOpen(8000) && ws && ws.readyState === WebSocket.OPEN) {
+  const requestSeq = connSeq;
+  if (await waitOpen(8000, requestSeq, target) &&
+      ws?.readyState === WebSocket.OPEN && connectedServerId === target) {
     ws.send(payload);
     ElMessage.success(`已下发：${s.name}`);
+  } else if (currentServerId.value !== target || connSeq !== requestSeq) {
+    ElMessage.warning("终端目标或连接已切换，旧命令已取消");
   } else {
-    ElMessage.error("重连失败，请在终端按任意键重连后重试");
+    ElMessage.error("重连失败，命令未下发，请重试");
   }
 }
-function waitOpen(ms: number): Promise<boolean> {
+function waitOpen(ms: number, requestSeq: number, target: string): Promise<boolean> {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const tick = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) resolve(true);
+      if (requestSeq !== connSeq || currentServerId.value !== target) resolve(false);
+      else if (ws?.readyState === WebSocket.OPEN && connectedServerId === target) resolve(true);
       else if (Date.now() - t0 > ms) resolve(false);
       else window.setTimeout(tick, 200);
     };
@@ -428,9 +436,11 @@ function waitOpen(ms: number): Promise<boolean> {
   });
 }
 async function open() {
+  const request = ++openSeq;
   if (isGlobalView.value && !serverList.value.length) {
     try {
       const { data } = await api.get<{ items: Server[] }>("/servers");
+      if (request !== openSeq) return;
       serverList.value = data.items || [];
       if (!activeServerId.value || !serverList.value.some(s => s.id === activeServerId.value)) {
         const first = serverList.value.find(s => s.status === "online");
@@ -442,6 +452,7 @@ async function open() {
     } catch { /* ignore */ }
   }
 
+  if (request !== openSeq) return;
   const sid = currentServerId.value;
   if (!sid) {
     blocked.value = true;
@@ -452,11 +463,16 @@ async function open() {
   opened = true;
   try {
     const { data } = await api.get(`/servers/${sid}`);
+    if (request !== openSeq || currentServerId.value !== sid) return;
     serverInfo.value = data;
     if (data.status !== "online") { blocked.value = true; return; }
     shareCap.value = !!data.capabilities?.exec_stream;
-  } catch { blocked.value = true; return; }
+  } catch {
+    if (request === openSeq && currentServerId.value === sid) blocked.value = true;
+    return;
+  }
   await nextTick();
+  if (request !== openSeq || currentServerId.value !== sid) return;
   if (!term) {
     term = new Terminal({ cursorBlink: true, fontSize: fontSize.value });
     fit = new FitAddon();
@@ -467,7 +483,8 @@ async function open() {
   // 输入监听全生命周期只注册一次：每次重连都 onData 会叠加监听，一键变多键。
   if (!dataDisp && term) {
     dataDisp = term.onData((d) => {
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      if (!ws || connectedServerId !== currentServerId.value ||
+          ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         bufferInput(d);
         connect();
         return;
@@ -487,34 +504,41 @@ async function open() {
   }
 }
 function connect() {
+  const serverId = currentServerId.value;
+  if (!serverId || blocked.value) return;
   // 先占代次再关旧 socket：close 会触发旧 onclose，但 handler 认 sock 身份，不会误清新连接。
   connSeq++;
   const mySeq = connSeq;
   try { ws?.close(); } catch { /* ignore */ }
   ws = null;
   connected.value = false;
-  const session = "web-" + Date.now();
-  void openSocket(session, mySeq);
+  connectedServerId = "";
+  const session = "web-" + Date.now() + "-" + mySeq;
+  void openSocket(serverId, session, mySeq);
 }
 // openSocket ticket 换取是异步的：失败直接提示不断线重连循环。
-async function openSocket(session: string, mySeq: number) {
+async function openSocket(serverId: string, session: string, mySeq: number) {
   let url: string;
   try {
-    url = await wsTerminalURL(currentServerId.value, session);
+    url = await wsTerminalURL(serverId, session);
   } catch {
     if (mySeq === connSeq && term) term.writeln("\r\n\x1b[31m── 鉴权失败，请刷新页面重试 ──\x1b[0m");
     return;
   }
   // 换 ticket 期间若已切走/重建/销毁，丢弃本次结果，不挂旧 socket、不覆盖新 ws。
-  if (mySeq !== connSeq || !term) return;
+  if (mySeq !== connSeq || currentServerId.value !== serverId || !term) return;
   const sock = new WebSocket(url);
   ws = sock;
+  connectedServerId = serverId;
   sock.onmessage = (e) => {
     if (ws !== sock) return;
     term?.write(e.data);
   };
   sock.onopen = () => {
-    if (ws !== sock) { try { sock.close(); } catch { /* ignore */ } return; }
+    if (ws !== sock || currentServerId.value !== serverId) {
+      try { sock.close(); } catch { /* ignore */ }
+      return;
+    }
     connected.value = true; sendResize();
     // 补发重连期间缓冲的输入。
     if (pendingInput) {
@@ -528,6 +552,7 @@ async function openSocket(session: string, mySeq: number) {
   sock.onclose = () => {
     if (ws !== sock) return;
     ws = null;
+    connectedServerId = "";
     connected.value = false;
     if (term) term.writeln("\r\n\x1b[33m── 连接已断开，按任意键重连 ──\x1b[0m");
   };
@@ -637,32 +662,42 @@ const aiGuide = computed(() => {
 });
 
 async function openShare() {
+  const serverId = currentServerId.value;
   shareResult.value = null;
   showPreview.value = false;
   showShare.value = true;
   if (!serverInfo.value) {
     try {
-      const { data } = await api.get(`/servers/${currentServerId.value}`);
-      serverInfo.value = data;
+      const { data } = await api.get(`/servers/${serverId}`);
+      if (serverId === currentServerId.value) serverInfo.value = data;
     } catch { /* ignore */ }
   }
+  if (currentServerId.value !== serverId) return;
   void loadShares();
 }
 
 async function loadShares() {
+  const serverId = currentServerId.value;
   try {
-    shareLinks.value = await listShareLinks(currentServerId.value);
+    const links = await listShareLinks(serverId);
+    if (serverId === currentServerId.value) shareLinks.value = links;
   } catch { /* ignore */ }
 }
 
 async function createShare() {
+  const serverId = currentServerId.value;
   const ttl = shareForm.value.ttl === -1 ? shareForm.value.customTTL : shareForm.value.ttl;
   if (!ttl || ttl < 60 || ttl > 86400) { ElMessage.warning("有效期填 60~86400 秒"); return; }
   creating.value = true;
   try {
-    shareResult.value = await createShareLink(currentServerId.value, {
+    const link = await createShareLink(serverId, {
       label: shareForm.value.label.trim(), ttl_seconds: ttl, max_uses: shareForm.value.maxUses || 0,
     });
+    if (currentServerId.value !== serverId) {
+      ElMessage.warning("目标服务器已切换，旧服务器生成的链接不会展示；请在原服务器查看或撤销");
+      return;
+    }
+    shareResult.value = link;
     void loadShares();
     await nextTick();
     if (await copyText(aiGuide.value)) {
@@ -688,11 +723,16 @@ async function copyStr(s: string) {
 }
 
 async function revokeShare(row: ShareLink) {
+  const serverId = currentServerId.value;
   try {
     await ElMessageBox.confirm(`撤销远程链接「${row.label || row.id}」？AI 将立即无法使用。`, "确认撤销", { type: "warning", confirmButtonText: "撤销", cancelButtonText: "取消" });
   } catch { return; }
+  if (currentServerId.value !== serverId) {
+    ElMessage.warning("目标服务器已切换，已取消撤销操作");
+    return;
+  }
   try {
-    await revokeShareLink(currentServerId.value, row.id);
+    await revokeShareLink(serverId, row.id);
     ElMessage.success("已撤销");
     void loadShares();
   } catch (e) {
@@ -721,12 +761,27 @@ function getShareStatusType(row: ShareLink): "" | "success" | "warning" | "info"
   if (row.max_uses > 0 && row.used_count >= row.max_uses) return "warning";
   return "success";
 }
+watch(currentServerId, (newId, oldId) => {
+  if (newId === oldId) return;
+  openSeq++;
+  pendingInput = ""; // Never replay old machine's keystrokes on another host.
+  closeConn();
+  opened = false;
+  blocked.value = false;
+  serverInfo.value = null;
+  shareCap.value = false;
+  shareResult.value = null;
+  shareLinks.value = [];
+  showShare.value = false;
+  term?.reset();
+  if (newId) void open();
+});
 onMounted(open);
 onActivated(() => {
   // WS 已死（网络抖动/Master 重启）才重连；正常切 tab 保留远端 shell 与 xterm 缓冲，
   // 不再 closeConn —— 之前切走会杀掉远端进程（cd 状态、跑了一半的命令全丢），
   // 重来的是一个全新空 shell，而注释却说"重连恢复"，体验断层。
-  if (opened && (!ws || ws.readyState !== WebSocket.OPEN)) {
+  if (opened && term && !blocked.value && (!ws || ws.readyState !== WebSocket.OPEN)) {
     connect();
   } else {
     sendResize();
@@ -737,6 +792,8 @@ onDeactivated(() => {
   // keep-alive 切走仅隐藏：不关 WS、不销毁 xterm，会话持续。页面卸载才 onUnmounted 清理。
 });
 onUnmounted(() => {
+  openSeq++;
+  pendingInput = "";
   window.removeEventListener("resize", onResize);
   window.removeEventListener("keydown", onKeyDown);
   ro?.disconnect();
