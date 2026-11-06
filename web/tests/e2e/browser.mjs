@@ -52,6 +52,7 @@ const server = http.createServer((req, res) => {
       return json({
         id: "mock-0", name: "模拟节点 1", ipv4: "10.0.0.1", hostname: "e2e-server",
         os: "Linux Ubuntu", arch: "amd64", agent_version: "0.8.1", status: "online",
+        capabilities: { files: true, terminal: true },
         cpu_cores: 8, cpu_model: "Virtual CPU", mem_total: 17179869184, boot_time: 90000,
         last_metrics: {
           cpu_usage: 26.3, mem_used: 6442450944, mem_total: 17179869184,
@@ -61,6 +62,17 @@ const server = http.createServer((req, res) => {
           services: { "demo-service": "active" }, procs: []
         }
       });
+    }
+    if (url.pathname === "/api/v1/servers/mock-0/files") {
+      const dir = url.searchParams.get("path") || "/";
+      const entry = (name, directory = false) => ({
+        name, dir: directory, size: 16, mode: "0644", mod_time: "2026-11-06T04:00:00Z"
+      });
+      if (dir === "/etc") {
+        return setTimeout(() => json({ entries: [entry("STALE_ETC_FILE")] }), 1500);
+      }
+      if (dir === "/opt") return json({ entries: [entry("CURRENT_OPT_FILE")] });
+      return json({ entries: [entry("etc", true), entry("opt", true)] });
     }
     if (url.pathname === "/api/v1/servers/mock-0/metrics") {
       return json({ items: Array.from({ length: 12 }, (_, i) => ({
@@ -116,7 +128,8 @@ const server = http.createServer((req, res) => {
       scenario === "pagination" ? "/servers?e2e=pagination" :
       scenario === "prefetch" ? "/?e2e=prefetch" :
       scenario === "detail" ? "/servers/mock-0?e2e=detail" :
-      scenario === "backups" ? "/backups?e2e=backups" : "/servers?e2e=selection";
+      scenario === "backups" ? "/backups?e2e=backups" :
+      scenario === "files" ? "/servers/mock-0/files?e2e=files" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
@@ -136,7 +149,8 @@ const server = http.createServer((req, res) => {
 async function runBrowser(scenario, port) {
   const timeout = scenario === "selection" ? 21500 : scenario === "pagination" ? 14000 : scenario === "traffic" ? 12500 :
     scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 :
-    scenario === "detail" ? 14500 : scenario === "backups" ? 9500 : 6500;
+    scenario === "detail" ? 14500 : scenario === "backups" ? 9500 :
+    scenario === "files" ? 11000 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -184,6 +198,7 @@ try {
   if (process.env.BROWSER_E2E_PREFETCH === "1") await runBrowser("prefetch", port);
   if (process.env.BROWSER_E2E_SERVER_DETAIL === "1") await runBrowser("detail", port);
   if (process.env.BROWSER_E2E_BACKUPS === "1") await runBrowser("backups", port);
+  if (process.env.BROWSER_E2E_FILES === "1") await runBrowser("files", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));

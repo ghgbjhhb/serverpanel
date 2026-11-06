@@ -218,7 +218,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -229,6 +229,7 @@ import { api, errMsg, fmtBytes, fmtTime } from "../api";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
+import { createRequestEpoch } from "../utils/requestEpoch";
 const route = useRoute();
 const { server: s } = useServer(() => route.params.id as string);
 const sid = () => route.params.id as string;
@@ -238,6 +239,7 @@ interface FileEntry { name: string; size: number; dir: boolean; mode: string; mo
 const path = ref("/");
 const rows = ref<FileEntry[]>([]);
 const loading = ref(false);
+const directoryRequests = createRequestEpoch();
 const searchQuery = ref("");
 const quickLinks = ["/etc", "/etc/nginx", "/opt", "/var/log", "/root", "/home", "/usr/local"];
 
@@ -281,17 +283,31 @@ function join(dir: string, name: string) { return (dir === "/" ? "" : dir) + "/"
 function nameOf(p: string) { return p.split("/").filter(Boolean).pop() || ""; }
 
 async function refresh() {
+  const serverId = sid();
+  const directory = path.value;
+  const request = directoryRequests.issue();
   loading.value = true;
   try {
-    const { data } = await api.get(`/servers/${sid()}/files`, { params: { path: path.value } });
+    const { data } = await api.get(`/servers/${serverId}/files`, { params: { path: directory } });
+    if (!directoryRequests.isCurrent(request) || sid() !== serverId || path.value !== directory) return;
     rows.value = data.entries ?? [];
     if (data.truncated) ElMessage.warning("目录条目过多，仅显示前 2000 项");
   } catch (e: unknown) {
+    if (!directoryRequests.isCurrent(request) || sid() !== serverId || path.value !== directory) return;
     ElMessage.error(errMsg(e, "读取目录失败"));
-    rows.value = []; // 读失败必须清掉旧行，否则编辑/删除会落到旧目录的文件上
-  } finally { loading.value = false; }
+    rows.value = []; // Never expose stale rows as actionable files.
+  } finally {
+    if (directoryRequests.isCurrent(request) && sid() === serverId && path.value === directory) {
+      loading.value = false;
+    }
+  }
 }
-function goTo(p: string) { path.value = p.endsWith("/") && p !== "/" ? p.slice(0, -1) : p; refresh(); }
+function goTo(p: string) {
+  path.value = p.endsWith("/") && p !== "/" ? p.slice(0, -1) : p;
+  // Clear old-directory actions immediately, before the new request resolves.
+  rows.value = [];
+  void refresh();
+}
 function goUp() { goTo("/" + segs.value.slice(0, -1).join("/")); }
 function openRow(row: FileEntry) {
   if (row.dir) goTo(join(path.value, row.name));
@@ -302,6 +318,7 @@ function openRow(row: FileEntry) {
 const editorOpen = ref(false);
 const editPath = ref("");
 const editName = ref("");
+const editServerId = ref("");
 const editContent = ref("");
 const editSize = ref(0);
 const editMode = ref("");
@@ -323,10 +340,13 @@ function onEditorTab(e: KeyboardEvent) {
 }
 
 async function edit(row: FileEntry) {
-  const p = join(path.value, row.name);
+  const serverId = sid();
+  const directory = path.value;
+  const p = join(directory, row.name);
   try {
-    const { data } = await api.get(`/servers/${sid()}/files/content`, { params: { path: p } });
-    editPath.value = p; editName.value = row.name;
+    const { data } = await api.get(`/servers/${serverId}/files/content`, { params: { path: p } });
+    if (sid() !== serverId || path.value !== directory) return;
+    editPath.value = p; editName.value = row.name; editServerId.value = serverId;
     editSize.value = data.size ?? 0; editMode.value = data.mode ?? "";
     originalContentB64.value = data.content_b64 || "";
     editContent.value = decodeB64(data.content_b64);
@@ -340,21 +360,41 @@ function encodeB64(text: string): string {
   return btoa(unescape(encodeURIComponent(text)));
 }
 async function saveEdit() {
+  const serverId = editServerId.value;
+  if (!serverId || sid() !== serverId || !editorOpen.value || saving.value) {
+    ElMessage.warning("编辑目标已变化，请重新打开文件");
+    return;
+  }
+  const target = editPath.value;
+  const content = encodeB64(editContent.value);
   saving.value = true;
   try {
-    if (backupBeforeSave.value && originalContentB64.value) {
+    if (backupBeforeSave.value) {
+      // Never claim the original was backed up if the copy failed or Agent
+      // only accepted an asynchronous job. Do not overwrite in that case.
       try {
-        await api.put(`/servers/${sid()}/files/content`, {
-          path: editPath.value + ".bak",
+        const backup = await api.put(`/servers/${serverId}/files/content`, {
+          path: target + ".bak",
           content_b64: originalContentB64.value,
         });
-      } catch { /* ignore backup failure */ }
+        if (backup.status === 202) {
+          ElMessage.warning("备份仍在处理中，原文件未覆盖；请稍后重试");
+          return;
+        }
+      } catch (e: unknown) {
+        ElMessage.error(errMsg(e, "保存前备份失败，原文件未覆盖"));
+        return;
+      }
     }
-    const res = await api.put(`/servers/${sid()}/files/content`, { path: editPath.value, content_b64: encodeB64(editContent.value) });
+    if (sid() !== serverId || !editorOpen.value) {
+      ElMessage.warning("服务器已切换，原文件未覆盖");
+      return;
+    }
+    const res = await api.put(`/servers/${serverId}/files/content`, { path: target, content_b64: content });
     if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
     else ElMessage.success(backupBeforeSave.value ? "已保存（原文件已备份为 .bak）" : "已保存");
     editorOpen.value = false;
-    refresh();
+    void refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "保存失败")); }
   finally { saving.value = false; }
 }
@@ -367,17 +407,23 @@ function isArchive(name: string): boolean {
 }
 
 async function extractArchive(row: FileEntry) {
+  const serverId = sid();
+  const directory = path.value;
   try {
-    await ElMessageBox.confirm(`解压文件 “${row.name}” 到当前目录（${path.value}）？`, "解压压缩包", {
+    await ElMessageBox.confirm(`解压文件 “${row.name}” 到当前目录（${directory}）？`, "解压压缩包", {
       type: "info",
       confirmButtonText: "开始解压",
       cancelButtonText: "取消",
     });
   } catch { return; }
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消解压");
+    return;
+  }
 
   extracting.value = row.name;
   try {
-    const cur = path.value;
+    const cur = directory;
     const l = row.name.toLowerCase();
     const safeName = row.name.replace(/'/g, "'\\''");
     const safePath = cur.replace(/'/g, "'\\''");
@@ -391,7 +437,7 @@ async function extractArchive(row: FileEntry) {
     } else if (l.endsWith(".tar")) {
       cmd = `cd '${safePath}' && tar -xf '${safeName}'`;
     }
-    const res = await runExecAndWait(sid(), cmd);
+    const res = await runExecAndWait(serverId, cmd);
     if (!res.ok) {
       ElMessage.error(errMsg(new Error(res.output), "解压失败（可能缺少 unzip/tar 工具或压缩包损坏）"));
     } else {
@@ -556,16 +602,21 @@ async function onDrop(e: DragEvent) {
   isDraggingOver.value = false;
 
   if (!e.dataTransfer) return;
-  const items = await parseDropItems(e.dataTransfer);
+  const serverId = sid();
+  const baseDir = path.value || "/";
+  const items = await parseDropItems(e.dataTransfer, baseDir);
+  if (sid() !== serverId || path.value !== baseDir) {
+    ElMessage.warning("服务器或目录已切换，已取消本次拖拽上传");
+    return;
+  }
   if (items.length > 0) {
-    void startUploadQueue(items);
+    void startUploadQueue(items, serverId);
   }
 }
 
-async function parseDropItems(dataTransfer: DataTransfer): Promise<UploadTaskItem[]> {
+async function parseDropItems(dataTransfer: DataTransfer, baseDir: string): Promise<UploadTaskItem[]> {
   const items = dataTransfer.items;
   const taskItems: UploadTaskItem[] = [];
-  const baseDir = path.value || "/";
 
   if (items && items.length > 0 && "webkitGetAsEntry" in DataTransferItem.prototype) {
     const entries: any[] = [];
@@ -697,9 +748,19 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-async function startUploadQueue(rawItems: UploadTaskItem[]) {
+async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = sid()) {
   if (!rawItems.length) return;
-
+  if (sid() !== expectedServerId) {
+    ElMessage.warning("服务器已切换，已取消本次上传");
+    return;
+  }
+  if (isUploading.value) {
+    ElMessage.warning("已有上传任务正在执行，请先等待或取消");
+    return;
+  }
+  // Always pin uploads to their starting server; switching the selected
+  // server must never send the remainder of a batch to another machine.
+  const uploadServerId = expectedServerId;
   const baseDir = path.value || "/";
   const normalizedItems = ensureAllParentDirs(rawItems, baseDir);
 
@@ -718,7 +779,7 @@ async function startUploadQueue(rawItems: UploadTaskItem[]) {
     currentUploadingItem.value = dirItem;
     dirItem.status = "uploading";
     try {
-      await api.post(`/servers/${sid()}/files/mkdir`, { path: dirItem.targetFullPath });
+      await api.post(`/servers/${uploadServerId}/files/mkdir`, { path: dirItem.targetFullPath });
       dirItem.status = "success";
     } catch (e: any) {
       const msg = errMsg(e, "");
@@ -753,7 +814,7 @@ async function startUploadQueue(rawItems: UploadTaskItem[]) {
     try {
       if (!fileItem.file) throw new Error("文件对象缺失");
       const b64 = await fileToBase64(fileItem.file);
-      await api.put(`/servers/${sid()}/files/content`, {
+      await api.put(`/servers/${uploadServerId}/files/content`, {
         path: fileItem.targetFullPath,
         content_b64: b64,
       });
@@ -790,60 +851,99 @@ function closeProgressWidget() {
 
 // 建目录/新建文件/改名/删除
 async function promptMkdir() {
+  const serverId = sid();
+  const directory = path.value;
   let value: string;
   try {
     const r = await ElMessageBox.prompt("新目录名（将创建在当前目录）", "新建目录", { inputValue: "" });
     value = r.value;
   } catch { return; } // 取消/关闭不做任何操作
   if (!value) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消创建目录");
+    return;
+  }
   try {
-    const res = await api.post(`/servers/${sid()}/files/mkdir`, { path: join(path.value, value) });
+    const res = await api.post(`/servers/${serverId}/files/mkdir`, { path: join(directory, value) });
     if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
     else ElMessage.success("已创建");
     refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "创建目录失败")); }
 }
 async function promptNewFile() {
+  const serverId = sid();
+  const directory = path.value;
   let value: string;
   try {
     const r = await ElMessageBox.prompt("新文件名", "新建文件", { inputValue: "" });
     value = r.value;
   } catch { return; }
   if (!value) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消新建文件");
+    return;
+  }
   try {
-    const res = await api.put(`/servers/${sid()}/files/content`, { path: join(path.value, value), content_b64: "" });
+    const res = await api.put(`/servers/${serverId}/files/content`, { path: join(directory, value), content_b64: "" });
     if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
     else ElMessage.success("已创建");
     refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "创建文件失败")); }
 }
 async function rename(row: FileEntry) {
+  const serverId = sid();
+  const directory = path.value;
+  const source = join(directory, row.name);
   let value: string;
   try {
     const r = await ElMessageBox.prompt("新名称", "改名", { inputValue: row.name });
     value = r.value;
   } catch { return; }
   if (!value || value === row.name) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，请重新选择文件");
+    return;
+  }
   try {
-    const res = await api.post(`/servers/${sid()}/files/rename`, { from: join(path.value, row.name), to: join(path.value, value) });
+    const res = await api.post(`/servers/${serverId}/files/rename`, { from: source, to: join(directory, value) });
     if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
     else ElMessage.success("已改名");
     refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "改名失败")); }
 }
 async function remove(row: FileEntry) {
+  const serverId = sid();
+  const directory = path.value;
+  const target = join(directory, row.name);
   const kind = row.dir ? "目录（须为空）" : "文件";
   try {
-    await ElMessageBox.confirm(`删除${kind} ${nameOf(join(path.value, row.name))}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
+    await ElMessageBox.confirm(`删除${kind} ${target}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消删除");
+    return;
+  }
   try {
-    const res = await api.delete(`/servers/${sid()}/files`, { data: { path: join(path.value, row.name), confirm: true } });
+    const res = await api.delete(`/servers/${serverId}/files`, { data: { path: target, confirm: true } });
     if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
     else ElMessage.success("已删除");
     refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "删除失败")); }
 }
-onMounted(refresh);
+// Vue may reuse this component across server routes. Invalidate outstanding
+// directory reads, cancel pending uploads and clear files from the prior host.
+watch(sid, () => {
+  directoryRequests.invalidate();
+  rows.value = [];
+  loading.value = false;
+  path.value = "/";
+  searchQuery.value = "";
+  editorOpen.value = false;
+  abortUpload.value = true;
+  void refresh();
+});
+onMounted(() => { void refresh(); });
+onUnmounted(() => { directoryRequests.invalidate(); abortUpload.value = true; });
 </script>
 <style scoped>
 .file-manager-card { padding: 18px 20px; }
