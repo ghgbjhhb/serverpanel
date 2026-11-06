@@ -88,6 +88,7 @@ func (a *App) InitMaintenance(tlsCertPath string) error {
 		return err
 	}
 	maintenanceApps.Store(a, maintenanceRuntime{certPath: tlsCertPath})
+	a.cleanupStaleOffsitePins()
 	return nil
 }
 
@@ -566,14 +567,16 @@ func (a *App) retryLatestOffsite(now time.Time, upload func(string, string) bool
 	if !offsiteRetryDue(cfg, snapshot.ID, now) {
 		return nil
 	}
-	// Only protect resolution against an overlapping local delete. Never hold
-	// the global backup lock while rclone performs potentially slow I/O.
-	backupMu.Lock()
-	src, err := snapshotPath(a.backupDir(), snapshot.Filename)
-	backupMu.Unlock()
+	// Pin the inode under a private temporary path. Rotation can delete the
+	// original filename while the remote upload is in progress; a hard link
+	// preserves the bytes without copying hundreds of MB or holding backupMu
+	// through ten minutes of network I/O. The basename stays identical so
+	// rclone still stores the expected original snapshot filename remotely.
+	src, release, err := a.pinOffsiteSnapshot(snapshot)
 	if err != nil {
-		return fmt.Errorf("offsite source missing: %w", err)
+		return fmt.Errorf("offsite snapshot unavailable: %w", err)
 	}
+	defer release()
 	ok := upload(src, cfg.OffsiteTarget)
 	attemptedAt := now
 	if err := retrySQLiteWrite(func() error {
