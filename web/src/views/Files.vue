@@ -148,10 +148,10 @@
             <div class="widget-header" @click="widgetMinimized = !widgetMinimized">
               <div class="widget-title">
                 <span class="widget-spinner" v-if="isUploading"></span>
-                <CheckCircle2 v-else-if="uploadFailCount === 0" :size="16" class="text-success" />
+                <CheckCircle2 v-else-if="uploadFailCount === 0 && uploadUnconfirmedCount === 0" :size="16" class="text-success" />
                 <AlertCircle v-else :size="16" class="text-danger" />
                 <span>{{ isUploading ? '正在上传文件与目录…' : '上传任务已完成' }}</span>
-                <span class="widget-count">({{ uploadSuccessCount + uploadFailCount }}/{{ uploadQueue.length }})</span>
+                <span class="widget-count">({{ uploadSuccessCount + uploadFailCount + uploadUnconfirmedCount }}/{{ uploadQueue.length }})</span>
               </div>
               <div class="widget-actions" @click.stop>
                 <button class="w-btn" :title="widgetMinimized ? '展开明细' : '收起'" @click="widgetMinimized = !widgetMinimized">
@@ -167,12 +167,13 @@
             <div class="widget-progress-bar">
               <el-progress
                 :percentage="overallPercentage"
-                :status="uploadFailCount > 0 ? (isUploading ? 'warning' : 'exception') : (overallPercentage === 100 ? 'success' : '')"
+                :status="uploadFailCount > 0 ? (isUploading ? 'warning' : 'exception') : uploadUnconfirmedCount > 0 ? 'warning' : (overallPercentage === 100 ? 'success' : '')"
                 :stroke-width="6"
               />
               <div class="widget-stats muted">
                 <span>{{ fmtBytes(uploadedBytes) }} / {{ fmtBytes(totalUploadBytes) }}</span>
                 <span v-if="uploadFailCount > 0" class="text-danger">{{ uploadFailCount }} 项失败</span>
+                <span v-if="uploadUnconfirmedCount > 0" class="text-warning">{{ uploadUnconfirmedCount }} 项待确认</span>
               </div>
             </div>
 
@@ -201,6 +202,7 @@
                     <span v-else-if="item.status === 'uploading'" class="item-badge uploading">上传中</span>
                     <span v-else-if="item.status === 'success'" class="item-badge success">完成</span>
                     <span v-else-if="item.status === 'error'" class="item-badge error" :title="item.error">失败</span>
+                    <span v-else-if="item.status === 'unconfirmed'" class="item-badge pending" :title="item.error">待确认</span>
                   </div>
                 </div>
               </div>
@@ -288,7 +290,9 @@ async function refresh() {
   const request = directoryRequests.issue();
   loading.value = true;
   try {
-    const { data } = await api.get(`/servers/${serverId}/files`, { params: { path: directory } });
+    const { data, status } = await api.get(`/servers/${serverId}/files`, { params: { path: directory } });
+    if (status === 202) throw new Error("Agent 正在读取目录，结果尚未确认，请稍后刷新");
+    if (data?.status !== "ok") throw new Error("Agent 未返回有效的目录列表");
     if (!directoryRequests.isCurrent(request) || sid() !== serverId || path.value !== directory) return;
     rows.value = data.entries ?? [];
     if (data.truncated) ElMessage.warning("目录条目过多，仅显示前 2000 项");
@@ -344,7 +348,11 @@ async function edit(row: FileEntry) {
   const directory = path.value;
   const p = join(directory, row.name);
   try {
-    const { data } = await api.get(`/servers/${serverId}/files/content`, { params: { path: p } });
+    const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: p } });
+    if (status === 202) throw new Error("Agent 读取文件仍在处理中，请稍后重试");
+    if (data?.status !== "ok" || typeof data.content_b64 !== "string") {
+      throw new Error("Agent 未返回有效的文件内容");
+    }
     if (sid() !== serverId || path.value !== directory) return;
     editPath.value = p; editName.value = row.name; editServerId.value = serverId;
     editSize.value = data.size ?? 0; editMode.value = data.mode ?? "";
@@ -377,8 +385,8 @@ async function saveEdit() {
           path: target + ".bak",
           content_b64: originalContentB64.value,
         });
-        if (backup.status === 202) {
-          ElMessage.warning("备份仍在处理中，原文件未覆盖；请稍后重试");
+        if (backup.status === 202 || backup.data?.status !== "ok") {
+          ElMessage.warning("备份结果尚未确认，原文件未覆盖；请稍后重试");
           return;
         }
       } catch (e: unknown) {
@@ -391,8 +399,12 @@ async function saveEdit() {
       return;
     }
     const res = await api.put(`/servers/${serverId}/files/content`, { path: target, content_b64: content });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success(backupBeforeSave.value ? "已保存（原文件已备份为 .bak）" : "已保存");
+    if (res.status === 202) {
+      ElMessage.warning("Agent 仍在写入，结果未确认；请核实后再操作");
+      return;
+    }
+    if (res.data?.status !== "ok") throw new Error("Agent 未确认文件保存成功");
+    ElMessage.success(backupBeforeSave.value ? "已保存（原文件已备份为 .bak）" : "已保存");
     editorOpen.value = false;
     void refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "保存失败")); }
@@ -455,7 +467,9 @@ async function extractArchive(row: FileEntry) {
 async function download(row: FileEntry) {
   const p = join(path.value, row.name);
   try {
-    const { data } = await api.get(`/servers/${sid()}/files/content`, { params: { path: p } });
+    const { data, status } = await api.get(`/servers/${sid()}/files/content`, { params: { path: p } });
+    if (status === 202) throw new Error("Agent 正在准备下载，尚未返回文件内容");
+    if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("Agent 未返回有效的文件内容");
     const bin = atob(data.content_b64);
     const buf = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
@@ -474,7 +488,7 @@ interface UploadTaskItem {
   isDir: boolean;
   size: number;
   file?: File;
-  status: "pending" | "uploading" | "success" | "error";
+  status: "pending" | "uploading" | "success" | "unconfirmed" | "error";
   error?: string;
 }
 
@@ -509,10 +523,13 @@ const uploadSuccessCount = computed(() => {
 const uploadFailCount = computed(() => {
   return uploadQueue.value.filter(item => item.status === "error").length;
 });
+const uploadUnconfirmedCount = computed(() =>
+  uploadQueue.value.filter(item => item.status === "unconfirmed").length
+);
 
 const overallPercentage = computed(() => {
   if (uploadQueue.value.length === 0) return 0;
-  const doneCount = uploadSuccessCount.value + uploadFailCount.value;
+  const doneCount = uploadSuccessCount.value + uploadFailCount.value + uploadUnconfirmedCount.value;
   return Math.min(100, Math.round((doneCount / uploadQueue.value.length) * 100));
 });
 
@@ -779,8 +796,15 @@ async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = s
     currentUploadingItem.value = dirItem;
     dirItem.status = "uploading";
     try {
-      await api.post(`/servers/${uploadServerId}/files/mkdir`, { path: dirItem.targetFullPath });
-      dirItem.status = "success";
+      const res = await api.post(`/servers/${uploadServerId}/files/mkdir`, { path: dirItem.targetFullPath });
+      if (res.status === 202) {
+        dirItem.status = "unconfirmed";
+        dirItem.error = "Agent 已接收，但目录是否创建尚未确认";
+      } else if (res.data?.status === "ok") {
+        dirItem.status = "success";
+      } else {
+        throw new Error("Agent 未确认目录创建成功");
+      }
     } catch (e: any) {
       const msg = errMsg(e, "");
       if (msg.includes("exist") || msg.includes("已存在")) {
@@ -814,11 +838,18 @@ async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = s
     try {
       if (!fileItem.file) throw new Error("文件对象缺失");
       const b64 = await fileToBase64(fileItem.file);
-      await api.put(`/servers/${uploadServerId}/files/content`, {
+      const res = await api.put(`/servers/${uploadServerId}/files/content`, {
         path: fileItem.targetFullPath,
         content_b64: b64,
       });
-      fileItem.status = "success";
+      if (res.status === 202) {
+        fileItem.status = "unconfirmed";
+        fileItem.error = "Agent 已接收，上传结果未确认；请刷新目录核实";
+      } else if (res.data?.status === "ok") {
+        fileItem.status = "success";
+      } else {
+        throw new Error("Agent 未确认文件上传成功");
+      }
     } catch (e: any) {
       fileItem.status = "error";
       fileItem.error = errMsg(e, "上传失败");
@@ -830,11 +861,12 @@ async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = s
 
   const successCount = uploadSuccessCount.value;
   const failCount = uploadFailCount.value;
+  const unconfirmedCount = uploadUnconfirmedCount.value;
 
-  if (failCount === 0) {
+  if (failCount === 0 && unconfirmedCount === 0) {
     ElMessage.success(`成功上传全部 ${successCount} 个文件/目录`);
   } else {
-    ElMessage.warning(`上传结束：${successCount} 个成功，${failCount} 个失败（可点击浮窗查看详情）`);
+    ElMessage.warning(`上传结束：${successCount} 个成功，${failCount} 个失败，${unconfirmedCount} 个待确认（请核实后再重试）`);
   }
 
   void refresh();

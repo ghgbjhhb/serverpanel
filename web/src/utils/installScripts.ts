@@ -2,6 +2,7 @@
 // 约束：Agent 侧单次 exec 30s 超时，因此耗时安装必须 nohup 后台化，前台只回 started 标记，
 // 进度看 /tmp/*.log（查看进度按钮用 tail 拉）。
 import { api } from "../api";
+import { classifyExecResponse, type ExecResult } from "./execResult";
 
 export const REALM_VERSION = "v2.9.4";
 export const DOCKER_LOG = "/tmp/docker-install.log";
@@ -31,7 +32,7 @@ export const REALM_INSTALL_SCRIPT = [
   `echo INSTALL_STARTED`,
 ].join("\n");
 
-export interface ExecOutcome { ok: boolean; output: string }
+export type ExecOutcome = ExecResult;
 
 /** 下发脚本并轮询回执：后台脚本秒级返回，轮询 15×3s 足够；前台长任务靠 Agent 30s 熔断。 */
 export async function runExecAndWait(serverId: string, script: string, rounds = 15): Promise<ExecOutcome> {
@@ -48,12 +49,8 @@ export async function runExecAndWait(serverId: string, script: string, rounds = 
       if (code === 404) return { ok: false, output: "回执过期或未知（trace 丢失）" };
       throw e;
     }
-    const st = res.data?.status as string;
-    const out = String(res.data?.output ?? "");
-    if (st === "ok") return { ok: true, output: out };
-    if (st === "fail" || st === "busy") return { ok: false, output: out || st };
-    // 202 pending 在上面 catch 处理；200 但无 status 视为完成兜底。
-    if (res.status === 200) return { ok: st !== "fail", output: out };
+    const result = classifyExecResponse(res.status, res.data);
+    if (result) return result;
   }
   return { ok: false, output: "等待超时：命令可能仍在执行，稍后刷新查看" };
 }

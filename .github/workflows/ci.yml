@@ -50,3 +50,5 @@ jobs:
           BROWSER_E2E_PREFETCH: "1"
           BROWSER_E2E_SERVER_DETAIL: "1"
           BROWSER_E2E_BACKUPS: "1"
+          BROWSER_E2E_FILES: "1"
+          BROWSER_E2E_FILES_PENDING: "1"

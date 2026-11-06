@@ -22,6 +22,7 @@ assert.ok(browser, "Install Chromium or provide BROWSER_PATH");
 let listCalls = 0, writes = 0;
 let slowDashboardMode = false;
 let largeFleetMode = false;
+let pendingFileUploadMode = false;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || "/", "http://127.0.0.1");
   const reply = (body, type = "text/html; charset=utf-8", status = 200) => {
@@ -31,6 +32,11 @@ const server = http.createServer((req, res) => {
   };
   const json = data => reply(JSON.stringify(data), "application/json");
   if (url.pathname.startsWith("/api/v1/")) {
+    if (pendingFileUploadMode && req.method === "PUT" &&
+        url.pathname === "/api/v1/servers/mock-0/files/content") {
+      writes++;
+      return reply(JSON.stringify({ status: "pending", trace: "mock-pending" }), "application/json", 202);
+    }
     if (req.method !== "GET") { writes++; return json({ error: "Writes disabled in browser test" }); }
     if (url.pathname === "/api/v1/servers") {
       listCalls++;
@@ -69,10 +75,10 @@ const server = http.createServer((req, res) => {
         name, dir: directory, size: 16, mode: "0644", mod_time: "2026-11-06T04:00:00Z"
       });
       if (dir === "/etc") {
-        return setTimeout(() => json({ entries: [entry("STALE_ETC_FILE")] }), 1500);
+        return setTimeout(() => json({ status: "ok", entries: [entry("STALE_ETC_FILE")] }), 1500);
       }
-      if (dir === "/opt") return json({ entries: [entry("CURRENT_OPT_FILE")] });
-      return json({ entries: [entry("etc", true), entry("opt", true)] });
+      if (dir === "/opt") return json({ status: "ok", entries: [entry("CURRENT_OPT_FILE")] });
+      return json({ status: "ok", entries: [entry("etc", true), entry("opt", true)] });
     }
     if (url.pathname === "/api/v1/servers/mock-0/metrics") {
       return json({ items: Array.from({ length: 12 }, (_, i) => ({
@@ -122,6 +128,7 @@ const server = http.createServer((req, res) => {
     const scenario = url.searchParams.get("scenario");
     slowDashboardMode = scenario === "dashboard";
     largeFleetMode = scenario === "pagination";
+    pendingFileUploadMode = scenario === "files-pending";
     const location = scenario === "store" ? "/containers?tab=store&e2e=store" :
       scenario === "traffic" ? "/traffic?e2e=traffic" :
       scenario === "dashboard" ? "/?e2e=dashboard" :
@@ -129,7 +136,8 @@ const server = http.createServer((req, res) => {
       scenario === "prefetch" ? "/?e2e=prefetch" :
       scenario === "detail" ? "/servers/mock-0?e2e=detail" :
       scenario === "backups" ? "/backups?e2e=backups" :
-      scenario === "files" ? "/servers/mock-0/files?e2e=files" : "/servers?e2e=selection";
+      scenario === "files" ? "/servers/mock-0/files?e2e=files" :
+      scenario === "files-pending" ? "/servers/mock-0/files?e2e=files-pending" : "/servers?e2e=selection";
     return reply(`<html><script>localStorage.setItem("token","mock");localStorage.setItem("username","e2e");location.replace("${location}");</script></html>`);
   }
   if ((url.pathname === "/servers" || url.pathname === "/containers" || url.pathname === "/traffic" ||
@@ -150,7 +158,7 @@ async function runBrowser(scenario, port) {
   const timeout = scenario === "selection" ? 21500 : scenario === "pagination" ? 14000 : scenario === "traffic" ? 12500 :
     scenario === "dashboard" ? 9500 : scenario === "prefetch" ? 16000 :
     scenario === "detail" ? 14500 : scenario === "backups" ? 9500 :
-    scenario === "files" ? 11000 : 6500;
+    scenario === "files" ? 11000 : scenario === "files-pending" ? 8500 : 6500;
   const args = ["--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--inprivate", `--virtual-time-budget=${timeout}`,
     "--dump-dom", `http://127.0.0.1:${port}/e2e?scenario=${scenario}`];
@@ -199,6 +207,7 @@ try {
   if (process.env.BROWSER_E2E_SERVER_DETAIL === "1") await runBrowser("detail", port);
   if (process.env.BROWSER_E2E_BACKUPS === "1") await runBrowser("backups", port);
   if (process.env.BROWSER_E2E_FILES === "1") await runBrowser("files", port);
+  if (process.env.BROWSER_E2E_FILES_PENDING === "1") await runBrowser("files-pending", port);
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
