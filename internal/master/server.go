@@ -44,10 +44,12 @@ type App struct {
 	probeCh chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
 	upgradeThrottle *upgradeThrottler
-	mcpSessionMu sync.Mutex
-	mcpSessions map[string]mcpSession
+	mcpSessionMu  sync.Mutex
+	mcpSessions   map[string]mcpSession
+	mcpSSEMu      sync.Mutex
+	mcpSSEStreams map[string]chan []byte
 	mcpTransferMu sync.Mutex
-	mcpTransfers map[string]*mcpTransferState
+	mcpTransfers  map[string]*mcpTransferState
 }
 
 type metricsJob struct {
@@ -70,7 +72,7 @@ var networkProbeWriteFail atomicCounter
 
 func NewApp(cfg Config, db *gorm.DB) *App {
 	migrateLegacyRules(db)
-	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpTransfers: make(map[string]*mcpTransferState)}
+	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState)}
 	app.limiters = newLimiters(cfg)
 	app.ensureSettings()
 	// InitTraffic 的回填可能扫数万行，不能阻塞到监听器启动之前；
@@ -337,9 +339,13 @@ func (a *App) Router() *gin.Engine {
 
 	mcp := api.Group("/mcp", mcpDiagnostics(), mcpCORSMiddleware(), mcpLimitMiddleware())
 	mcp.OPTIONS("/:token", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	mcp.OPTIONS("/:token/sse", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	mcp.OPTIONS("/:token/messages", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	mcp.GET("/:token", a.handleMCPInfo)
 	mcp.POST("/:token", a.handleMCP)
 	mcp.DELETE("/:token", a.handleMCPDelete)
+	mcp.GET("/:token/sse", a.handleMCPLegacySSE)
+	mcp.POST("/:token/messages", a.handleMCPLegacyMessages)
 
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)

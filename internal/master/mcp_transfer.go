@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -168,6 +169,28 @@ func formatTransferMeta(hash string, committed int64) string {
 	return fmt.Sprintf("%s %d", hash, committed)
 }
 
+const mcpTransferAutoAsyncBytes = 5 << 20 // auto-background transfers > 5MB or directories
+
+func (a *App) mcpSourceNeedsAsync(srcRef, srcPath string) bool {
+	t := strings.TrimSpace(srcRef)
+	if strings.EqualFold(t, "master") || strings.EqualFold(t, "local") {
+		if st, err := os.Stat(srcPath); err == nil {
+			return st.IsDir() || st.Size() > mcpTransferAutoAsyncBytes
+		}
+		return false
+	}
+	sourceID, _, err := a.resolveMCPServer(srcRef)
+	if err != nil {
+		return false
+	}
+	if a.agentSupports(sourceID, "chunked_files") {
+		if st, err := a.mcpFileOp(sourceID, proto.FileOpPayload{Op: "stat", Path: srcPath}); err == nil && st.Exists {
+			return st.IsDir || st.Size > mcpTransferAutoAsyncBytes
+		}
+	}
+	return false
+}
+
 func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath, mode, id string, state *mcpTransferState) gin.H {
 	started := time.Now()
 	state.mu.Lock()
@@ -201,6 +224,76 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 		if err != nil {
 			return gin.H{"ok": false, "error": err.Error()}
 		}
+	}
+
+	// Detect if srcPath is a directory; if so, pack -> chunk-transfer -> extract transparently.
+	srcIsDir := false
+	if sourceLocal {
+		if st, serr := os.Stat(srcPath); serr == nil && st.IsDir() {
+			srcIsDir = true
+		}
+	} else if a.agentSupports(sourceID, "chunked_files") {
+		if st, serr := a.mcpFileOp(sourceID, proto.FileOpPayload{Op: "stat", Path: srcPath}); serr == nil && st.Exists && st.IsDir {
+			srcIsDir = true
+		}
+	} else {
+		chk := a.runMCPCommand(ctx, sourceID, "[ -d "+shellSingleQuote(srcPath)+" ] && echo DIR || true", 15)
+		if strings.TrimSpace(chk.Output) == "DIR" {
+			srcIsDir = true
+		}
+	}
+	if srcIsDir {
+		srcTar := fmt.Sprintf("/tmp/.mcp-dir-src-%s.tar.gz", id)
+		if sourceLocal {
+			srcTar = filepath.Join(os.TempDir(), fmt.Sprintf(".mcp-dir-src-%s.tar.gz", id))
+		}
+		dstTar := fmt.Sprintf("/tmp/.mcp-dir-dst-%s.tar.gz", id)
+		if destLocal {
+			dstTar = filepath.Join(os.TempDir(), fmt.Sprintf(".mcp-dir-dst-%s.tar.gz", id))
+		}
+		if sourceLocal {
+			if perr := a.runLocalTar(ctx, 120, "-czf", srcTar, "-C", srcPath, "."); perr != nil {
+				return gin.H{"ok": false, "error": "pack local directory failed: " + perr.Error()}
+			}
+			defer func() { _ = os.Remove(srcTar) }()
+		} else {
+			packCmd := fmt.Sprintf("tar -czf %s -C %s .", shellSingleQuote(srcTar), shellSingleQuote(srcPath))
+			packRes := a.runMCPCommand(ctx, sourceID, packCmd, 120)
+			if packRes.Exit != 0 {
+				return gin.H{"ok": false, "error": "pack source directory failed: " + strings.TrimSpace(packRes.Err+" "+packRes.Output)}
+			}
+			defer func() {
+				_, _ = a.mcpFileOp(sourceID, proto.FileOpPayload{Op: "delete", Path: srcTar})
+			}()
+		}
+
+		res := a.mcpTransfer(ctx, srcRef, srcTar, dstRef, dstTar, "0600", id, state)
+		if res["ok"] != true {
+			return res
+		}
+
+		if destLocal {
+			if merr := os.MkdirAll(dstPath, 0755); merr != nil {
+				_ = os.Remove(dstTar)
+				return gin.H{"ok": false, "error": "create local directory failed: " + merr.Error()}
+			}
+			uerr := a.runLocalTar(ctx, 120, "-xzf", dstTar, "-C", dstPath)
+			_ = os.Remove(dstTar)
+			if uerr != nil {
+				return gin.H{"ok": false, "error": "extract local directory failed: " + uerr.Error()}
+			}
+		} else {
+			unpackCmd := fmt.Sprintf("mkdir -p %s && tar -xzf %s -C %s && rm -f -- %s",
+				shellSingleQuote(dstPath), shellSingleQuote(dstTar), shellSingleQuote(dstPath), shellSingleQuote(dstTar))
+			unpackRes := a.runMCPCommand(ctx, destID, unpackCmd, 120)
+			if unpackRes.Exit != 0 {
+				return gin.H{"ok": false, "error": "extract destination directory failed: " + strings.TrimSpace(unpackRes.Err+" "+unpackRes.Output)}
+			}
+		}
+		res["directory"] = true
+		res["src"] = srcRef + ":" + srcPath
+		res["dst"] = dstRef + ":" + dstPath
+		return res
 	}
 
 	sourceNative := sourceLocal || a.agentSupports(sourceID, "chunked_files")
@@ -658,4 +751,14 @@ func newMCPTransferID(id string) (string, error) {
 		return "", err
 	}
 	return parsed.String(), nil
+}
+
+func (a *App) runLocalTar(ctx context.Context, timeoutSec int, tarArgs ...string) error {
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(tctx, "tar", tarArgs...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

@@ -7,10 +7,16 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+)
+
+const (
+	mcpJobDefaultMaxBytes = 32 << 10  // 32KB incremental poll window
+	mcpJobMaxBytesLimit   = 256 << 10 // 256KB max per check_job call
 )
 
 func (a *App) startMCPJob(ctx context.Context, serverID, script string, timeout int, id string) (string, error) {
@@ -25,7 +31,8 @@ func (a *App) startMCPJob(ctx context.Context, serverID, script string, timeout 
 	if _, err := a.mcpFileOp(serverID, proto.FileOpPayload{Op: "write", Path: path.Join(dir, "script"), ContentB64: base64.StdEncoding.EncodeToString([]byte(script))}); err != nil {
 		return "", err
 	}
-	wrapper := `set +e
+	wrapper := `export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+set +e
 if [ "$4" -gt 0 ]; then timeout --signal=TERM --kill-after=5 "$4" bash "$1"; else bash "$1"; fi >"$2" 2>&1
 rc=$?
 printf '%s\n' "$rc" > "$3.tmp"
@@ -47,7 +54,30 @@ mv "$3.tmp" "$3"`
 	return serverID + "." + id, nil
 }
 
-func (a *App) checkMCPJob(ctx context.Context, jobID string) gin.H {
+// alignUTF8Window trims incomplete leading/trailing multi-byte UTF-8 sequences and returns valid text + adjusted byte offsets.
+func alignUTF8Window(raw string, startOffset int64, hasMore bool) (string, int64, int64) {
+	b := []byte(raw)
+	leadTrim := 0
+	for leadTrim < len(b) && leadTrim < 4 && !utf8.RuneStart(b[leadTrim]) {
+		leadTrim++
+	}
+	b = b[leadTrim:]
+	actualStart := startOffset + int64(leadTrim)
+
+	if hasMore {
+		for len(b) > 0 {
+			r, size := utf8.DecodeLastRune(b)
+			if r == utf8.RuneError && size == 1 {
+				b = b[:len(b)-1]
+				continue
+			}
+			break
+		}
+	}
+	return string(b), actualStart, actualStart + int64(len(b))
+}
+
+func (a *App) checkMCPJob(ctx context.Context, jobID string, offset int64, maxBytes int) gin.H {
 	if strings.HasPrefix(jobID, "transfer.") {
 		return a.mcpTransferStatus(strings.TrimPrefix(jobID, "transfer."))
 	}
@@ -61,18 +91,33 @@ func (a *App) checkMCPJob(ctx context.Context, jobID string) gin.H {
 	if _, err := uuid.Parse(parts[1]); err != nil {
 		return gin.H{"ok": false, "error": "invalid job_id"}
 	}
+	if maxBytes <= 0 {
+		maxBytes = mcpJobDefaultMaxBytes
+	}
+	if maxBytes > mcpJobMaxBytesLimit {
+		maxBytes = mcpJobMaxBytesLimit
+	}
+
 	dir := path.Join("/tmp/panel-mcp-jobs", parts[1])
 	qDir := shellSingleQuote(dir)
+	var readSnippet string
+	if offset < 0 {
+		readSnippet = fmt.Sprintf("  tail -c %d %s/output.log", maxBytes, qDir)
+	} else {
+		// tail -c +N is 1-indexed in POSIX/GNU
+		readSnippet = fmt.Sprintf("  tail -c +%d %s/output.log | head -c %d", offset+1, qDir, maxBytes)
+	}
 	cmd := fmt.Sprintf(`if [ ! -d %s ]; then echo "job not found"; exit 1; fi
 if [ -f %s/status ]; then printf 'STATE:completed:%%s\n' "$(cat %s/status)"; else echo 'STATE:running'; fi
 if [ -f %s/output.log ]; then
-  printf 'BYTES:%%s\n' "$(wc -c < %s/output.log)"
+  printf 'BYTES:%%s\n' "$(wc -c < %s/output.log | tr -d ' ')"
   echo '---OUTPUT---'
-  tail -c 65536 %s/output.log
+%s
 else
   echo 'BYTES:0'
   echo '---OUTPUT---'
-fi`, qDir, qDir, qDir, qDir, qDir, qDir)
+fi`, qDir, qDir, qDir, qDir, qDir, readSnippet)
+
 	result := a.runMCPCommand(ctx, parts[0], cmd, 15)
 	if result.Exit != 0 {
 		return gin.H{"ok": false, "error": strings.TrimSpace(result.Err + " " + result.Output)}
@@ -97,12 +142,31 @@ fi`, qDir, qDir, qDir, qDir, qDir, qDir)
 			byteCount, _ = strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "BYTES:")), 10, 64)
 		}
 	}
+
+	reqStart := offset
+	if reqStart < 0 {
+		if byteCount > int64(maxBytes) {
+			reqStart = byteCount - int64(maxBytes)
+		} else {
+			reqStart = 0
+		}
+	}
+	if reqStart > byteCount {
+		reqStart = byteCount
+	}
+	hasMore := reqStart+int64(len(body)) < byteCount
+	cleanBody, actualStart, nextOffset := alignUTF8Window(body, reqStart, hasMore)
+	hasMore = nextOffset < byteCount
+
 	return gin.H{
-		"ok":     true,
-		"job_id": jobID,
-		"state":  state,
-		"exit":   exitCode,
-		"bytes":  byteCount,
-		"output": body,
+		"ok":          true,
+		"job_id":      jobID,
+		"state":       state,
+		"exit":        exitCode,
+		"bytes":       byteCount,
+		"offset":      actualStart,
+		"next_offset": nextOffset,
+		"has_more":    hasMore,
+		"output":      softWrapLongLines(cleanBody, 600),
 	}
 }

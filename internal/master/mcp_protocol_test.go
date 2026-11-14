@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func TestMCPVersionAndSessionLifecycle(t *testing.T) {
@@ -106,8 +107,8 @@ func TestServerReferencesAndTags(t *testing.T) {
 
 func TestMCPAnnotationsAndLargeResultAvoidsDoublePayload(t *testing.T) {
 	tools := mcpToolDefinitions()
-	if len(tools) != 14 {
-		t.Fatalf("expected 14 tools, got %d", len(tools))
+	if len(tools) != 15 {
+		t.Fatalf("expected 15 tools, got %d", len(tools))
 	}
 	seenReadOnly := map[string]bool{}
 	for _, tool := range tools {
@@ -120,7 +121,7 @@ func TestMCPAnnotationsAndLargeResultAvoidsDoublePayload(t *testing.T) {
 			seenReadOnly[name] = true
 		}
 	}
-	for _, roName := range []string{"list_servers", "check_servers", "check_job", "get_project_overview", "read_file_lines", "search_code", "inspect_service"} {
+	for _, roName := range []string{"list_servers", "check_servers", "check_job", "get_project_overview", "list_dir", "read_file_lines", "search_code", "inspect_service"} {
 		if !seenReadOnly[roName] {
 			t.Fatalf("expected %s to have readOnlyHint=true", roName)
 		}
@@ -211,5 +212,102 @@ func TestMCPParallelTransferAndResume(t *testing.T) {
 	got, err := os.ReadFile(dst)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("transferred bytes mismatch: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestMCPSoftWrapAutoAsyncAndMultiBlockEdit(t *testing.T) {
+	// 1. Soft-wrap UTF-8 safety on ultra-long single lines
+	longChinese := strings.Repeat("服务器管理面板测试", 150) // 1350 runes, 4050 bytes
+	wrapped := softWrapLongLines(longChinese, 500)
+	lines := strings.Split(wrapped, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected long single line to soft-wrap into >=3 lines, got %d", len(lines))
+	}
+	if strings.ReplaceAll(wrapped, "\n", "") != longChinese {
+		t.Fatal("softWrapLongLines corrupted UTF-8 content")
+	}
+
+	// 2. Smart auto-async detection
+	if !shouldAutoAsyncCommand("go build -o master ./cmd/master", 0) {
+		t.Fatal("expected go build to trigger auto-async")
+	}
+	if !shouldAutoAsyncCommand("apt-get update && apt-get install -y nginx", 0) {
+		t.Fatal("expected apt-get to trigger auto-async")
+	}
+	if !shouldAutoAsyncCommand("echo ok", 45) {
+		t.Fatal("expected timeout >20s to trigger auto-async")
+	}
+	if shouldAutoAsyncCommand("uname -a", 15) {
+		t.Fatal("did not expect fast command uname -a to trigger auto-async")
+	}
+
+	// 3. Trailing-whitespace tolerant block replacement
+	orig := "func hello() {\n\tfmt.Println(\"hi\")   \n\treturn\n}\n"
+	updated, err := applySingleBlockEdit(orig, "func hello() {\n\tfmt.Println(\"hi\")\n\treturn\n}", "func hello() {\n\tfmt.Println(\"hello world\")\n\treturn\n}")
+	if err != nil || !strings.Contains(updated, "hello world") {
+		t.Fatalf("trailing-whitespace tolerant edit failed: err=%v updated=%q", err, updated)
+	}
+
+	// 4. UTF-8 boundary alignment for incremental check_job window
+	sample := "前缀-中文日志内容-后缀"
+	// Slice starting in the middle of the first Chinese rune (byte 4 instead of 3)
+	clean, actualStart, nextOff := alignUTF8Window(sample[4:], 4, false)
+	if actualStart != 6 || !strings.HasPrefix(clean, "-中文日志内容-后缀") || nextOff != int64(len(sample)) {
+		t.Fatalf("unexpected alignUTF8Window result: clean=%q start=%d next=%d", clean, actualStart, nextOff)
+	}
+}
+
+func TestMCPLegacySSEDualEndpointAndBatch(t *testing.T) {
+	mcpLimitBucket = newBucket(1000, time.Minute)
+	app := testApp(t)
+	const token = "legacy-sse-token"
+	app.DB.Create(&MCPLink{TokenHash: shareTokenHash(token), ExpiresAt: time.Now().Add(time.Hour)})
+	router := app.Router()
+
+	// Seed an active SSE stream session directly and verify POST /messages + JSON-RPC batch
+	sessionID := app.mcpIssueSession(1)
+	msgCh := make(chan []byte, 8)
+	app.mcpSSEMu.Lock()
+	app.mcpSSEStreams[sessionID] = msgCh
+	app.mcpSSEMu.Unlock()
+
+	batchBody := `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]`
+	req := httptest.NewRequest("POST", "/api/v1/mcp/"+token+"/messages?sessionId="+sessionID, bytes.NewBufferString(batchBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 202 {
+		t.Fatalf("expected 202 Accepted from /messages, got %d body=%s", rec.Code, rec.Body)
+	}
+	select {
+	case wire := <-msgCh:
+		var batchResp []map[string]any
+		if err := json.Unmarshal(wire, &batchResp); err != nil || len(batchResp) != 2 {
+			t.Fatalf("expected 2 batch responses over SSE channel, got %s (err=%v)", string(wire), err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for SSE message push")
+	}
+}
+
+func TestMCPDirectoryTransfer(t *testing.T) {
+	app := testApp(t)
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "srcproj")
+	dstDir := filepath.Join(dir, "dstproj")
+	if err := os.MkdirAll(filepath.Join(srcDir, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "sub", "hello.txt"), []byte("dir-sync-ok"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	state := &mcpTransferState{state: "running"}
+	res := app.mcpTransfer(context.Background(), "master", srcDir, "master", dstDir, "", uuid.NewString(), state)
+	if res["ok"] != true || res["directory"] != true {
+		t.Fatalf("directory transfer failed: %+v", res)
+	}
+	got, err := os.ReadFile(filepath.Join(dstDir, "sub", "hello.txt"))
+	if err != nil || string(got) != "dir-sync-ok" {
+		t.Fatalf("transferred directory file mismatch: err=%v got=%q", err, string(got))
 	}
 }
