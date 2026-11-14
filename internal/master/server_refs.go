@@ -19,7 +19,13 @@ func (a *App) serverReferences() gin.HandlerFunc {
 			}
 			if c.GetBool("server_ref_resolved") { continue }
 			id, _, err := a.resolveMCPServer(param.Value)
-			if err != nil { c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": err.Error()}); return }
+			if err != nil {
+				if strings.Contains(err.Error(), "ambiguous") {
+					c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+					return
+				}
+				continue
+			}
 			param.Value = id
 		}
 		if ref := c.Query("server_id"); ref != "" {

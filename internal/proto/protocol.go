@@ -58,10 +58,13 @@ const (
 
 // FileOpPayload 文件管理操作请求（Master -> Agent）。Path/Path2 均须绝对路径。
 type FileOpPayload struct {
-	Op         string `json:"op"` // list | read | write | mkdir | rename | delete
+	Op         string `json:"op"` // list | read | write | mkdir | rename | delete | stat | hash | read_chunk | write_at | chmod | replace
 	Path       string `json:"path"`
-	Path2      string `json:"path2,omitempty"`          // rename 目标
-	ContentB64 string `json:"content_b64,omitempty"`    // write：base64 文件内容
+	Path2      string `json:"path2,omitempty"`       // rename/replace 目标
+	ContentB64 string `json:"content_b64,omitempty"` // write/write_at：base64 文件内容
+	Offset     int64  `json:"offset,omitempty"`      // read_chunk/write_at 字节偏移
+	Length     int    `json:"length,omitempty"`      // read_chunk 读取长度
+	Mode       uint32 `json:"mode,omitempty"`        // chmod/write_at 八进制权限（0 表示默认）
 }
 
 // FileEntry 目录项。
@@ -83,6 +86,9 @@ type FileOpResultPayload struct {
 	Mode       string      `json:"mode,omitempty"`
 	ModTime    *time.Time  `json:"mod_time,omitempty"`
 	Truncated  bool        `json:"truncated,omitempty"`
+	SHA256     string      `json:"sha256,omitempty"`
+	Exists     bool        `json:"exists,omitempty"`
+	IsDir      bool        `json:"is_dir,omitempty"`
 }
 
 // FetchLogsPayload 启动/停止一路日志流。0.3.0 起 Agent 支持：

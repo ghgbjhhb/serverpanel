@@ -83,7 +83,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		"status": "online", "last_heartbeat": &now,
 	})
 
-	conn.SetReadLimit(4 << 20)
+	conn.SetReadLimit(8 << 20)
 	extend := func() {
 		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 	}

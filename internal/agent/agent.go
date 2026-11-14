@@ -93,7 +93,7 @@ func (a *Agent) once() error {
 	FillIPs(&hi)
 	reg, _ := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
-		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: []string{"extended_exec"}},
+		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: []string{"extended_exec", "chunked_files"}},
 	})
 	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err
@@ -173,7 +173,7 @@ type rawIn struct {
 func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 	defer close(dead)
 	// 4MB：write 操作携带 base64 后的文件内容（2MB 原文 ≈ 2.7MB 编码）。
-	w.c.SetReadLimit(4 << 20)
+	w.c.SetReadLimit(8 << 20)
 	for {
 		_, msg, err := w.c.ReadMessage()
 		if err != nil {

@@ -2,7 +2,10 @@ package master
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +20,7 @@ import (
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gopkg.in/yaml.v3"
 )
 
 type MCPLink struct {
@@ -32,23 +36,53 @@ type MCPLink struct {
 }
 
 type mcpSession struct {
-	linkID uint
+	linkID  uint
 	expires time.Time
+}
+
+func (a *App) mcpSessionSign(payload string) string {
+	secret := a.Cfg.JWTSecret
+	if secret == "" {
+		secret = "server-panel-mcp-session"
+	}
+	mac := hmac.New(sha256.New, []byte("mcp-session:"+secret))
+	_, _ = mac.Write([]byte(payload))
+	return hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+func (a *App) mcpIssueSession(linkID uint) string {
+	exp := time.Now().Add(24 * time.Hour).Unix()
+	nonce := strings.ReplaceAll(uuid.NewString(), "-", "")
+	body := fmt.Sprintf("%d.%d.%s", linkID, exp, nonce)
+	return body + "." + a.mcpSessionSign(body)
 }
 
 func (a *App) mcpSessionValid(sessionID string, linkID uint) bool {
 	if sessionID == "" {
 		return true
 	}
-	a.mcpSessionMu.Lock()
-	defer a.mcpSessionMu.Unlock()
-	session, ok := a.mcpSessions[sessionID]
-	if !ok || session.linkID != linkID {
+	parts := strings.Split(sessionID, ".")
+	if len(parts) != 4 {
 		return false
 	}
-	if time.Now().After(session.expires) {
-		delete(a.mcpSessions, sessionID)
+	parsedLink, err1 := strconv.ParseUint(parts[0], 10, 64)
+	exp, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil || uint(parsedLink) != linkID || time.Now().Unix() > exp {
 		return false
+	}
+	body := parts[0] + "." + parts[1] + "." + parts[2]
+	if !hmac.Equal([]byte(parts[3]), []byte(a.mcpSessionSign(body))) {
+		return false
+	}
+	a.mcpSessionMu.Lock()
+	defer a.mcpSessionMu.Unlock()
+	if a.mcpSessions != nil {
+		if revoked, ok := a.mcpSessions[sessionID]; ok {
+			if time.Now().After(revoked.expires) {
+				delete(a.mcpSessions, sessionID)
+			}
+			return false
+		}
 	}
 	return true
 }
@@ -64,9 +98,20 @@ func (a *App) handleMCPDelete(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	a.mcpSessionMu.Lock()
-	delete(a.mcpSessions, id)
-	a.mcpSessionMu.Unlock()
+	if id != "" {
+		a.mcpSessionMu.Lock()
+		if a.mcpSessions == nil {
+			a.mcpSessions = make(map[string]mcpSession)
+		}
+		now := time.Now()
+		for k, v := range a.mcpSessions {
+			if now.After(v.expires) {
+				delete(a.mcpSessions, k)
+			}
+		}
+		a.mcpSessions[id] = mcpSession{linkID: link.ID, expires: now.Add(24 * time.Hour)}
+		a.mcpSessionMu.Unlock()
+	}
 	c.Status(http.StatusNoContent)
 }
 
@@ -308,8 +353,10 @@ func mcpToolDefinitions() []gin.H {
 				"properties": gin.H{
 					"server_ids":      gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "string"}},
 					"command":         gin.H{"type": "string", "minLength": 1, "maxLength": mcpMaxScript},
+					"cwd":             gin.H{"type": "string", "description": "Optional absolute working directory on target servers"},
 					"timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600, "default": 30},
 					"async":           gin.H{"type": "boolean", "description": "Recommended when command may take >15s. Runs in background and returns job IDs to poll with check_job; timeout 0 means no deadline."},
+					"group_identical": gin.H{"type": "boolean", "default": true, "description": "When running on multiple servers, also return a grouped summary of identical outputs."},
 				},
 			},
 			"annotations": mcpMutatingAnnotations(),
@@ -329,7 +376,7 @@ func mcpToolDefinitions() []gin.H {
 		{
 			"name":        "batch_execute",
 			"description": "Run ordered commands on named servers; optionally stop after a failed step.",
-			"inputSchema": gin.H{"type": "object", "required": []string{"steps"}, "additionalProperties": false, "properties": gin.H{"steps": gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "object", "required": []string{"server_id", "command"}, "additionalProperties": false, "properties": gin.H{"server_id": gin.H{"type": "string"}, "command": gin.H{"type": "string", "maxLength": mcpMaxScript}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}, "stop_on_error": gin.H{"type": "boolean"}}}}}},
+			"inputSchema": gin.H{"type": "object", "required": []string{"steps"}, "additionalProperties": false, "properties": gin.H{"steps": gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "object", "required": []string{"server_id", "command"}, "additionalProperties": false, "properties": gin.H{"server_id": gin.H{"type": "string"}, "command": gin.H{"type": "string", "maxLength": mcpMaxScript}, "cwd": gin.H{"type": "string"}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}, "stop_on_error": gin.H{"type": "boolean"}}}}}},
 			"annotations": mcpMutatingAnnotations(),
 		},
 		{
@@ -388,14 +435,16 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "search_code",
-			"description": "Search for a text pattern or regex across files in a project directory on a target server, returning file paths, line numbers, and matching lines (up to 60 hits).",
+			"description": "Search for a text pattern or regex across files in a project directory on a target server, returning file paths, line numbers, and matching lines (up to 80 hits, long lines truncated).",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"server_id", "project_dir", "query"}, "additionalProperties": false,
 				"properties": gin.H{
-					"server_id":   gin.H{"type": "string"},
-					"project_dir": gin.H{"type": "string", "description": "Absolute path to project directory"},
-					"query":       gin.H{"type": "string", "description": "Text or regex pattern to search"},
-					"is_regex":    gin.H{"type": "boolean", "default": false},
+					"server_id":     gin.H{"type": "string"},
+					"project_dir":   gin.H{"type": "string", "description": "Absolute path to project directory"},
+					"query":         gin.H{"type": "string", "description": "Text or regex pattern to search"},
+					"is_regex":      gin.H{"type": "boolean", "default": false},
+					"file_glob":     gin.H{"type": "string", "description": "Optional filename glob filter, e.g. '*.go' or '*.vue'"},
+					"context_lines": gin.H{"type": "integer", "minimum": 0, "maximum": 3, "default": 0},
 				},
 			},
 			"annotations": mcpReadOnlyAnnotations(),
@@ -416,7 +465,7 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "transfer_file",
-			"description": "Transfer a file (up to 100MB, including compiled binaries) between any two managed servers or 'master' with SHA256 verification. Server parameters accept UUID, server name, IP, or 'master'.",
+			"description": "Transfer a file (up to 1GB, including compiled binaries) between any two managed servers or 'master' with 2MB parallel chunked streaming, resume support, and SHA256 verification. Server parameters accept UUID, server name, IP, or 'master'.",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"src_server", "src_path", "dst_server", "dst_path"}, "additionalProperties": false,
 				"properties": gin.H{
@@ -447,7 +496,7 @@ func mcpToolDefinitions() []gin.H {
 	}
 }
 
-const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, group:<name>, tag:<name>, or 'master' (for transfer_file). For coding tasks: use get_project_overview and search_code to locate files, read_file_lines to inspect code with line numbers, edit_file_block for surgical block replacements (or write_file for new files), git_checkpoint to save/rollback snapshots, transfer_file to push binaries/artifacts across servers with SHA256 verification, inspect_service to check systemd/docker/ports, and execute_command (chaining steps with &&) for builds and restarts. For commands taking longer than 15 seconds, set async=true and poll with check_job so web HTTP requests never time out. Prefer standard paths (/opt, /srv, /var/log) and ps/ss over /proc/<pid>/cmdline or /root."
+const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, group:<name>, tag:<name>, or 'master' (for transfer_file). For coding tasks: use get_project_overview and search_code (with optional file_glob) to locate files, read_file_lines to inspect code with line numbers, edit_file_block for surgical block replacements (auto-saves .bak, validates JSON/YAML, and returns diff), git_checkpoint to save/rollback snapshots, transfer_file (up to 1GB via 2MB parallel chunks; set async=true for files >5MB) to push binaries across servers with SHA256 verification, inspect_service to check systemd/docker/ports, and execute_command (with optional cwd) for builds and restarts. For commands taking longer than 15 seconds, set async=true and poll with check_job so web HTTP requests never time out. Prefer standard paths (/opt, /srv, /var/log) and ps/ss over /proc/<pid>/cmdline or /root."
 
 func (a *App) handleMCP(c *gin.Context) {
 	link, ok := a.lookupMCPLink(c.Param("token"))
@@ -488,15 +537,7 @@ func (a *App) handleMCP(c *gin.Context) {
 		default:
 			version = "2025-11-25"
 		}
-		sessionID := uuid.NewString()
-		a.mcpSessionMu.Lock()
-		for id, session := range a.mcpSessions {
-			if time.Now().After(session.expires) {
-				delete(a.mcpSessions, id)
-			}
-		}
-		a.mcpSessions[sessionID] = mcpSession{linkID: link.ID, expires: time.Now().Add(24 * time.Hour)}
-		a.mcpSessionMu.Unlock()
+		sessionID := a.mcpIssueSession(link.ID)
 		c.Header("Mcp-Session-Id", sessionID)
 		mcpRPCResult(c, req.ID, gin.H{
 			"protocolVersion": version,
@@ -614,9 +655,19 @@ func (a *App) mcpFileOp(serverID string, p proto.FileOpPayload) (*proto.FileOpRe
 	if !a.hasCapability(serverID, "files") {
 		return nil, errors.New("agent 0.5.0+ required for file operations")
 	}
-	trace, err := a.Hub.SendTrace(serverID, proto.CmdFileOp, map[string]any{
+	payload := map[string]any{
 		"op": p.Op, "path": p.Path, "path2": p.Path2, "content_b64": p.ContentB64,
-	})
+	}
+	if p.Offset != 0 {
+		payload["offset"] = p.Offset
+	}
+	if p.Length != 0 {
+		payload["length"] = p.Length
+	}
+	if p.Mode != 0 {
+		payload["mode"] = p.Mode
+	}
+	trace, err := a.Hub.SendTrace(serverID, proto.CmdFileOp, payload)
 	if err == errOffline {
 		return nil, errors.New("agent offline")
 	}
@@ -692,13 +743,19 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 
 	case "execute_command":
 		var args struct {
-			ServerIDs []string `json:"server_ids"`
-			Command   string   `json:"command"`
-			Timeout   int      `json:"timeout_seconds"`
-			Async     bool     `json:"async"`
+			ServerIDs      []string `json:"server_ids"`
+			Command        string   `json:"command"`
+			Cwd            string   `json:"cwd"`
+			Timeout        int      `json:"timeout_seconds"`
+			Async          bool     `json:"async"`
+			GroupIdentical *bool    `json:"group_identical"`
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.ServerIDs) == 0 || len(args.ServerIDs) > 50 || strings.TrimSpace(args.Command) == "" || len(args.Command) > mcpMaxScript {
 			mcpRPCError(c, req.ID, -32602, "server_ids must contain 1..50 IDs and command must be 1..524288 bytes")
+			return
+		}
+		if args.Cwd != "" && !strings.HasPrefix(args.Cwd, "/") {
+			mcpRPCError(c, req.ID, -32602, "cwd must be an absolute path")
 			return
 		}
 		if args.Timeout == 0 && !args.Async {
@@ -713,39 +770,57 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			mcpRPCError(c, req.ID, -32602, rerr.Error())
 			return
 		}
+		effectiveCmd := applyMCPCommandCwd(args.Command, args.Cwd)
 		if args.Async {
 			jobs := make([]gin.H, 0, len(resolvedIDs))
+			var logs []AuditLog
+			now := time.Now()
 			for _, serverID := range resolvedIDs {
-				jobID, err := a.startMCPJob(c.Request.Context(), serverID, args.Command, args.Timeout, "")
-				if err != nil { jobs = append(jobs, gin.H{"server_id": serverID, "error": err.Error()}); continue }
+				jobID, err := a.startMCPJob(c.Request.Context(), serverID, effectiveCmd, args.Timeout, "")
+				if err != nil {
+					jobs = append(jobs, gin.H{"server_id": serverID, "error": err.Error()})
+					continue
+				}
 				jobs = append(jobs, gin.H{"server_id": serverID, "job_id": jobID})
-				a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP async execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: "ok", Detail: "sha=" + scriptHash(args.Command), CreatedAt: time.Now()})
+				logs = append(logs, AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP async execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: "ok", Detail: "sha=" + scriptHash(effectiveCmd), CreatedAt: now})
+			}
+			if len(logs) > 0 {
+				_ = retrySQLiteWrite(func() error { return a.DB.Create(&logs).Error })
 			}
 			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"jobs": jobs}, modern))
 			return
 		}
 		for _, serverID := range resolvedIDs {
-			if (len(args.Command) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
+			if (len(effectiveCmd) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
 				mcpRPCError(c, req.ID, -32602, "agent upgrade required for long scripts or timeouts")
 				return
 			}
 		}
 		results := make([]mcpExecResult, len(resolvedIDs))
+		logs := make([]AuditLog, len(resolvedIDs))
 		var wg sync.WaitGroup
 		for i, serverID := range resolvedIDs {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				results[i] = a.runMCPCommand(c.Request.Context(), serverID, args.Command, args.Timeout)
+				results[i] = a.runMCPCommand(c.Request.Context(), serverID, effectiveCmd, args.Timeout)
 				status := "ok"
 				if results[i].Status != "completed" {
 					status = "fail"
 				}
-				a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP execute_command", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: status, Detail: "sha=" + scriptHash(args.Command) + " len=" + strconv.Itoa(len(args.Command)), CreatedAt: time.Now()})
+				logs[i] = AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP execute_command", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: status, Detail: "sha=" + scriptHash(effectiveCmd) + " len=" + strconv.Itoa(len(effectiveCmd)), CreatedAt: time.Now()}
 			}()
 		}
 		wg.Wait()
-		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"results": results}, modern))
+		if len(logs) > 0 {
+			_ = retrySQLiteWrite(func() error { return a.DB.Create(&logs).Error })
+		}
+		out := gin.H{"results": results}
+		groupIdentical := args.GroupIdentical == nil || *args.GroupIdentical
+		if groupIdentical && len(results) > 1 {
+			out["summary"] = summarizeMCPExecResults(results)
+		}
+		mcpRPCResult(c, req.ID, mcpToolResult(out, modern))
 
 	case "check_job":
 		var args struct { JobID string `json:"job_id"` }
@@ -770,23 +845,53 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "deploy_job_id": targetID + "." + deployID, "state": "running"}, modern))
 
 	case "batch_execute":
-		var args struct { Steps []struct { ServerID string `json:"server_id"`; Command string `json:"command"`; Timeout int `json:"timeout_seconds"`; StopOnError bool `json:"stop_on_error"` } `json:"steps"` }
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.Steps) == 0 || len(args.Steps) > 50 { mcpRPCError(c, req.ID, -32602, "steps must contain 1..50 items"); return }
+		var args struct {
+			Steps []struct {
+				ServerID    string `json:"server_id"`
+				Command     string `json:"command"`
+				Cwd         string `json:"cwd"`
+				Timeout     int    `json:"timeout_seconds"`
+				StopOnError bool   `json:"stop_on_error"`
+			} `json:"steps"`
+		}
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.Steps) == 0 || len(args.Steps) > 50 {
+			mcpRPCError(c, req.ID, -32602, "steps must contain 1..50 items")
+			return
+		}
 		for i := range args.Steps {
 			step := &args.Steps[i]
 			id, _, err := a.resolveMCPServer(step.ServerID)
-			if err != nil || strings.TrimSpace(step.Command) == "" || len(step.Command) > mcpMaxScript { mcpRPCError(c, req.ID, -32602, "invalid step server or command"); return }
-			if step.Timeout == 0 { step.Timeout = 30 }
-			if step.Timeout < 5 || step.Timeout > 600 || ((len(step.Command) > 64<<10 || step.Timeout > 60) && !a.agentSupports(id, "extended_exec")) { mcpRPCError(c, req.ID, -32602, "invalid step timeout or agent capability"); return }
+			if err != nil || strings.TrimSpace(step.Command) == "" || len(step.Command) > mcpMaxScript {
+				mcpRPCError(c, req.ID, -32602, "invalid step server or command")
+				return
+			}
+			if step.Cwd != "" && !strings.HasPrefix(step.Cwd, "/") {
+				mcpRPCError(c, req.ID, -32602, "step cwd must be an absolute path")
+				return
+			}
+			step.Command = applyMCPCommandCwd(step.Command, step.Cwd)
+			if step.Timeout == 0 {
+				step.Timeout = 30
+			}
+			if step.Timeout < 5 || step.Timeout > 600 || ((len(step.Command) > 64<<10 || step.Timeout > 60) && !a.agentSupports(id, "extended_exec")) {
+				mcpRPCError(c, req.ID, -32602, "invalid step timeout or agent capability")
+				return
+			}
 			step.ServerID = id
 		}
 		results := make([]mcpExecResult, 0, len(args.Steps))
+		logs := make([]AuditLog, 0, len(args.Steps))
 		for _, step := range args.Steps {
 			id := step.ServerID
 			result := a.runMCPCommand(c.Request.Context(), id, step.Command, step.Timeout)
 			results = append(results, result)
-			a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: id, Action: "MCP batch_execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: result.Status, Detail: "sha=" + scriptHash(step.Command), CreatedAt: time.Now()})
-			if step.StopOnError && (result.Status != "completed" || result.Exit != 0) { break }
+			logs = append(logs, AuditLog{UserID: link.CreatedBy, ServerID: id, Action: "MCP batch_execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: result.Status, Detail: "sha=" + scriptHash(step.Command), CreatedAt: time.Now()})
+			if step.StopOnError && (result.Status != "completed" || result.Exit != 0) {
+				break
+			}
+		}
+		if len(logs) > 0 {
+			_ = retrySQLiteWrite(func() error { return a.DB.Create(&logs).Error })
 		}
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"results": results}, modern))
 
@@ -929,7 +1034,12 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": false, "error": fmt.Sprintf("target_text matched %d places; include more surrounding lines to make it unique", count)}, modern))
 			return
 		}
-		updated := strings.Replace(normOrig, normTarget, normRepl, 1)
+		normUpdated := strings.Replace(normOrig, normTarget, normRepl, 1)
+		if verr := validateEditedFileSyntax(args.Path, normUpdated); verr != nil {
+			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": false, "error": verr.Error()}, modern))
+			return
+		}
+		updated := normUpdated
 		if useCRLF {
 			updated = strings.ReplaceAll(updated, "\n", "\r\n")
 		}
@@ -937,13 +1047,26 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": false, "error": "updated file exceeds 2MB limit"}, modern))
 			return
 		}
+		backupPath := args.Path + ".bak"
+		if normUpdated != normOrig {
+			_, _ = a.mcpFileOp(args.ServerID, proto.FileOpPayload{Op: "write", Path: backupPath, ContentB64: fileRes.ContentB64})
+		}
 		b64 := base64.StdEncoding.EncodeToString([]byte(updated))
 		if _, err := a.mcpFileOp(args.ServerID, proto.FileOpPayload{Op: "write", Path: args.Path, ContentB64: b64}); err != nil {
 			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
 			return
 		}
-		a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP edit_file_block", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d", len(updated)), CreatedAt: time.Now()})
-		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": true, "path": args.Path, "bytes": len(updated)}, modern))
+		diffSnippet := buildUnifiedContextDiff(args.Path, normOrig, normUpdated, normTarget, normRepl)
+		_ = retrySQLiteWrite(func() error {
+			return a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP edit_file_block", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d", len(updated)), CreatedAt: time.Now()}).Error
+		})
+		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{
+			"ok":     true,
+			"path":   args.Path,
+			"bytes":  len(updated),
+			"backup": backupPath,
+			"diff":   diffSnippet,
+		}, modern))
 
 	case "write_file":
 		var args struct {
@@ -974,15 +1097,19 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
 			return
 		}
-		a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP write_file", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d", len(args.Content)), CreatedAt: time.Now()})
+		_ = retrySQLiteWrite(func() error {
+			return a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP write_file", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d", len(args.Content)), CreatedAt: time.Now()}).Error
+		})
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"ok": true, "path": args.Path, "bytes": len(args.Content)}, modern))
 
 	case "search_code":
 		var args struct {
-			ServerID   string `json:"server_id"`
-			ProjectDir string `json:"project_dir"`
-			Query      string `json:"query"`
-			IsRegex    bool   `json:"is_regex"`
+			ServerID     string `json:"server_id"`
+			ProjectDir   string `json:"project_dir"`
+			Query        string `json:"query"`
+			IsRegex      bool   `json:"is_regex"`
+			FileGlob     string `json:"file_glob"`
+			ContextLines int    `json:"context_lines"`
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.ProjectDir, "/") || strings.TrimSpace(args.Query) == "" {
 			mcpRPCError(c, req.ID, -32602, "server_id, absolute project_dir, and non-empty query are required")
@@ -994,14 +1121,13 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			return
 		}
 		args.ServerID = resolvedSrvID
-		grepFlag := "-rnF"
-		if args.IsRegex {
-			grepFlag = "-rnE"
+		if args.ContextLines < 0 {
+			args.ContextLines = 0
 		}
-		qDir := shellSingleQuote(args.ProjectDir)
-		qQuery := shellSingleQuote(args.Query)
-		cmd := fmt.Sprintf("if [ ! -d %s ]; then echo \"ERROR: directory not found\"; exit 1; fi\n"+
-			"grep %s --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=venv --exclude-dir=dist --exclude-dir=build -- %s %s | head -n 60 || true", qDir, grepFlag, qQuery, qDir)
+		if args.ContextLines > 3 {
+			args.ContextLines = 3
+		}
+		cmd := buildMCPSearchCommand(args.ProjectDir, args.Query, args.IsRegex, args.FileGlob, args.ContextLines)
 		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
 		mcpRPCResult(c, req.ID, mcpToolResult(res, modern))
 
@@ -1263,4 +1389,132 @@ func mcpDiagnostics() gin.HandlerFunc {
 		c.Next()
 		log.Printf("mcp response method=%s link=%s status=%d", c.Request.Method, fingerprint, c.Writer.Status())
 	}
+}
+
+func applyMCPCommandCwd(command, cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return command
+	}
+	return "cd " + shellSingleQuote(cwd) + " && " + command
+}
+
+type mcpExecSummaryGroup struct {
+	Servers []string `json:"servers"`
+	Count   int      `json:"count"`
+	Status  string   `json:"status"`
+	Exit    int      `json:"exit"`
+	Output  string   `json:"output"`
+}
+
+func summarizeMCPExecResults(results []mcpExecResult) []mcpExecSummaryGroup {
+	type key struct {
+		status string
+		exit   int
+		output string
+	}
+	groups := make([]mcpExecSummaryGroup, 0, len(results))
+	index := make(map[key]int, len(results))
+	for _, r := range results {
+		label := r.Name
+		if label == "" {
+			label = r.ServerID
+		}
+		k := key{status: r.Status, exit: r.Exit, output: strings.TrimRight(r.Output, "\r\n")}
+		if idx, ok := index[k]; ok {
+			groups[idx].Servers = append(groups[idx].Servers, label)
+			groups[idx].Count++
+			continue
+		}
+		index[k] = len(groups)
+		groups = append(groups, mcpExecSummaryGroup{
+			Servers: []string{label},
+			Count:   1,
+			Status:  r.Status,
+			Exit:    r.Exit,
+			Output:  k.output,
+		})
+	}
+	return groups
+}
+
+func validateEditedFileSyntax(filePath, content string) error {
+	lower := strings.ToLower(filePath)
+	switch {
+	case strings.HasSuffix(lower, ".json"):
+		if !json.Valid([]byte(content)) {
+			return errors.New("syntax check failed: edited content is not valid JSON; file was not modified")
+		}
+	case strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml"):
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
+			return fmt.Errorf("syntax check failed: edited content is not valid YAML (%v); file was not modified", err)
+		}
+	}
+	return nil
+}
+
+func buildUnifiedContextDiff(filePath, normOrig, normUpdated, normTarget, normRepl string) string {
+	idx := strings.Index(normOrig, normTarget)
+	if idx < 0 {
+		return ""
+	}
+	origLines := strings.Split(normOrig, "\n")
+	updLines := strings.Split(normUpdated, "\n")
+	startLine := strings.Count(normOrig[:idx], "\n")
+	targetLineCount := strings.Count(normTarget, "\n") + 1
+	replLineCount := strings.Count(normRepl, "\n") + 1
+
+	ctxBefore := max(0, startLine-2)
+	origEnd := min(len(origLines), startLine+targetLineCount+2)
+	updEnd := min(len(updLines), startLine+replLineCount+2)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "--- a%s\n+++ b%s\n@@ -%d,%d +%d,%d @@\n",
+		filePath, filePath,
+		ctxBefore+1, origEnd-ctxBefore,
+		ctxBefore+1, updEnd-ctxBefore,
+	)
+	for i := ctxBefore; i < startLine && i < len(origLines); i++ {
+		sb.WriteString(" " + origLines[i] + "\n")
+	}
+	for i := startLine; i < startLine+targetLineCount && i < len(origLines); i++ {
+		sb.WriteString("-" + origLines[i] + "\n")
+	}
+	for i := startLine; i < startLine+replLineCount && i < len(updLines); i++ {
+		sb.WriteString("+" + updLines[i] + "\n")
+	}
+	afterStart := startLine + targetLineCount
+	for i := afterStart; i < origEnd && i < len(origLines); i++ {
+		sb.WriteString(" " + origLines[i] + "\n")
+	}
+	return sb.String()
+}
+
+func buildMCPSearchCommand(projectDir, query string, isRegex bool, fileGlob string, contextLines int) string {
+	qDir := shellSingleQuote(projectDir)
+	qQuery := shellSingleQuote(query)
+	rgMode := "-F"
+	grepMode := "-rnF"
+	if isRegex {
+		rgMode = "-E"
+		grepMode = "-rnE"
+	}
+	rgExtras := ""
+	grepExtras := ""
+	if strings.TrimSpace(fileGlob) != "" {
+		qGlob := shellSingleQuote(strings.TrimSpace(fileGlob))
+		rgExtras += " -g " + qGlob
+		grepExtras += " --include=" + qGlob
+	}
+	if contextLines > 0 {
+		rgExtras += fmt.Sprintf(" -C %d", contextLines)
+		grepExtras += fmt.Sprintf(" -C %d", contextLines)
+	}
+	return fmt.Sprintf(`if [ ! -d %s ]; then echo "ERROR: directory not found"; exit 1; fi
+if command -v rg >/dev/null 2>&1; then
+  rg --line-number --no-heading --color=never --max-columns=300 --max-columns-preview %s%s -- %s %s | head -n 80 || true
+else
+  grep %s --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=venv --exclude-dir=dist --exclude-dir=build%s -- %s %s | cut -c 1-300 | head -n 80 || true
+fi`, qDir, rgMode, rgExtras, qQuery, qDir, grepMode, grepExtras, qQuery, qDir)
 }
