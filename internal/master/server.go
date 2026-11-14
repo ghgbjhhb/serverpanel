@@ -293,6 +293,7 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/servers/:id/traffic", a.handleTraffic)
 	authed.GET("/servers/:id/traffic/hourly", a.handleTrafficHourly)
 	authed.GET("/traffic/summary", a.handleTrafficSummary)
+	authed.GET("/traffic/bandwidth", a.handleTrafficBandwidth)
 	authed.GET("/servers/:id/docker", a.handleDockerView)
 	authed.GET("/audit-logs", a.handleListAudit)
 	authed.GET("/backups", a.handleListBackups)
@@ -318,11 +319,22 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/servers/:id/share-links", a.handleListShareLinks)
 	authed.DELETE("/servers/:id/share-links/:linkID", a.handleRevokeShareLink)
 
+	// 面板级 MCP：一个链接管理当前面板下的全部服务器。
+	authed.POST("/mcp-links", a.handleCreateMCPLink)
+	authed.GET("/mcp-links", a.handleListMCPLinks)
+	authed.DELETE("/mcp-links/:linkID", a.handleRevokeMCPLink)
+
 	// share 公开端：无 JWT，URL token 即凭证 + 独立严格限流；
 	// 审计由 handler 自行掩码写入，auditMiddleware 对此外缀跳过（防 token 明文进库）。
 	share := api.Group("/s", shareLimitMiddleware())
 	share.GET("/:token", a.handleShareInfo)
 	share.POST("/:token/exec", a.handleShareExec)
+
+	mcp := api.Group("/mcp", mcpCORSMiddleware(), mcpLimitMiddleware())
+	mcp.OPTIONS("/:token", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	mcp.GET("/:token", a.handleMCPInfo)
+	mcp.POST("/:token", a.handleMCP)
+	mcp.DELETE("/:token", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)
@@ -548,7 +560,7 @@ func (a *App) auditMiddleware() gin.HandlerFunc {
 		}
 		// share 公开端跳过：token 明文在 URL path 里，handler 已自行掩码审计；
 		// 这里记会把 token 写进 Target，绝不能记。
-		if strings.HasPrefix(c.FullPath(), "/api/v1/s/") {
+		if strings.HasPrefix(c.FullPath(), "/api/v1/s/") || strings.HasPrefix(c.FullPath(), "/api/v1/mcp/") {
 			return
 		}
 		uid, _ := c.Get("uid")

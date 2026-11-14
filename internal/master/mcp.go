@@ -125,6 +125,27 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 		mcpNotFound(c)
 		return
 	}
+	// Streamable HTTP MCP clients (including OpenAI) may open an SSE stream via GET with Accept: text/event-stream.
+	if strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-store")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
+		c.Status(http.StatusOK)
+		_, _ = c.Writer.Write([]byte(": connected\n\n"))
+		c.Writer.Flush()
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.Request.Context().Done():
+				return
+			case <-ticker.C:
+				_, _ = c.Writer.Write([]byte(": ping\n\n"))
+				c.Writer.Flush()
+			}
+		}
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"name": "server-panel-mcp", "expires_at": link.ExpiresAt,
@@ -362,15 +383,16 @@ func (a *App) handleMCP(c *gin.Context) {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
-		version := "2025-11-25"
-		switch params.ProtocolVersion {
-		case "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05":
-			version = params.ProtocolVersion
+		version := strings.TrimSpace(params.ProtocolVersion)
+		if version == "" {
+			version = "2025-03-26"
 		}
+		c.Header("Mcp-Session-Id", uuid.NewString())
 		mcpRPCResult(c, req.ID, gin.H{
-			"protocolVersion": version, "capabilities": gin.H{"tools": gin.H{}},
-			"serverInfo":   gin.H{"name": "server-panel-mcp", "version": MasterVersion},
-			"instructions": mcpServerInstructions,
+			"protocolVersion": version,
+			"capabilities":    gin.H{"tools": gin.H{"listChanged": false}},
+			"serverInfo":      gin.H{"name": "server-panel-mcp", "version": MasterVersion},
+			"instructions":    mcpServerInstructions,
 		})
 	case "notifications/initialized", "notifications/cancelled":
 		c.Status(http.StatusAccepted)
@@ -391,6 +413,10 @@ func (a *App) handleMCP(c *gin.Context) {
 	case "tools/call":
 		a.handleMCPToolCall(c, req, link, modern)
 	default:
+		if strings.HasPrefix(req.Method, "notifications/") {
+			c.Status(http.StatusAccepted)
+			return
+		}
 		mcpRPCError(c, req.ID, -32601, "method not found")
 	}
 }
@@ -1148,5 +1174,26 @@ func (a *App) runMCPTransferFile(ctx context.Context, srcRef, srcPath, dstRef, d
 		"bytes":       len(data),
 		"sha256":      expectedSHA,
 		"duration_ms": time.Since(start).Milliseconds(),
+	}
+}
+
+func mcpCORSMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Vary", "Origin")
+		} else {
+			c.Header("Access-Control-Allow-Origin", "*")
+		}
+		c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID")
+		c.Header("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
+		if c.Request.Method == http.MethodOptions {
+			c.Status(http.StatusNoContent)
+			c.Abort()
+			return
+		}
+		c.Next()
 	}
 }
