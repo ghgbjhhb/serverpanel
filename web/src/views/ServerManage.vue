@@ -6,6 +6,7 @@
         <el-form label-width="64px" :model="ed">
           <el-form-item label="名称"><el-input v-model="ed.name" maxlength="60" show-word-limit /></el-form-item>
           <el-form-item label="分组"><el-input v-model="ed.group" maxlength="40" placeholder="如：生产环境 / 数据库" /></el-form-item>
+          <el-form-item label="标签"><el-select v-model="ed.tags" multiple filterable allow-create default-first-option placeholder="输入标签并回车" style="width:100%" /></el-form-item>
           <el-form-item label="备注"><el-input v-model="ed.note" maxlength="200" placeholder="主机用途或备注" /></el-form-item>
           <el-form-item><el-button type="primary" :loading="saving" @click="save">保存修改</el-button></el-form-item>
         </el-form>
@@ -85,7 +86,7 @@ import { runExecAndWait } from "../utils/installScripts";
 const route = useRoute();
 const router = useRouter();
 const s = ref<Server | null>(null);
-const ed = ref({ name: "", group: "", note: "" });
+const ed = ref({ name: "", group: "", note: "", tags: [] as string[] });
 const saving = ref(false);
 const busy = ref("");
 const sid = () => route.params.id as string;
@@ -95,7 +96,7 @@ async function load() {
     const { data } = await api.get(`/servers/${sid()}`);
     s.value = data;
     if (!edInit) {
-      ed.value = { name: data.name, group: data.group || "", note: data.note || "" };
+      ed.value = { name: data.name, group: data.group || "", note: data.note || "", tags: data.tags || [] };
       edInit = true;
     }
   } catch (e: unknown) {
@@ -108,7 +109,7 @@ async function save() {
   try {
     const { data } = await api.patch(`/servers/${sid()}`, ed.value);
     s.value = data;
-    ed.value = { name: data.name, group: data.group || "", note: data.note || "" };
+    ed.value = { name: data.name, group: data.group || "", note: data.note || "", tags: data.tags || [] };
     ElMessage.success("已保存");
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "保存失败"));

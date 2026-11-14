@@ -18,6 +18,7 @@ type AgentConn struct {
 	Conn     *websocket.Conn
 	mu       sync.Mutex
 	lastSeen time.Time
+	features map[string]bool
 }
 
 // Hub online Agent registry + downlink delivery + terminal/logs fanout + exec rendezvous.
@@ -275,6 +276,12 @@ func (h *Hub) SendTrace(serverID, msgType string, payload map[string]any) (strin
 func (h *Hub) Resolve(traceID string, raw json.RawMessage) {
 	logHub("resolve " + traceID)
 	h.resolveReq(traceID, raw)
+}
+
+func (h *Hub) Forget(traceID string) {
+	h.pendMu.Lock()
+	delete(h.pending, traceID)
+	h.pendMu.Unlock()
 }
 
 // Wait blocks up to timeout (false = pending, poll again).

@@ -148,6 +148,7 @@ type RegisterPayload struct {
 	Token    string   `json:"token"`
 	HostInfo HostInfo `json:"host"`
 	AgentVer string   `json:"agent_ver"`
+	Features []string `json:"features,omitempty"`
 }
 
 // HostInfo static host facts.

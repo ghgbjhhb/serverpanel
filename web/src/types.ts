@@ -19,7 +19,7 @@ export interface Server {
   id: string; name: string; hostname: string; ipv4: string; ipv6: string;
   os: string; arch: string; agent_version: string; cpu_model: string; cpu_cores: number;
   mem_total: number; boot_time: number; status: string;
-  group?: string; note?: string; last_apply?: string;
+  group?: string; tags?: string[]; note?: string; last_apply?: string;
   traffic_limit_gb?: number; traffic_alert_pct?: number;
   last_heartbeat: string; last_metrics?: LiveMetrics;
   capabilities?: { log_stream?: boolean; files?: boolean; exec_stream?: boolean };

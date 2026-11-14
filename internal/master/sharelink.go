@@ -48,7 +48,7 @@ const (
 	shareTokenBytes = 32
 	// shareMaxScript 与一次性 exec 对齐：单命令 8KB。
 	// SSE 总时长 = 执行超时(5..60s)+15s 收尾余量，按请求动态计算。
-	shareMaxScript = 8000
+	shareMaxScript = 512 << 10
 )
 
 func shareTokenHash(raw string) string {
@@ -236,12 +236,20 @@ func (a *App) handleShareExec(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "command too long"})
 		return
 	}
+	if len(in.Command) > 64<<10 && !a.agentSupports(l.ServerID, "extended_exec") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent upgrade required for scripts over 64KB"})
+		return
+	}
 	// 超时可配 5..60s（缺省 30s），Agent 侧再钳一次；SSE 总DDL=执行超时+15s 收尾余量。
 	timeout := 30
 	if in.Timeout != 0 {
-		if in.Timeout < 5 || in.Timeout > 60 {
+		if in.Timeout < 5 || in.Timeout > 600 {
 			c.Header("Cache-Control", "no-store")
-			c.JSON(http.StatusBadRequest, gin.H{"error": "timeout_seconds must be 5..60"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "timeout_seconds must be 5..600"})
+			return
+		}
+		if in.Timeout > 60 && !a.agentSupports(l.ServerID, "extended_exec") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "agent upgrade required for timeouts over 60s"})
 			return
 		}
 		timeout = in.Timeout

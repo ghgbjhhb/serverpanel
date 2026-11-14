@@ -50,6 +50,26 @@ export async function listShareLinks(serverID: string): Promise<ShareLink[]> {
 export async function revokeShareLink(serverID: string, linkID: number): Promise<void> {
   await api.delete(`/servers/${serverID}/share-links/${linkID}`);
 }
+
+// 面板级 MCP：一个远程 MCP 链接可访问当前面板管理的全部服务器。
+export interface MCPLink {
+  id: number; label: string; expires_at: string;
+  last_used_at: string | null; revoked_at: string | null; created_at: string;
+}
+export interface MCPLinkCreated {
+  id: number; label: string; mcp_url: string; expires_at: string;
+}
+export async function createMCPLink(opts: { label: string; ttl_seconds: number }): Promise<MCPLinkCreated> {
+  const { data } = await api.post("/mcp-links", opts);
+  return data as MCPLinkCreated;
+}
+export async function listMCPLinks(): Promise<MCPLink[]> {
+  const { data } = await api.get("/mcp-links");
+  return (data?.links ?? []) as MCPLink[];
+}
+export async function revokeMCPLink(linkID: number): Promise<void> {
+  await api.delete(`/mcp-links/${linkID}`);
+}
 // downloadBackup 鉴权下载：Authorization 头 + blob，避免 token 进 URL 落日志。
 export async function downloadBackup(id: number, filename: string): Promise<void> {
   const r = await api.get(`/backups/${id}/download`, { responseType: "blob" });

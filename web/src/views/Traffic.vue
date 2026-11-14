@@ -17,6 +17,7 @@
   </PageHead>
 
   <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-bottom: 16px;" />
+  <BandwidthTrend :server-id="viewMode === 'detail' ? sid : ''" />
 
   <!-- ==================== 视图一：全网流量总览 (OVERVIEW) ==================== -->
   <template v-if="viewMode === 'overview'">
@@ -612,6 +613,7 @@ import {
 } from "lucide-vue-next";
 import { api, errMsg, fmtBytes } from "../api";
 import PageHead from "../components/PageHead.vue";
+import BandwidthTrend from "../components/BandwidthTrend.vue";
 import { escapeHTML } from "../utils/escapeHTML";
 import { useServers } from "../composables/useServers";
 

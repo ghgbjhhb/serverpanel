@@ -38,6 +38,7 @@ type Server struct {
 	BootTime        uint64          `json:"boot_time"`
 	Status          string          `gorm:"size:16;default:offline" json:"status"`
 	Group           string          `gorm:"column:group_name;size:64" json:"group"`
+	Tags            []string        `gorm:"serializer:json;type:text" json:"tags"`
 	Note            string          `gorm:"size:255" json:"note"`
 	LastApply       string          `gorm:"size:255" json:"last_apply"`
 	LastMetrics     string          `gorm:"type:text" json:"-"`
@@ -172,6 +173,6 @@ func AllModels() []any {
 	return []any{
 		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
 		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{}, &AlertStreak{},
-		&ShareLink{}, &NetworkProbeSample{},
+		&ShareLink{}, &MCPLink{}, &NetworkProbeSample{},
 	}
 }

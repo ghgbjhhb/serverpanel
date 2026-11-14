@@ -15,7 +15,7 @@ import (
 // 单文件内容上限 2MB：与 Agent 侧 fileMaxContent 对齐，配置文件场景足够，
 // 大文件请走终端/下载通道，避免撑爆 WS 帧。
 
-const fileOpWait = 15 * time.Second
+const fileOpWait = 60 * time.Second
 
 func (a *App) fileOpCall(c *gin.Context, p proto.FileOpPayload) (*proto.FileOpResultPayload, bool) {
 	serverID := c.Param("id")
@@ -42,6 +42,7 @@ func (a *App) fileOpCall(c *gin.Context, p proto.FileOpPayload) (*proto.FileOpRe
 		c.JSON(500, gin.H{"error": "send fail"})
 		return nil, false
 	}
+	defer a.Hub.Forget(trace)
 	raw, ok := a.Hub.Wait(trace, fileOpWait)
 	if !ok {
 		c.JSON(http.StatusAccepted, gin.H{"trace": trace, "status": "pending"})

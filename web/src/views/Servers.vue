@@ -10,6 +10,7 @@
         <el-select v-model="grp" placeholder="全部组" clearable filterable style="width:130px">
           <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
         </el-select>
+        <el-button @click="openMCPDialog"><Bot :size="15" style="margin-right:4px" />MCP 接入</el-button>
         <el-button type="primary" @click="add" :loading="adding">＋ 添加服务器</el-button>
       </div>
     </template>
@@ -135,6 +136,58 @@
       <el-button @click="copy">复制命令</el-button>
       <el-button type="primary" :disabled="!newId" @click="enter">进入这台</el-button>
     </template>
+  </el-dialog>
+
+  <!-- 面板级 MCP 接入 -->
+  <el-dialog v-model="mcpShow" title="MCP 接入" width="700px" @open="loadMCPLinks">
+    <p class="muted" style="margin-top:0">生成一条面板级 MCP 链接后，可直接列出、探测并对当前面板管理的服务器执行命令。</p>
+    <div style="display:flex; gap:10px; align-items:flex-end; margin:16px 0">
+      <el-form-item label="名称" style="margin-bottom:0; flex:1">
+        <el-input v-model="mcpLabel" maxlength="60" placeholder="如 ChatGPT / Cursor" />
+      </el-form-item>
+      <el-form-item label="有效期" style="margin-bottom:0; width:190px">
+        <el-select v-model="mcpTTL" style="width:100%">
+          <el-option label="1 天" :value="86400" />
+          <el-option label="7 天" :value="604800" />
+          <el-option label="30 天" :value="2592000" />
+          <el-option label="90 天" :value="7776000" />
+          <el-option label="365 天" :value="31536000" />
+          <el-option label="长期（10 年）" :value="315360000" />
+        </el-select>
+      </el-form-item>
+      <el-button type="primary" :loading="mcpGenerating" @click="generateMCPLink">生成链接</el-button>
+    </div>
+
+    <div v-if="mcpURL" class="card" style="padding:14px; margin-bottom:16px">
+      <div style="font-weight:600; margin-bottom:8px">新 MCP 链接</div>
+      <el-input :model-value="mcpURL" readonly>
+        <template #append><el-button @click="copyStr(mcpURL)">复制</el-button></template>
+      </el-input>
+      <div class="muted" style="font-size:12px; margin-top:8px">明文链接只在创建时显示一次；当前公网基址会自动写入链接。</div>
+    </div>
+
+    <div style="font-weight:600; margin-bottom:8px">已创建链接</div>
+    <el-table :data="mcpLinks" size="small" max-height="260px" v-loading="mcpLoading">
+      <el-table-column prop="label" label="名称" min-width="130" />
+      <el-table-column label="有效期" min-width="170">
+        <template #default="{ row }">{{ fmtTime(row.expires_at) }}</template>
+      </el-table-column>
+      <el-table-column label="最近使用" min-width="160">
+        <template #default="{ row }">{{ row.last_used_at ? fmtTime(row.last_used_at) : '未使用' }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.revoked_at ? 'info' : (new Date(row.expires_at).getTime() <= Date.now() ? 'warning' : 'success')">
+            {{ row.revoked_at ? '已撤销' : (new Date(row.expires_at).getTime() <= Date.now() ? '已过期' : '有效') }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="80">
+        <template #default="{ row }">
+          <el-button v-if="!row.revoked_at && new Date(row.expires_at).getTime() > Date.now()" link type="danger" size="small" @click="revokeMCP(row.id)">撤销</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
   </el-dialog>
 
   <!-- 行内重命名弹窗 -->
@@ -570,8 +623,8 @@ import {
   Bot, ChevronDown, ChevronUp, Play
 } from "lucide-vue-next";
 import {
-  api, ago, copyText, createShareLink, errMsg, fmtTime, memPct,
-  type Server, type ShareLinkCreated
+  api, ago, copyText, createMCPLink, createShareLink, errMsg, fmtTime, listMCPLinks, memPct, revokeMCPLink,
+  type MCPLink, type Server, type ShareLinkCreated
 } from "../api";
 import Meter from "../components/Meter.vue";
 import PageHead from "../components/PageHead.vue";
@@ -590,6 +643,49 @@ const filt = ref("");
 const grp = ref("");
 const q = ref("");
 const masterVer = ref("");
+const mcpShow = ref(false);
+const mcpLabel = ref("ChatGPT");
+const mcpTTL = ref(10 * 365 * 24 * 3600);
+const mcpURL = ref("");
+const mcpLinks = ref<MCPLink[]>([]);
+const mcpLoading = ref(false);
+const mcpGenerating = ref(false);
+
+function openMCPDialog() {
+  mcpURL.value = "";
+  mcpShow.value = true;
+}
+
+async function loadMCPLinks() {
+  mcpLoading.value = true;
+  try {
+    mcpLinks.value = await listMCPLinks();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "MCP 链接加载失败"));
+  } finally {
+    mcpLoading.value = false;
+  }
+}
+
+async function generateMCPLink() {
+  mcpGenerating.value = true;
+  try {
+    const created = await createMCPLink({ label: mcpLabel.value.trim() || "ChatGPT", ttl_seconds: mcpTTL.value });
+    mcpURL.value = created.mcp_url;
+    await loadMCPLinks();
+    ElMessage.success("MCP 链接已生成");
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "MCP 链接生成失败"));
+  } finally {
+    mcpGenerating.value = false;
+  }
+}
+
+async function revokeMCP(id: number) {
+  await revokeMCPLink(id);
+  await loadMCPLinks();
+  ElMessage.success("MCP 链接已撤销");
+}
 
 // 表格行对象每 15 秒会随数据快照整体替换；选择必须以稳定的服务器 ID 为准，
 // 操作时始终从最新的完整列表取得当前对象（包括被筛选隐藏的服务器）。

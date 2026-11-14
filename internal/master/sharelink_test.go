@@ -173,11 +173,11 @@ func TestShareLinkExpiryAndUses(t *testing.T) {
 		t.Fatalf("bad json code=%d body=%s", code, body)
 	}
 	// 超长命令 → 400。
-	if code, _ := post("/api/v1/s/"+inf+"/exec", "", `{"command":"`+strings.Repeat("x", 8001)+`"}`); code != 400 {
+	if code, _ := post("/api/v1/s/"+inf+"/exec", "", `{"command":"`+strings.Repeat("x", 524289)+`"}`); code != 400 {
 		t.Fatalf("long command code=%d", code)
 	}
 	// 超时越界 → 400（4 与 61 都不行，5 与 60 行但无 Agent，走 SSE offline）。
-	for _, bad := range []int{4, 61, -3} {
+	for _, bad := range []int{4, 601, -3} {
 		b, _ := json.Marshal(map[string]any{"command": "echo hi", "timeout_seconds": bad})
 		if code, body := post("/api/v1/s/"+inf+"/exec", "", string(b)); code != 400 || !strings.Contains(body, "timeout_seconds") {
 			t.Fatalf("timeout %d code=%d body=%s", bad, code, body)

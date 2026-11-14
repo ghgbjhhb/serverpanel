@@ -140,6 +140,7 @@ func (a *App) handleCreateServer(c *gin.Context) {
 		Name  string `json:"name"`
 		Group string `json:"group"`
 		Note  string `json:"note"`
+		Tags  []string `json:"tags"`
 	}
 	_ = c.ShouldBindJSON(&in)
 	if in.Name == "" {
@@ -151,7 +152,7 @@ func (a *App) handleCreateServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "token fail"})
 		return
 	}
-	srv := Server{ID: id, Name: in.Name, Group: in.Group, Note: in.Note, Status: "offline"}
+	srv := Server{ID: id, Name: in.Name, Group: in.Group, Note: in.Note, Tags: in.Tags, Status: "offline"}
 	if err := a.DB.Create(&srv).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
@@ -268,6 +269,15 @@ func (a *App) handlePatchServer(c *gin.Context) {
 	}
 	if note, ok := getStr("note"); ok {
 		up["note"] = note
+	}
+	if raw, ok := in["tags"]; ok {
+		encoded, err := json.Marshal(raw)
+		var tags []string
+		if err != nil || json.Unmarshal(encoded, &tags) != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "tags must be an array of strings"})
+			return
+		}
+		up["tags"] = string(encoded)
 	}
 	if v, ok := in["traffic_limit_gb"]; ok && v != nil {
 		switch val := v.(type) {

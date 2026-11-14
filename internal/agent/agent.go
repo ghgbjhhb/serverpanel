@@ -93,7 +93,7 @@ func (a *Agent) once() error {
 	FillIPs(&hi)
 	reg, _ := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
-		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion},
+		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: []string{"extended_exec"}},
 	})
 	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err

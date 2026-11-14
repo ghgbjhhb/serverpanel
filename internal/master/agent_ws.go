@@ -117,6 +117,14 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if err := json.Unmarshal(env.Payload, &rp); err != nil {
 				continue
 			}
+			if ac, ok := a.Hub.Get(serverID); ok && ac.Conn == conn {
+				ac.mu.Lock()
+				ac.features = make(map[string]bool, len(rp.Features))
+				for _, feature := range rp.Features {
+					ac.features[feature] = true
+				}
+				ac.mu.Unlock()
+			}
 			peer, _, _ := net.SplitHostPort(c.Request.RemoteAddr)
 			v4, v6 := proto.HostPublicIPs(rp.HostInfo.IPv4, rp.HostInfo.IPv6, peer)
 			// 服务端收敛长度/字符集，避免被控 Agent 撑爆列/污染展示。
