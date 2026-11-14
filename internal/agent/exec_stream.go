@@ -3,9 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +29,7 @@ const (
 	execStreamSessionMax = 128
 	// execStreamTimeoutMin/Max 单次执行秒数范围；Default 缺省 30s。
 	execStreamTimeoutMin     = 5
-	execStreamTimeoutMax     = 60
+	execStreamTimeoutMax     = 600
 	execStreamTimeoutDefault = 30
 	// orphanDrainGrace 进程死后排空宽限：孤儿占管道时强制收尾的等待。
 	orphanDrainGrace = 2 * time.Second
@@ -82,14 +82,6 @@ func HandleExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 	case "start":
 		go startExecStream(w, serverID, p)
 	}
-}
-
-// buildExecStreamCmd 产出执行命令（纯函数，可单测）；身份=Agent 进程身份（多为 root）。
-func buildExecStreamCmd(ctx context.Context, script string) *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return exec.CommandContext(ctx, "cmd", "/C", script)
-	}
-	return exec.CommandContext(ctx, "bash", "-c", script)
 }
 
 // clampStreamTimeout 超时钳制（纯函数）：0/缺省=30s，其余钳到 5..60s。
@@ -199,7 +191,14 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 	defer cancelTimeout()
 	t0 := time.Now()
 
-	cmd := buildExecStreamCmd(ctx, p.Script)
+	cmd, cleanup, err := buildExecCommand(ctx, p.Script)
+	if err != nil {
+		release()
+		freeSem()
+		sendExecDone(w, serverID, proto.ExecChunkPayload{Session: p.Session, Exit: -1, Err: "exec preparation failed: " + err.Error()})
+		return
+	}
+	defer cleanup()
 	setExecPgid(cmd)
 	// 单 OS 管道合流：stdout/stderr 同写一端，内核按写入顺序保序；
 	// 自建 StdoutPipe 双路+双 goroutine 的方案跨流看调度，echo out/err 交错会乱序。
@@ -247,49 +246,48 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 		pr.Close()
 	}()
 
-	var total, seq int
-	truncated := false
+	var seq int
+	window := &outputWindow{}
 	buf := make([]byte, execStreamChunkSize)
 	for {
 		n, rerr := pr.Read(buf)
 		if n > 0 {
-			chunk := buf[:n]
-			if total+len(chunk) > execMaxOut {
-				chunk = chunk[:execMaxOut-total]
-				truncated = true
-			}
-			if len(chunk) > 0 {
+			before := len(window.head)
+			_, _ = window.Write(buf[:n])
+			if len(window.head) > before {
 				seq++
-				total += len(chunk)
-				sendExecChunk(w, serverID, proto.ExecChunkPayload{Session: p.Session, Seq: seq, Data: string(chunk)})
-			}
-			if truncated {
-				// 截断即杀组：否则无限生产者（如 yes）永远占着管道，读端卡死；
-				// kill 后 Wait 返回、写端关闭，读端排空即 EOF。
-				cancelTimeout()
-				killExecGroup(cmd)
-				break
+				sendExecChunk(w, serverID, proto.ExecChunkPayload{Session: p.Session, Seq: seq, Data: string(window.head[before:])})
 			}
 		}
 		if rerr != nil {
-			break // EOF（含孤儿宽限强制关读端）：排空结束
+			break
 		}
+	}
+	truncated := window.total > execMaxOut
+	if truncated && len(window.tail) > 0 {
+		seq++
+		marker := fmt.Sprintf("\n\n... [TRUNCATED: omitted %d bytes between first %dKB and last %dKB] ...\n\n", window.total-execMaxOut, execHeadBytes>>10, execTailBytes>>10)
+		sendExecChunk(w, serverID, proto.ExecChunkPayload{Session: p.Session, Seq: seq, Data: marker})
+	}
+	for offset := 0; offset < len(window.tail); offset += execStreamChunkSize {
+		seq++
+		end := min(offset+execStreamChunkSize, len(window.tail))
+		sendExecChunk(w, serverID, proto.ExecChunkPayload{Session: p.Session, Seq: seq, Data: string(window.tail[offset:end])})
 	}
 	pr.Close()
 	waitErr := <-waitCh
 	// 取样再 release：release 会 cancel 父 ctx，之后 ctx.Err 必为 Canceled，
 	// 无法再区分外部 stop / 超时 / 正常结束 / 自为截断取消。
 	cancelled := ctx.Err()
-	selfStop := truncated // 截断是我们自己 cancel 的，不是外部 stop
 	release()
 	freeSem() // 重发 done 的 400ms 不占并发槽
-	if cancelled == context.Canceled && !selfStop {
+	if cancelled == context.Canceled {
 		return // 外部 stop：Master 侧已无人订阅，静默收场
 	}
 	exit := 0
 	errMsg := ""
 	if truncated {
-		errMsg = "output limit reached (256KB)"
+		errMsg = fmt.Sprintf("output truncated to first %dKB and last %dKB", execHeadBytes>>10, execTailBytes>>10)
 	}
 	signal := ""
 	if waitErr != nil {
@@ -299,7 +297,7 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 		} else {
 			exit = -1
 		}
-		if cancelled == context.DeadlineExceeded && !selfStop {
+		if cancelled == context.DeadlineExceeded {
 			exit = -1
 			if errMsg != "" {
 				errMsg += "; "
@@ -312,7 +310,7 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 	}
 	sendExecDone(w, serverID, proto.ExecChunkPayload{
 		Session: p.Session, Exit: exit, Signal: signal, Err: errMsg,
-		Truncated: truncated, Bytes: total, Limit: execMaxOut,
+		Truncated: truncated, Bytes: window.total, Limit: execMaxOut,
 		DurationMs: time.Since(t0).Milliseconds(),
 	})
 }

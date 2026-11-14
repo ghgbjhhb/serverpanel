@@ -2,14 +2,12 @@ package master
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -33,10 +31,49 @@ type MCPLink struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
+type mcpSession struct {
+	linkID uint
+	expires time.Time
+}
+
+func (a *App) mcpSessionValid(sessionID string, linkID uint) bool {
+	if sessionID == "" {
+		return true
+	}
+	a.mcpSessionMu.Lock()
+	defer a.mcpSessionMu.Unlock()
+	session, ok := a.mcpSessions[sessionID]
+	if !ok || session.linkID != linkID {
+		return false
+	}
+	if time.Now().After(session.expires) {
+		delete(a.mcpSessions, sessionID)
+		return false
+	}
+	return true
+}
+
+func (a *App) handleMCPDelete(c *gin.Context) {
+	link, ok := a.lookupMCPLink(c.Param("token"))
+	if !ok {
+		mcpNotFound(c)
+		return
+	}
+	id := c.GetHeader("Mcp-Session-Id")
+	if !a.mcpSessionValid(id, link.ID) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	a.mcpSessionMu.Lock()
+	delete(a.mcpSessions, id)
+	a.mcpSessionMu.Unlock()
+	c.Status(http.StatusNoContent)
+}
+
 const (
 	mcpTTLMin    = 3600
 	mcpTTLMax    = 10 * 365 * 24 * 3600
-	mcpMaxScript = 64 << 10 // 64KB, matching Agent execMaxScript
+	mcpMaxScript = 512 << 10
 )
 
 func (a *App) lookupMCPLink(token string) (MCPLink, bool) {
@@ -125,6 +162,10 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 		mcpNotFound(c)
 		return
 	}
+	if !a.mcpSessionValid(c.GetHeader("Mcp-Session-Id"), link.ID) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	// Streamable HTTP MCP clients (including OpenAI) may open an SSE stream via GET with Accept: text/event-stream.
 	if strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
 		c.Header("Content-Type", "text/event-stream")
@@ -153,7 +194,7 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 			"list_servers", "check_servers", "execute_command",
 			"get_project_overview", "read_file_lines", "edit_file_block",
 			"write_file", "search_code", "git_checkpoint",
-			"transfer_file", "inspect_service",
+			"transfer_file", "inspect_service", "check_job", "batch_execute", "build_and_deploy",
 		},
 	})
 }
@@ -168,6 +209,8 @@ type mcpRPCRequest struct {
 type mcpServerView struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
+	Group         string     `json:"group,omitempty"`
+	Tags          []string   `json:"tags,omitempty"`
 	IPv4          string     `json:"ipv4,omitempty"`
 	IPv6          string     `json:"ipv6,omitempty"`
 	OS            string     `json:"os,omitempty"`
@@ -210,8 +253,12 @@ func mcpRPCError(c *gin.Context, id json.RawMessage, code int, message string) {
 
 func mcpToolResult(data any, modern bool) gin.H {
 	body, _ := json.Marshal(data)
+	text := string(body)
+	if modern && len(body) > 32<<10 {
+		text = fmt.Sprintf("Structured result returned (%d bytes; see structuredContent).", len(body))
+	}
 	result := gin.H{
-		"content":           []gin.H{{"type": "text", "text": string(body)}},
+		"content":           []gin.H{{"type": "text", "text": text}},
 		"structuredContent": data,
 	}
 	if modern {
@@ -220,32 +267,70 @@ func mcpToolResult(data any, modern bool) gin.H {
 	return result
 }
 
+func mcpReadOnlyAnnotations() gin.H {
+	return gin.H{
+		"readOnlyHint":    true,
+		"destructiveHint": false,
+		"idempotentHint":  true,
+	}
+}
+
+func mcpMutatingAnnotations() gin.H {
+	return gin.H{
+		"readOnlyHint":    false,
+		"destructiveHint": true,
+		"idempotentHint":  false,
+	}
+}
+
 func mcpToolDefinitions() []gin.H {
 	return []gin.H{
 		{
 			"name":        "list_servers",
-			"description": "List servers managed by this panel with their current online status and basic system information.",
+			"description": "List servers managed by this panel with their current online status, group, tags, and basic system information.",
 			"inputSchema": gin.H{"type": "object", "properties": gin.H{}, "additionalProperties": false},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 		{
 			"name":        "check_servers",
-			"description": "Check the current status of selected managed servers by server ID.",
+			"description": "Check the current status of selected managed servers by server ID, name, IP, or group:/tag: selector.",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"server_ids"}, "additionalProperties": false,
 				"properties": gin.H{"server_ids": gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "string"}}},
 			},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 		{
 			"name":        "execute_command",
-			"description": "Execute one shell command on one or more managed servers. Each target runs in an independent one-shot process (use && to chain commands).",
+			"description": "Execute one shell command on one or more managed servers. Each target runs in an independent one-shot process (use && to chain commands). Set async=true for commands expected to exceed 15s (e.g. builds, package installs) to avoid web client timeouts.",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"server_ids", "command"}, "additionalProperties": false,
 				"properties": gin.H{
 					"server_ids":      gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "string"}},
 					"command":         gin.H{"type": "string", "minLength": 1, "maxLength": mcpMaxScript},
-					"timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 60, "default": 30},
+					"timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600, "default": 30},
+					"async":           gin.H{"type": "boolean", "description": "Recommended when command may take >15s. Runs in background and returns job IDs to poll with check_job; timeout 0 means no deadline."},
 				},
 			},
+			"annotations": mcpMutatingAnnotations(),
+		},
+		{
+			"name":        "check_job",
+			"description": "Get the state and last 64KB of output of a background job or transfer.",
+			"inputSchema": gin.H{"type": "object", "required": []string{"job_id"}, "additionalProperties": false, "properties": gin.H{"job_id": gin.H{"type": "string"}}},
+			"annotations": mcpReadOnlyAnnotations(),
+		},
+		{
+			"name":        "build_and_deploy",
+			"description": "Build an artifact, transfer it, and schedule an independent service replacement with rollback. Use check_job to follow progress.",
+			"inputSchema": gin.H{"type": "object", "required": []string{"build_server", "project_dir", "build_command", "artifact_path", "target_server", "target_path", "service"}, "additionalProperties": false, "properties": gin.H{"build_server": gin.H{"type": "string"}, "project_dir": gin.H{"type": "string"}, "build_command": gin.H{"type": "string"}, "artifact_path": gin.H{"type": "string"}, "target_server": gin.H{"type": "string"}, "target_path": gin.H{"type": "string"}, "service": gin.H{"type": "string"}, "health_command": gin.H{"type": "string"}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}}},
+			"annotations": mcpMutatingAnnotations(),
+		},
+		{
+			"name":        "batch_execute",
+			"description": "Run ordered commands on named servers; optionally stop after a failed step.",
+			"inputSchema": gin.H{"type": "object", "required": []string{"steps"}, "additionalProperties": false, "properties": gin.H{"steps": gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "object", "required": []string{"server_id", "command"}, "additionalProperties": false, "properties": gin.H{"server_id": gin.H{"type": "string"}, "command": gin.H{"type": "string", "maxLength": mcpMaxScript}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}, "stop_on_error": gin.H{"type": "boolean"}}}}}},
+			"annotations": mcpMutatingAnnotations(),
 		},
 		{
 			"name":        "get_project_overview",
@@ -258,6 +343,7 @@ func mcpToolDefinitions() []gin.H {
 					"max_depth":   gin.H{"type": "integer", "minimum": 1, "maximum": 5, "default": 3},
 				},
 			},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 		{
 			"name":        "read_file_lines",
@@ -271,6 +357,7 @@ func mcpToolDefinitions() []gin.H {
 					"end_line":   gin.H{"type": "integer", "minimum": 1, "default": 250},
 				},
 			},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 		{
 			"name":        "edit_file_block",
@@ -284,6 +371,7 @@ func mcpToolDefinitions() []gin.H {
 					"replacement_text": gin.H{"type": "string", "description": "New snippet to replace target_text with"},
 				},
 			},
+			"annotations": mcpMutatingAnnotations(),
 		},
 		{
 			"name":        "write_file",
@@ -296,6 +384,7 @@ func mcpToolDefinitions() []gin.H {
 					"content":   gin.H{"type": "string", "description": "Full UTF-8 file content"},
 				},
 			},
+			"annotations": mcpMutatingAnnotations(),
 		},
 		{
 			"name":        "search_code",
@@ -309,6 +398,7 @@ func mcpToolDefinitions() []gin.H {
 					"is_regex":    gin.H{"type": "boolean", "default": false},
 				},
 			},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 		{
 			"name":        "git_checkpoint",
@@ -322,6 +412,7 @@ func mcpToolDefinitions() []gin.H {
 					"message":     gin.H{"type": "string", "description": "Optional commit message for checkpoint action"},
 				},
 			},
+			"annotations": mcpMutatingAnnotations(),
 		},
 		{
 			"name":        "transfer_file",
@@ -329,13 +420,16 @@ func mcpToolDefinitions() []gin.H {
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"src_server", "src_path", "dst_server", "dst_path"}, "additionalProperties": false,
 				"properties": gin.H{
-					"src_server": gin.H{"type": "string", "description": "Source server UUID, name, IP, or 'master'"},
-					"src_path":   gin.H{"type": "string", "description": "Absolute source file path"},
-					"dst_server": gin.H{"type": "string", "description": "Destination server UUID, name, IP, or 'master'"},
-					"dst_path":   gin.H{"type": "string", "description": "Absolute destination file path"},
-					"chmod":      gin.H{"type": "string", "description": "Optional octal mode on destination, e.g. '0755'"},
+					"src_server":  gin.H{"type": "string", "description": "Source server UUID, name, IP, or 'master'"},
+					"src_path":    gin.H{"type": "string", "description": "Absolute source file path"},
+					"dst_server":  gin.H{"type": "string", "description": "Destination server UUID, name, IP, or 'master'"},
+					"dst_path":    gin.H{"type": "string", "description": "Absolute destination file path"},
+					"chmod":       gin.H{"type": "string", "description": "Optional octal mode on destination, e.g. '0755'"},
+					"transfer_id": gin.H{"type": "string", "description": "Reuse the transfer ID to resume an interrupted transfer."},
+					"async":       gin.H{"type": "boolean", "description": "Return a job ID immediately; use check_job for progress."},
 				},
 			},
+			"annotations": mcpMutatingAnnotations(),
 		},
 		{
 			"name":        "inspect_service",
@@ -348,11 +442,12 @@ func mcpToolDefinitions() []gin.H {
 					"lines":     gin.H{"type": "integer", "minimum": 10, "maximum": 200, "default": 40},
 				},
 			},
+			"annotations": mcpReadOnlyAnnotations(),
 		},
 	}
 }
 
-const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, or 'master' (for transfer_file). For coding tasks: use get_project_overview and search_code to locate files, read_file_lines to inspect code with line numbers, edit_file_block for surgical block replacements (or write_file for new files), git_checkpoint to save/rollback snapshots, transfer_file to push binaries/artifacts across servers with SHA256 verification, inspect_service to check systemd/docker/ports, and execute_command (chaining steps with &&) for builds and restarts."
+const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, group:<name>, tag:<name>, or 'master' (for transfer_file). For coding tasks: use get_project_overview and search_code to locate files, read_file_lines to inspect code with line numbers, edit_file_block for surgical block replacements (or write_file for new files), git_checkpoint to save/rollback snapshots, transfer_file to push binaries/artifacts across servers with SHA256 verification, inspect_service to check systemd/docker/ports, and execute_command (chaining steps with &&) for builds and restarts. For commands taking longer than 15 seconds, set async=true and poll with check_job so web HTTP requests never time out. Prefer standard paths (/opt, /srv, /var/log) and ps/ss over /proc/<pid>/cmdline or /root."
 
 func (a *App) handleMCP(c *gin.Context) {
 	link, ok := a.lookupMCPLink(c.Param("token"))
@@ -363,6 +458,10 @@ func (a *App) handleMCP(c *gin.Context) {
 	var req mcpRPCRequest
 	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"jsonrpc": "2.0", "id": nil, "error": gin.H{"code": -32700, "message": "invalid JSON-RPC request"}})
+		return
+	}
+	if req.Method != "initialize" && !a.mcpSessionValid(c.GetHeader("Mcp-Session-Id"), link.ID) {
+		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	now := time.Now()
@@ -384,10 +483,21 @@ func (a *App) handleMCP(c *gin.Context) {
 		}
 		_ = json.Unmarshal(req.Params, &params)
 		version := strings.TrimSpace(params.ProtocolVersion)
-		if version == "" {
-			version = "2025-03-26"
+		switch version {
+		case "2025-03-26", "2025-06-18", "2025-11-25":
+		default:
+			version = "2025-11-25"
 		}
-		c.Header("Mcp-Session-Id", uuid.NewString())
+		sessionID := uuid.NewString()
+		a.mcpSessionMu.Lock()
+		for id, session := range a.mcpSessions {
+			if time.Now().After(session.expires) {
+				delete(a.mcpSessions, id)
+			}
+		}
+		a.mcpSessions[sessionID] = mcpSession{linkID: link.ID, expires: time.Now().Add(24 * time.Hour)}
+		a.mcpSessionMu.Unlock()
+		c.Header("Mcp-Session-Id", sessionID)
 		mcpRPCResult(c, req.ID, gin.H{
 			"protocolVersion": version,
 			"capabilities":    gin.H{"tools": gin.H{"listChanged": false}},
@@ -434,8 +544,15 @@ func (a *App) resolveMCPServer(ref string) (string, string, error) {
 	if a.DB.Select("id", "name").Where("id = ?", ref).First(&srv).Error == nil {
 		return srv.ID, srv.Name, nil
 	}
-	if a.DB.Select("id", "name").Where("name = ? OR ipv4 = ?", ref, ref).First(&srv).Error == nil {
-		return srv.ID, srv.Name, nil
+	var exact []Server
+	if err := a.DB.Select("id", "name").Where("name = ? OR ipv4 = ?", ref, ref).Find(&exact).Error; err != nil {
+		return "", "", err
+	}
+	if len(exact) == 1 {
+		return exact[0].ID, exact[0].Name, nil
+	}
+	if len(exact) > 1 {
+		return "", "", fmt.Errorf("ambiguous server reference %q; use UUID", ref)
 	}
 	var all []Server
 	if a.DB.Select("id", "name", "ipv4").Find(&all).Error == nil {
@@ -458,13 +575,35 @@ func (a *App) resolveMCPServer(ref string) (string, string, error) {
 
 func (a *App) resolveMCPServerIDs(refs []string) ([]string, error) {
 	out := make([]string, 0, len(refs))
+	seen := make(map[string]bool)
 	for _, r := range refs {
+		if strings.HasPrefix(strings.ToLower(r), "group:") || strings.HasPrefix(strings.ToLower(r), "tag:") {
+			parts := strings.SplitN(r, ":", 2)
+			value := strings.TrimSpace(parts[1])
+			if value == "" { return nil, fmt.Errorf("empty selector %q", r) }
+			var servers []Server
+			if err := a.DB.Select("id", "group_name", "tags").Find(&servers).Error; err != nil { return nil, err }
+			matched := 0
+			for _, server := range servers {
+				match := strings.EqualFold(parts[0], "group") && (strings.EqualFold(value, "all") || strings.EqualFold(server.Group, value))
+				for _, tag := range server.Tags {
+					if strings.EqualFold(parts[0], "tag") && strings.EqualFold(tag, value) { match = true }
+				}
+				if match {
+					matched++
+					if !seen[server.ID] { out = append(out, server.ID); seen[server.ID] = true }
+				}
+			}
+			if matched == 0 { return nil, fmt.Errorf("no servers match %q", r) }
+			continue
+		}
 		id, _, err := a.resolveMCPServer(r)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		if !seen[id] { out = append(out, id); seen[id] = true }
 	}
+	if len(out) > 50 { return nil, errors.New("at most 50 servers may be selected") }
 	return out, nil
 }
 
@@ -487,6 +626,7 @@ func (a *App) mcpFileOp(serverID string, p proto.FileOpPayload) (*proto.FileOpRe
 	if err != nil {
 		return nil, errors.New("failed to send file op to agent")
 	}
+	defer a.Hub.Forget(trace)
 	raw, ok := a.Hub.Wait(trace, fileOpWait)
 	if !ok {
 		return nil, errors.New("file operation timed out")
@@ -524,7 +664,7 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 		items := make([]mcpServerView, 0, len(servers))
 		for i := range servers {
 			a.fillLive(&servers[i], false)
-			items = append(items, mcpServerView{ID: servers[i].ID, Name: servers[i].Name, IPv4: servers[i].IPv4, IPv6: servers[i].IPv6, OS: servers[i].OS, Arch: servers[i].Arch, AgentVersion: servers[i].AgentVersion, Status: servers[i].Status, LastHeartbeat: servers[i].LastHeartbeat})
+			items = append(items, mcpServerView{ID: servers[i].ID, Name: servers[i].Name, Group: servers[i].Group, Tags: servers[i].Tags, IPv4: servers[i].IPv4, IPv6: servers[i].IPv6, OS: servers[i].OS, Arch: servers[i].Arch, AgentVersion: servers[i].AgentVersion, Status: servers[i].Status, LastHeartbeat: servers[i].LastHeartbeat})
 		}
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"servers": items}, modern))
 
@@ -536,20 +676,17 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			mcpRPCError(c, req.ID, -32602, "server_ids must contain 1..50 server IDs")
 			return
 		}
-		items := make([]any, 0, len(args.ServerIDs))
-		for _, rawID := range args.ServerIDs {
-			id, _, rerr := a.resolveMCPServer(rawID)
-			if rerr != nil {
-				items = append(items, gin.H{"id": rawID, "status": "not_found", "error": rerr.Error()})
-				continue
-			}
+		ids, err := a.resolveMCPServerIDs(args.ServerIDs)
+		if err != nil { mcpRPCError(c, req.ID, -32602, err.Error()); return }
+		items := make([]any, 0, len(ids))
+		for _, id := range ids {
 			var server Server
 			if a.DB.Omit("LastMetrics").Where("id = ?", id).First(&server).Error != nil {
-				items = append(items, gin.H{"id": rawID, "status": "not_found"})
+				items = append(items, gin.H{"id": id, "status": "not_found"})
 				continue
 			}
 			a.fillLive(&server, false)
-			items = append(items, mcpServerView{ID: server.ID, Name: server.Name, IPv4: server.IPv4, IPv6: server.IPv6, OS: server.OS, Arch: server.Arch, AgentVersion: server.AgentVersion, Status: server.Status, LastHeartbeat: server.LastHeartbeat})
+			items = append(items, mcpServerView{ID: server.ID, Name: server.Name, Group: server.Group, Tags: server.Tags, IPv4: server.IPv4, IPv6: server.IPv6, OS: server.OS, Arch: server.Arch, AgentVersion: server.AgentVersion, Status: server.Status, LastHeartbeat: server.LastHeartbeat})
 		}
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"servers": items}, modern))
 
@@ -558,22 +695,40 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			ServerIDs []string `json:"server_ids"`
 			Command   string   `json:"command"`
 			Timeout   int      `json:"timeout_seconds"`
+			Async     bool     `json:"async"`
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.ServerIDs) == 0 || len(args.ServerIDs) > 50 || strings.TrimSpace(args.Command) == "" || len(args.Command) > mcpMaxScript {
-			mcpRPCError(c, req.ID, -32602, "server_ids must contain 1..50 IDs and command must be 1..65536 bytes")
+			mcpRPCError(c, req.ID, -32602, "server_ids must contain 1..50 IDs and command must be 1..524288 bytes")
 			return
 		}
-		if args.Timeout == 0 {
+		if args.Timeout == 0 && !args.Async {
 			args.Timeout = 30
 		}
-		if args.Timeout < 5 || args.Timeout > 60 {
-			mcpRPCError(c, req.ID, -32602, "timeout_seconds must be 5..60")
+		if (args.Timeout != 0 && args.Timeout < 5) || args.Timeout > 600 {
+			mcpRPCError(c, req.ID, -32602, "timeout_seconds must be 5..600")
 			return
 		}
 		resolvedIDs, rerr := a.resolveMCPServerIDs(args.ServerIDs)
 		if rerr != nil {
 			mcpRPCError(c, req.ID, -32602, rerr.Error())
 			return
+		}
+		if args.Async {
+			jobs := make([]gin.H, 0, len(resolvedIDs))
+			for _, serverID := range resolvedIDs {
+				jobID, err := a.startMCPJob(c.Request.Context(), serverID, args.Command, args.Timeout, "")
+				if err != nil { jobs = append(jobs, gin.H{"server_id": serverID, "error": err.Error()}); continue }
+				jobs = append(jobs, gin.H{"server_id": serverID, "job_id": jobID})
+				a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP async execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: "ok", Detail: "sha=" + scriptHash(args.Command), CreatedAt: time.Now()})
+			}
+			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"jobs": jobs}, modern))
+			return
+		}
+		for _, serverID := range resolvedIDs {
+			if (len(args.Command) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
+				mcpRPCError(c, req.ID, -32602, "agent upgrade required for long scripts or timeouts")
+				return
+			}
 		}
 		results := make([]mcpExecResult, len(resolvedIDs))
 		var wg sync.WaitGroup
@@ -590,6 +745,49 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			}()
 		}
 		wg.Wait()
+		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"results": results}, modern))
+
+	case "check_job":
+		var args struct { JobID string `json:"job_id"` }
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.JobID == "" { mcpRPCError(c, req.ID, -32602, "job_id required"); return }
+		mcpRPCResult(c, req.ID, mcpToolResult(a.checkMCPJob(c.Request.Context(), args.JobID), modern))
+
+	case "build_and_deploy":
+		var args mcpDeployRequest
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.BuildServer == "" || args.TargetServer == "" || args.Service == "" || strings.TrimSpace(args.BuildCommand) == "" || len(args.BuildCommand) > mcpMaxScript || !strings.HasPrefix(args.ProjectDir, "/") || !strings.HasPrefix(args.ArtifactPath, "/") || !strings.HasPrefix(args.TargetPath, "/") { mcpRPCError(c, req.ID, -32602, "build server, paths, command, target and service are required"); return }
+		targetID, _, err := a.resolveMCPServer(args.TargetServer)
+		if err != nil { mcpRPCError(c, req.ID, -32602, err.Error()); return }
+		id, deployID := uuid.NewString(), uuid.NewString()
+		state := &mcpTransferState{state: "running"}
+		a.mcpTransferMu.Lock(); a.mcpTransfers[id] = state; a.mcpTransferMu.Unlock()
+		userID, clientIP := link.CreatedBy, c.ClientIP()
+		go func() {
+			result := a.runMCPDeploy(context.Background(), args, id, deployID, state)
+			status := "fail"; if result["ok"] == true { status = "ok" }
+			state.mu.Lock(); state.result = result; state.state = "completed"; if status != "ok" { state.state = "failed" }; state.mu.Unlock()
+			a.DB.Create(&AuditLog{UserID: userID, ServerID: args.TargetServer, Action: "MCP build_and_deploy", Target: args.TargetPath, IP: clientIP, Status: status, Detail: "sha=" + scriptHash(args.BuildCommand), CreatedAt: time.Now()})
+		}()
+		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "deploy_job_id": targetID + "." + deployID, "state": "running"}, modern))
+
+	case "batch_execute":
+		var args struct { Steps []struct { ServerID string `json:"server_id"`; Command string `json:"command"`; Timeout int `json:"timeout_seconds"`; StopOnError bool `json:"stop_on_error"` } `json:"steps"` }
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.Steps) == 0 || len(args.Steps) > 50 { mcpRPCError(c, req.ID, -32602, "steps must contain 1..50 items"); return }
+		for i := range args.Steps {
+			step := &args.Steps[i]
+			id, _, err := a.resolveMCPServer(step.ServerID)
+			if err != nil || strings.TrimSpace(step.Command) == "" || len(step.Command) > mcpMaxScript { mcpRPCError(c, req.ID, -32602, "invalid step server or command"); return }
+			if step.Timeout == 0 { step.Timeout = 30 }
+			if step.Timeout < 5 || step.Timeout > 600 || ((len(step.Command) > 64<<10 || step.Timeout > 60) && !a.agentSupports(id, "extended_exec")) { mcpRPCError(c, req.ID, -32602, "invalid step timeout or agent capability"); return }
+			step.ServerID = id
+		}
+		results := make([]mcpExecResult, 0, len(args.Steps))
+		for _, step := range args.Steps {
+			id := step.ServerID
+			result := a.runMCPCommand(c.Request.Context(), id, step.Command, step.Timeout)
+			results = append(results, result)
+			a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: id, Action: "MCP batch_execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: result.Status, Detail: "sha=" + scriptHash(step.Command), CreatedAt: time.Now()})
+			if step.StopOnError && (result.Status != "completed" || result.Exit != 0) { break }
+		}
 		mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"results": results}, modern))
 
 	case "get_project_overview":
@@ -854,18 +1052,40 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 			DstServer string `json:"dst_server"`
 			DstPath   string `json:"dst_path"`
 			Chmod     string `json:"chmod"`
+			TransferID string `json:"transfer_id"`
+			Async bool `json:"async"`
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.SrcServer == "" || args.DstServer == "" || !strings.HasPrefix(args.SrcPath, "/") || !strings.HasPrefix(args.DstPath, "/") {
 			mcpRPCError(c, req.ID, -32602, "src_server, dst_server, and absolute src_path/dst_path are required")
 			return
 		}
-		res := a.runMCPTransferFile(c.Request.Context(), args.SrcServer, args.SrcPath, args.DstServer, args.DstPath, args.Chmod)
-		status := "ok"
-		if okVal, _ := res["ok"].(bool); !okVal {
-			status = "fail"
+		id, err := newMCPTransferID(args.TransferID)
+		if err != nil { mcpRPCError(c, req.ID, -32602, "invalid transfer_id"); return }
+		state := &mcpTransferState{state: "running"}
+		a.mcpTransferMu.Lock()
+		if previous := a.mcpTransfers[id]; previous != nil {
+			previous.mu.Lock()
+			running := previous.state == "running"
+			previous.mu.Unlock()
+			if running { a.mcpTransferMu.Unlock(); mcpRPCError(c, req.ID, -32602, "transfer already running"); return }
 		}
-		a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.DstServer, Action: "MCP transfer_file", Target: args.SrcServer + ":" + args.SrcPath + " -> " + args.DstPath, IP: c.ClientIP(), Status: status, Detail: fmt.Sprintf("%v", res["bytes"]), CreatedAt: time.Now()})
-		mcpRPCResult(c, req.ID, mcpToolResult(res, modern))
+		a.mcpTransfers[id] = state
+		a.mcpTransferMu.Unlock()
+		userID, clientIP := link.CreatedBy, c.ClientIP()
+		run := func(ctx context.Context) gin.H {
+			res := a.mcpTransfer(ctx, args.SrcServer, args.SrcPath, args.DstServer, args.DstPath, args.Chmod, id, state)
+			status := "fail"
+			if res["ok"] == true { status = "ok" }
+			state.mu.Lock(); state.result = res; state.state = "completed"; if status != "ok" { state.state = "failed" }; state.mu.Unlock()
+			a.DB.Create(&AuditLog{UserID: userID, ServerID: args.DstServer, Action: "MCP transfer_file", Target: args.SrcServer + ":" + args.SrcPath + " -> " + args.DstPath, IP: clientIP, Status: status, Detail: fmt.Sprintf("%v", res["bytes"]), CreatedAt: time.Now()})
+			return res
+		}
+		if args.Async {
+			go run(context.Background())
+			mcpRPCResult(c, req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "transfer_id": id, "state": "running"}, modern))
+			return
+		}
+		mcpRPCResult(c, req.ID, mcpToolResult(run(c.Request.Context()), modern))
 
 	case "inspect_service":
 		var args struct {
@@ -889,7 +1109,7 @@ func (a *App) handleMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink,
 		cmd := fmt.Sprintf(`T=%s
 if echo "$T" | grep -qE '^[0-9]+$'; then
   echo "=== PORT $T ==="
-  ss -tulpn | grep -E ":$T" || echo "(no listener on port $T)"
+  ss -tulpn | grep -E "(^|[[:space:]:*])$T([[:space:]]|$)" || echo "(no listener on port $T)"
 elif systemctl list-unit-files "$T*" 2>/dev/null | grep -q "$T"; then
   echo "=== SYSTEMD: $T ==="
   systemctl status "$T" --no-pager -n %d || true
@@ -1015,168 +1235,6 @@ func mcpLimitMiddleware() gin.HandlerFunc {
 	}
 }
 
-func (a *App) runMCPTransferFile(ctx context.Context, srcRef, srcPath, dstRef, dstPath, chmodMode string) gin.H {
-	const maxTransferBytes = 100 << 20 // 100MB
-	const chunkBytes = 1500 * 1024    // 1.5MB raw (<2MB Agent fileOp limit)
-
-	readFrom := func(ref, p string) ([]byte, error) {
-		if strings.EqualFold(strings.TrimSpace(ref), "master") || strings.EqualFold(strings.TrimSpace(ref), "local") {
-			st, err := os.Stat(p)
-			if err != nil {
-				return nil, err
-			}
-			if st.IsDir() {
-				return nil, errors.New("source path is a directory")
-			}
-			if st.Size() > maxTransferBytes {
-				return nil, fmt.Errorf("file exceeds %dMB limit", maxTransferBytes>>20)
-			}
-			return os.ReadFile(p)
-		}
-		srvID, _, err := a.resolveMCPServer(ref)
-		if err != nil {
-			return nil, err
-		}
-		if fileRes, err := a.mcpFileOp(srvID, proto.FileOpPayload{Op: "read", Path: p}); err == nil {
-			return base64.StdEncoding.DecodeString(fileRes.ContentB64)
-		}
-		sizeRes := a.runMCPCommand(ctx, srvID, fmt.Sprintf("stat -c %%s %s", shellSingleQuote(p)), 15)
-		if sizeRes.Exit != 0 {
-			return nil, fmt.Errorf("stat failed on %s: %s", ref, strings.TrimSpace(sizeRes.Output))
-		}
-		totalSize, err := strconv.ParseInt(strings.TrimSpace(sizeRes.Output), 10, 64)
-		if err != nil || totalSize < 0 {
-			return nil, fmt.Errorf("invalid remote file size: %s", sizeRes.Output)
-		}
-		if totalSize > maxTransferBytes {
-			return nil, fmt.Errorf("file exceeds %dMB limit", maxTransferBytes>>20)
-		}
-		var buf []byte
-		for offset := int64(0); offset < totalSize; offset += chunkBytes {
-			length := int64(chunkBytes)
-			if offset+length > totalSize {
-				length = totalSize - offset
-			}
-			cmd := fmt.Sprintf("python3 -c \"import base64; f=open(%s,'rb'); f.seek(%d); print(base64.b64encode(f.read(%d)).decode(), end='')\"",
-				shellSingleQuote(p), offset, length)
-			chunkRes := a.runMCPCommand(ctx, srvID, cmd, 30)
-			if chunkRes.Exit != 0 {
-				return nil, fmt.Errorf("chunk read failed at offset %d: %s", offset, chunkRes.Err)
-			}
-			part, err := base64.StdEncoding.DecodeString(strings.TrimSpace(chunkRes.Output))
-			if err != nil {
-				return nil, fmt.Errorf("base64 decode failed at offset %d: %v", offset, err)
-			}
-			buf = append(buf, part...)
-		}
-		return buf, nil
-	}
-
-	writeTo := func(ref, p string, data []byte, mode string) error {
-		if strings.EqualFold(strings.TrimSpace(ref), "master") || strings.EqualFold(strings.TrimSpace(ref), "local") {
-			if err := os.MkdirAll(path.Dir(p), 0755); err != nil {
-				return err
-			}
-			tmp := p + ".tmp." + uuid.NewString()[:8]
-			if err := os.WriteFile(tmp, data, 0644); err != nil {
-				return err
-			}
-			if mode != "" {
-				if m, err := strconv.ParseUint(mode, 8, 32); err == nil {
-					_ = os.Chmod(tmp, os.FileMode(m))
-				}
-			}
-			return os.Rename(tmp, p)
-		}
-		srvID, _, err := a.resolveMCPServer(ref)
-		if err != nil {
-			return err
-		}
-		parent := path.Dir(p)
-		if parent != "/" && parent != "." {
-			_, _ = a.mcpFileOp(srvID, proto.FileOpPayload{Op: "mkdir", Path: parent})
-		}
-		if len(data) <= 2<<20 {
-			b64 := base64.StdEncoding.EncodeToString(data)
-			if _, err := a.mcpFileOp(srvID, proto.FileOpPayload{Op: "write", Path: p, ContentB64: b64}); err != nil {
-				return err
-			}
-		} else {
-			tmpDir := "/tmp/.mcp_xfer_" + uuid.NewString()[:8]
-			_, _ = a.mcpFileOp(srvID, proto.FileOpPayload{Op: "mkdir", Path: tmpDir})
-			var partPaths []string
-			for i := 0; i*chunkBytes < len(data); i++ {
-				start := i * chunkBytes
-				end := start + chunkBytes
-				if end > len(data) {
-					end = len(data)
-				}
-				partFile := fmt.Sprintf("%s/part_%04d", tmpDir, i)
-				b64 := base64.StdEncoding.EncodeToString(data[start:end])
-				if _, err := a.mcpFileOp(srvID, proto.FileOpPayload{Op: "write", Path: partFile, ContentB64: b64}); err != nil {
-					_ = a.runMCPCommand(ctx, srvID, "rm -rf "+shellSingleQuote(tmpDir), 10)
-					return fmt.Errorf("write chunk %d failed: %v", i, err)
-				}
-				partPaths = append(partPaths, shellSingleQuote(partFile))
-			}
-			tmpTarget := p + ".tmp." + uuid.NewString()[:8]
-			assembleCmd := fmt.Sprintf("cat %s > %s && rm -rf %s && mv %s %s",
-				strings.Join(partPaths, " "),
-				shellSingleQuote(tmpTarget),
-				shellSingleQuote(tmpDir),
-				shellSingleQuote(tmpTarget),
-				shellSingleQuote(p),
-			)
-			asmRes := a.runMCPCommand(ctx, srvID, assembleCmd, 30)
-			if asmRes.Exit != 0 {
-				return fmt.Errorf("assemble failed: %s %s", asmRes.Err, asmRes.Output)
-			}
-		}
-		if mode != "" {
-			if _, err := strconv.ParseUint(mode, 8, 32); err == nil {
-				_ = a.runMCPCommand(ctx, srvID, fmt.Sprintf("chmod %s %s", mode, shellSingleQuote(p)), 10)
-			}
-		}
-		return nil
-	}
-
-	start := time.Now()
-	data, err := readFrom(srcRef, srcPath)
-	if err != nil {
-		return gin.H{"ok": false, "error": "read source failed: " + err.Error()}
-	}
-	sum := sha256.Sum256(data)
-	expectedSHA := hex.EncodeToString(sum[:])
-
-	if err := writeTo(dstRef, dstPath, data, strings.TrimSpace(chmodMode)); err != nil {
-		return gin.H{"ok": false, "error": "write destination failed: " + err.Error()}
-	}
-
-	var actualSHA string
-	if strings.EqualFold(strings.TrimSpace(dstRef), "master") || strings.EqualFold(strings.TrimSpace(dstRef), "local") {
-		if dstBytes, err := os.ReadFile(dstPath); err == nil {
-			s := sha256.Sum256(dstBytes)
-			actualSHA = hex.EncodeToString(s[:])
-		}
-	} else if dstID, _, err := a.resolveMCPServer(dstRef); err == nil {
-		vRes := a.runMCPCommand(ctx, dstID, fmt.Sprintf("sha256sum %s | awk '{print $1}'", shellSingleQuote(dstPath)), 15)
-		actualSHA = strings.TrimSpace(vRes.Output)
-	}
-
-	if actualSHA != "" && actualSHA != expectedSHA {
-		return gin.H{"ok": false, "error": fmt.Sprintf("SHA256 mismatch: expected %s, got %s", expectedSHA, actualSHA)}
-	}
-
-	return gin.H{
-		"ok":          true,
-		"src":         srcRef + ":" + srcPath,
-		"dst":         dstRef + ":" + dstPath,
-		"bytes":       len(data),
-		"sha256":      expectedSHA,
-		"duration_ms": time.Since(start).Milliseconds(),
-	}
-}
-
 func mcpCORSMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
@@ -1187,7 +1245,7 @@ func mcpCORSMiddleware() gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Origin", "*")
 		}
 		c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID")
 		c.Header("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 		if c.Request.Method == http.MethodOptions {
 			c.Status(http.StatusNoContent)
@@ -1195,5 +1253,14 @@ func mcpCORSMiddleware() gin.HandlerFunc {
 			return
 		}
 		c.Next()
+	}
+}
+
+func mcpDiagnostics() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		fingerprint := shareTokenHash(c.Param("token"))[:10]
+		log.Printf("mcp request method=%s link=%s ip=%s agent=%q", c.Request.Method, fingerprint, c.ClientIP(), truncateRunes(c.GetHeader("User-Agent"), 100))
+		c.Next()
+		log.Printf("mcp response method=%s link=%s status=%d", c.Request.Method, fingerprint, c.Writer.Status())
 	}
 }

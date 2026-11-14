@@ -125,7 +125,9 @@ func TestExecStreamStopSafe(t *testing.T) {
 }
 
 func TestBuildExecStreamCmd(t *testing.T) {
-	cmd := buildExecStreamCmd(context.Background(), "echo hi")
+	cmd, cleanup, err := buildExecCommand(context.Background(), "echo hi")
+	if err != nil { t.Fatal(err) }
+	defer cleanup()
 	joined := strings.Join(append([]string{cmd.Path}, cmd.Args...), " ")
 	if runtime.GOOS == "windows" {
 		if !strings.Contains(joined, "cmd") {
@@ -168,11 +170,11 @@ func TestExecStreamOrder(t *testing.T) {
 	}
 }
 
-// bigOutputScript 回吐约 300KB 的命令：linux 用 coreutils，
+// bigOutputScript 回吐约 600KB 的命令：linux 用 coreutils，
 // windows 用 cmd 自带 for（避开 cmd 引用转义坑和外部依赖），都没有就 ""。
 func bigOutputScript() string {
 	if runtime.GOOS == "windows" {
-		return "for /L %i in (1,1,40) do @echo " + strings.Repeat("A", 8100)
+		return "for /L %i in (1,1,80) do @echo " + strings.Repeat("A", 8100)
 	}
 	if _, err := exec.LookPath("yes"); err != nil {
 		return ""
@@ -180,10 +182,10 @@ func bigOutputScript() string {
 	if _, err := exec.LookPath("head"); err != nil {
 		return ""
 	}
-	return "yes A | head -c 300000"
+	return "yes A | head -c 600000"
 }
 
-// TestExecStreamTruncate 300KB 输出必须秒级截断回 done{truncated,bytes=limit}，绝不能拖到超时。
+// TestExecStreamTruncate 600KB 输出必须秒级截断回 done{truncated,bytes=limit}，绝不能拖到超时。
 func TestExecStreamTruncate(t *testing.T) {
 	script := bigOutputScript()
 	if script == "" {
@@ -194,6 +196,7 @@ func TestExecStreamTruncate(t *testing.T) {
 	start := time.Now()
 	HandleExecStream(w, "s1", proto.ExecStreamPayload{Session: sess, Op: "start", Script: script})
 	var total int
+	var got strings.Builder
 	var done proto.ExecChunkPayload
 	for {
 		_, p := next()
@@ -202,14 +205,18 @@ func TestExecStreamTruncate(t *testing.T) {
 			break
 		}
 		total += len(p.Data)
+		got.WriteString(p.Data)
 	}
 	if el := time.Since(start); el > 20*time.Second {
 		t.Fatalf("truncate too slow: %s", el)
 	}
-	if !done.Truncated || done.Bytes != 256<<10 || total != 256<<10 {
+	if !done.Truncated || done.Bytes < execMaxOut || total < execMaxOut {
 		t.Fatalf("bad truncate frame: %+v total=%d", done, total)
 	}
-	if done.Limit != 256<<10 {
+	if !strings.Contains(got.String(), "[TRUNCATED:") {
+		t.Fatalf("missing truncation marker in output")
+	}
+	if done.Limit != execMaxOut {
 		t.Fatalf("limit not echoed: %+v", done)
 	}
 	if strings.Contains(done.Err, "timeout") {
@@ -267,7 +274,7 @@ func TestClampStreamTimeout(t *testing.T) {
 	if got := clampStreamTimeout(1); got != 5*time.Second {
 		t.Fatalf("min=%s", got)
 	}
-	if got := clampStreamTimeout(999); got != 60*time.Second {
+	if got := clampStreamTimeout(999); got != 600*time.Second {
 		t.Fatalf("max=%s", got)
 	}
 }
