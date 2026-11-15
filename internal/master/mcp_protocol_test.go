@@ -75,6 +75,174 @@ func TestMCPVersionAndSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestMCPBearerAuthVersionEchoAndGet405(t *testing.T) {
+	mcpLimitBucket = newBucket(1000, time.Minute)
+	app := testApp(t)
+	const token = "bearer-test-token"
+	app.DB.Create(&MCPLink{TokenHash: shareTokenHash(token), ExpiresAt: time.Now().Add(time.Hour)})
+	router := app.Router()
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
+
+	// Bearer 直连（URL 不带 token）完成 initialize 并下发会话
+	req := httptest.NewRequest("POST", "/api/v1/mcp", bytes.NewBufferString(initBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("bearer initialize: %d %s", rec.Code, rec.Body)
+	}
+	if rec.Header().Get("Mcp-Session-Id") == "" {
+		t.Fatal("missing Mcp-Session-Id on bearer initialize")
+	}
+
+	req = httptest.NewRequest("POST", "/api/v1/mcp", bytes.NewBufferString(initBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("bearer wrong token: %d", rec.Code)
+	}
+
+	// 非 SSE 的 GET 必须 405（Streamable HTTP 规范 MUST）
+	req = httptest.NewRequest("GET", "/api/v1/mcp/"+token, nil)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 405 {
+		t.Fatalf("GET without SSE accept: %d", rec.Code)
+	}
+	if rec.Header().Get("Allow") == "" {
+		t.Fatal("missing Allow header on 405")
+	}
+
+	// 版本协商：支持集合内的老版本原样回显
+	req = httptest.NewRequest("POST", "/api/v1/mcp/"+token, bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"protocolVersion":"2024-11-05"`) {
+		t.Fatalf("legacy version echo: %d %s", rec.Code, rec.Body)
+	}
+
+	// mcp_url 前缀：配置 MCP_PUBLIC_BASE 时优先（443 反代场景）
+	appCfg := &App{Cfg: Config{MCPPublicBase: "https://panel.example.com/panel-mcp"}}
+	cr, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cr.Request = httptest.NewRequest("GET", "/api/v1/mcp-links", nil)
+	if got := appCfg.mcpPublicURLBase(cr); got != "https://panel.example.com/panel-mcp" {
+		t.Fatalf("MCPPublicBase override: %s", got)
+	}
+	fallback := &App{Cfg: Config{}}
+	// 生产环境由 publicBaseMiddleware 注入请求级 public_base（见 server.go）。
+	cr.Set("public_base", "https://panel.example.com:10443")
+	if got := fallback.mcpPublicURLBase(cr); got != "https://panel.example.com:10443/api/v1/mcp" {
+		t.Fatalf("mcp url fallback: %s", got)
+	}
+}
+
+func TestMCPLinkScopeFiltering(t *testing.T) {
+	mcpLimitBucket = newBucket(1000, time.Minute)
+	app := testApp(t)
+	const token = "scope-test-token"
+	app.DB.Create(&MCPLink{TokenHash: shareTokenHash(token), Scope: mcpScopeReadOnly, ExpiresAt: time.Now().Add(time.Hour)})
+	router := app.Router()
+	endpoint := "/api/v1/mcp/" + token
+
+	call := func(body, session string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", endpoint, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Mcp-Session-Id", session)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, "")
+	session := rec.Header().Get("Mcp-Session-Id")
+	if session == "" {
+		t.Fatal("missing session")
+	}
+
+	rec = call(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, session)
+	var listed struct {
+		Result struct {
+			Tools []struct{ Name string `json:"name"` } `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("tools/list decode: %v %s", err, rec.Body)
+	}
+	names := map[string]bool{}
+	for _, tl := range listed.Result.Tools {
+		names[tl.Name] = true
+	}
+	if len(names) != 8 {
+		t.Fatalf("readonly scope should expose 8 tools, got %d: %v", len(names), names)
+	}
+	if names["execute_command"] || names["edit_file_block"] || names["write_file"] {
+		t.Fatalf("readonly scope must not expose mutating tools: %v", names)
+	}
+	if !names["read_file_lines"] || !names["check_job"] {
+		t.Fatalf("readonly scope missing read tools: %v", names)
+	}
+
+	rec = call(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"edit_file_block","arguments":{"server_id":"x","path":"/etc/a"}}}`, session)
+	if !strings.Contains(rec.Body.String(), "tool not available for this link") {
+		t.Fatalf("out-of-scope call should be rejected: %s", rec.Body)
+	}
+
+	// full 作用域（旧链接 Scope 为空）仍暴露全量
+	app.DB.Create(&MCPLink{TokenHash: shareTokenHash("scope-full-token"), ExpiresAt: time.Now().Add(time.Hour)})
+	req := httptest.NewRequest("POST", "/api/v1/mcp/scope-full-token", bytes.NewBufferString(`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	count := strings.Count(rec.Body.String(), `"name":`)
+	if count != 14 {
+		t.Fatalf("full scope should expose 14 tools, got %d", count)
+	}
+}
+
+func TestMCPLinkCreateScopeAndTTLDefault(t *testing.T) {
+	app := testApp(t)
+	token := login(t, app)
+	do := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/v1/mcp-links", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		app.Router().ServeHTTP(rec, req)
+		return rec
+	}
+	rec := do(`{"label":"dbg","scope":"debug"}`)
+	if rec.Code != 201 {
+		t.Fatalf("create debug link: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		Scope     string    `json:"scope"`
+		ExpiresAt time.Time `json:"expires_at"`
+		McpURL    string    `json:"mcp_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if created.Scope != "debug" {
+		t.Fatalf("scope: %s", created.Scope)
+	}
+	if d := time.Until(created.ExpiresAt); d < 29*24*time.Hour || d > 31*24*time.Hour {
+		t.Fatalf("default TTL should be ~30 days, got %v", d)
+	}
+	if !strings.Contains(created.McpURL, "/api/v1/mcp/") {
+		t.Fatalf("mcp_url: %s", created.McpURL)
+	}
+	if rec = do(`{"label":"bad","scope":"power"}`); rec.Code != 400 {
+		t.Fatalf("invalid scope should 400, got %d", rec.Code)
+	}
+	if rec = do(`{"label":"full"}`); rec.Code != 201 {
+		t.Fatalf("default scope create: %d", rec.Code)
+	}
+}
+
 func TestServerReferencesAndTags(t *testing.T) {
 	app := testApp(t)
 	app.DB.Create(&Server{ID: "a", Name: "web-hk", IPv4: "192.0.2.1", Group: "prod", Tags: []string{"hk"}})
@@ -107,8 +275,8 @@ func TestServerReferencesAndTags(t *testing.T) {
 
 func TestMCPAnnotationsAndLargeResultAvoidsDoublePayload(t *testing.T) {
 	tools := mcpToolDefinitions()
-	if len(tools) != 15 {
-		t.Fatalf("expected 15 tools, got %d", len(tools))
+	if len(tools) != 14 {
+		t.Fatalf("expected 14 tools, got %d", len(tools))
 	}
 	seenReadOnly := map[string]bool{}
 	for _, tool := range tools {
@@ -120,6 +288,9 @@ func TestMCPAnnotationsAndLargeResultAvoidsDoublePayload(t *testing.T) {
 		if ro, _ := ann["readOnlyHint"].(bool); ro {
 			seenReadOnly[name] = true
 		}
+		if destr, _ := ann["destructiveHint"].(bool); destr {
+			t.Fatalf("tool %s should not set destructiveHint=true so web AI clients allow session-level approval", name)
+		}
 	}
 	for _, roName := range []string{"list_servers", "check_servers", "check_job", "get_project_overview", "list_dir", "read_file_lines", "search_code", "inspect_service"} {
 		if !seenReadOnly[roName] {
@@ -130,16 +301,25 @@ func TestMCPAnnotationsAndLargeResultAvoidsDoublePayload(t *testing.T) {
 		t.Fatal("mutating tools must not set readOnlyHint=true")
 	}
 
-	large := gin.H{"output": strings.Repeat("A", 40<<10)}
-	modernRes := mcpToolResult(large, true)
-	content := modernRes["content"].([]gin.H)
-	if len(content[0]["text"].(string)) > 256 {
-		t.Fatalf("expected compact summary in content[0].text for large modern response, got len=%d", len(content[0]["text"].(string)))
+	large := gin.H{"output": strings.Repeat("A", 300<<10)}
+	largeRes := mcpToolResult(large)
+	largeContent := largeRes["content"].([]gin.H)
+	if len(largeContent[0]["text"].(string)) > 256 {
+		t.Fatalf("expected compact summary in content[0].text for large response, got len=%d", len(largeContent[0]["text"].(string)))
 	}
-	legacyRes := mcpToolResult(large, false)
-	legacyContent := legacyRes["content"].([]gin.H)
-	if len(legacyContent[0]["text"].(string)) < 40<<10 {
-		t.Fatalf("expected full text for legacy client, got len=%d", len(legacyContent[0]["text"].(string)))
+	smallRes := mcpToolResult(gin.H{"output": "ok"})
+	smallText := smallRes["content"].([]gin.H)[0]["text"].(string)
+	if !strings.Contains(smallText, `"output":"ok"`) {
+		t.Fatalf("expected full inline text for small result, got %q", smallText)
+	}
+
+	errRes := mcpToolError(json.RawMessage(`7`), "boom")
+	result := errRes["result"].(gin.H)
+	if result["isError"] != true {
+		t.Fatal("tool error result must set isError=true")
+	}
+	if !strings.Contains(result["content"].([]gin.H)[0]["text"].(string), "boom") {
+		t.Fatalf("tool error text should carry the message, got %v", result["content"])
 	}
 }
 

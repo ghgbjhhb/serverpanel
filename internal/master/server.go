@@ -346,6 +346,11 @@ func (a *App) Router() *gin.Engine {
 	mcp.DELETE("/:token", a.handleMCPDelete)
 	mcp.GET("/:token/sse", a.handleMCPLegacySSE)
 	mcp.POST("/:token/messages", a.handleMCPLegacyMessages)
+	// Bearer 凭证直连（无 path token）：连接器选 Bearer 认证时 URL 不携带 token。
+	mcp.OPTIONS("", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	mcp.GET("", a.handleMCPInfo)
+	mcp.POST("", a.handleMCP)
+	mcp.DELETE("", a.handleMCPDelete)
 
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)

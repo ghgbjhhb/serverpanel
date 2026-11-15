@@ -1,6 +1,7 @@
 package master
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -25,7 +26,7 @@ import (
 )
 
 const (
-	mcpTransferChunk       = 2 << 20   // 2MB native chunk (base64 ~2.67MB < 8MB WS limit)
+	mcpTransferChunk       = 5 << 20   // 5MB native chunk (base64 ~6.7MB < 8MB WS limit)
 	mcpTransferLegacyChunk = 512 << 10 // 512KB fallback for legacy 0.8.1 agents
 	mcpTransferWorkers     = 4         // 4 concurrent chunk workers
 	mcpTransferLimit       = 1 << 30   // 1GB max file size
@@ -33,13 +34,26 @@ const (
 )
 
 type mcpTransferState struct {
-	mu        sync.Mutex
-	state     string
-	bytes     int64
-	total     int64
-	startedAt time.Time
-	lastSave  time.Time
-	result    gin.H
+	mu         sync.Mutex
+	state      string
+	bytes      int64
+	total      int64
+	startedAt  time.Time
+	finishedAt time.Time
+	lastSave   time.Time
+	result     gin.H
+}
+
+// finishMCPTransfer 落终态并记录 finishedAt，供 janitor 15 分钟后回收内存条目。
+func finishMCPTransfer(state *mcpTransferState, res gin.H) {
+	state.mu.Lock()
+	state.result = res
+	state.state = "completed"
+	if res["ok"] != true {
+		state.state = "failed"
+	}
+	state.finishedAt = time.Now()
+	state.mu.Unlock()
 }
 
 type mcpTransferDiskRecord struct {
@@ -150,6 +164,28 @@ func (a *App) mcpTransferStatus(id string) gin.H {
 		}
 	}
 	return gin.H{"ok": false, "error": "transfer not found; resubmit with the same transfer_id to resume"}
+}
+
+// janitorMCPTransfers 回收已结束 15 分钟的内存状态与 7 天前的磁盘断点记录。
+func (a *App) janitorMCPTransfers() {
+	now := time.Now()
+	a.mcpTransferMu.Lock()
+	for id, st := range a.mcpTransfers {
+		st.mu.Lock()
+		done := !st.finishedAt.IsZero() && now.Sub(st.finishedAt) > 15*time.Minute
+		st.mu.Unlock()
+		if done {
+			delete(a.mcpTransfers, id)
+		}
+	}
+	a.mcpTransferMu.Unlock()
+	if entries, err := os.ReadDir(mcpTransferStateDir); err == nil {
+		for _, e := range entries {
+			if info, ierr := e.Info(); ierr == nil && now.Sub(info.ModTime()) > 7*24*time.Hour {
+				_ = os.Remove(filepath.Join(mcpTransferStateDir, e.Name()))
+			}
+		}
+	}
 }
 
 func parseTransferMeta(raw string) (hash string, committed int64) {
@@ -434,8 +470,7 @@ if os.path.exists(p) and not os.path.exists(m): raise SystemExit('resume metadat
 if os.path.exists(m):
  lines=open(m).read().splitlines()
  if lines and lines[0].strip()!=h: raise SystemExit('transfer_id belongs to a different source')
-open(m,'w').write(h+'
-')
+open(m,'w').write(h+chr(10))
 open(p,'ab').close()
 print(os.path.getsize(p))`
 		result := a.runMCPCommand(ctx, destID, "python3 -c "+shellSingleQuote(program)+" "+shellSingleQuote(tmp)+" "+shellSingleQuote(meta)+" "+shellSingleQuote(expected), 30)
@@ -753,10 +788,33 @@ func newMCPTransferID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
+// tarForceLocalArgs GNU tar 会把 `C:\...` 里的 `C:` 当远程主机（master 跑在 Windows
+// 上时目录打包必炸）；bsdtar 无此问题且不认识 --force-local，按 tar 实现探测一次。
+var (
+	tarKindOnce sync.Once
+	tarIsGNU    bool
+)
+
+func tarForceLocalArgs() []string {
+	tarKindOnce.Do(func() {
+		out, err := exec.Command("tar", "--version").CombinedOutput()
+		tarIsGNU = err == nil && bytes.Contains(out, []byte("GNU tar"))
+	})
+	if tarIsGNU {
+		return []string{"--force-local"}
+	}
+	return nil
+}
+
 func (a *App) runLocalTar(ctx context.Context, timeoutSec int, tarArgs ...string) error {
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(tctx, "tar", tarArgs...).CombinedOutput()
+	// Windows 路径统一转 /：GNU tar 会把 `\` 当转义符，正斜杠全平台通用。
+	for i := range tarArgs {
+		tarArgs[i] = filepath.ToSlash(tarArgs[i])
+	}
+	args := append(tarForceLocalArgs(), tarArgs...)
+	out, err := exec.CommandContext(tctx, "tar", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}

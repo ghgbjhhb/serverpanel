@@ -26,6 +26,7 @@ func main() {
 		dataDir = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
 		secret  = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
 		pubBase = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
+		mcpBase = flag.String("mcp-public-base", os.Getenv("MCP_PUBLIC_BASE"), "public base url for MCP link URLs, e.g. https://panel.example.com/panel-mcp (empty: PUBLIC_BASE + /api/v1/mcp)")
 		trusted = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
 		cors = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
 		tlsAddr = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
@@ -44,6 +45,7 @@ func main() {
 	cfg.DataDir = *dataDir
 	cfg.JWTSecret = *secret
 	cfg.PublicBase = *pubBase
+	cfg.MCPPublicBase = *mcpBase
 	cfg.BuildVersion = version
 	switch v := strings.ToLower(strings.TrimSpace(*noAutoUp)); v {
 	case "0", "false", "no", "off", "disable", "disabled":

@@ -8,6 +8,9 @@ type Config struct {
 	DataDir      string
 	JWTSecret    string
 	PublicBase   string
+	// MCPPublicBase 面板生成 MCP 链接 URL 用的对外前缀（如 https://panel.example.com/panel-mcp），
+	// 空则回退 PublicBase + /api/v1/mcp。当 MCP 经 nginx 映射到标准 443 时应配置此项。
+	MCPPublicBase string
 	// TrustedProxies 允许提供 X-Forwarded-* 头的反代 CIDR/白名单；
 	// 为空则不信任任何代理头，ClientIP 退化为直连地址（防伪造限流/审计）。
 	TrustedProxies []string

@@ -24,7 +24,8 @@ func (a *App) startMCPJob(ctx context.Context, serverID, script string, timeout 
 		id = uuid.NewString()
 	}
 	dir := path.Join("/tmp/panel-mcp-jobs", id)
-	prepare := a.runMCPCommand(ctx, serverID, "umask 077; mkdir -p "+shellSingleQuote(dir)+" && chmod 700 "+shellSingleQuote(dir), 15)
+	// 顺带清掉 7 天前的历史 job 目录（脚本+日志），避免 agent 磁盘无限膨胀。
+	prepare := a.runMCPCommand(ctx, serverID, "umask 077; mkdir -p "+shellSingleQuote(dir)+" && chmod 700 "+shellSingleQuote(dir)+"; find /tmp/panel-mcp-jobs -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf -- {} + 2>/dev/null", 15)
 	if prepare.Exit != 0 {
 		return "", fmt.Errorf("create job directory: %s", prepare.Err)
 	}

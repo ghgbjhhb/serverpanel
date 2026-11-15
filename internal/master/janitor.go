@@ -49,6 +49,8 @@ func (a *App) janitorOnce() {
 	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
 	// share 临时链接：过期/撤销 30 天后清行（活跃期内即使过期也保留供审计回溯）。
 	a.janitorShareLinks()
+	// MCP 传输状态回收：内存 map 已结束条目 + 磁盘断点记录。
+	a.janitorMCPTransfers()
 	// Agent 自动升级巡检：在线但旧版本的 Linux Agent 自动推升级包
 	a.JanitorAutoUpgrade()
 	// 流量限额巡检：月流量达到预警百分比或超额自动触发通道通知

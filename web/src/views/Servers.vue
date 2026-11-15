@@ -145,7 +145,14 @@
       <el-form-item label="名称" style="margin-bottom:0; flex:1">
         <el-input v-model="mcpLabel" maxlength="60" placeholder="如 ChatGPT / Cursor" />
       </el-form-item>
-      <el-form-item label="有效期" style="margin-bottom:0; width:190px">
+      <el-form-item label="工具范围" style="margin-bottom:0; width:170px">
+        <el-select v-model="mcpScope" style="width:100%">
+          <el-option label="全量（运维）" value="full" />
+          <el-option label="远程调试（编程）" value="debug" />
+          <el-option label="只读（试用）" value="readonly" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="有效期" style="margin-bottom:0; width:150px">
         <el-select v-model="mcpTTL" style="width:100%">
           <el-option label="1 天" :value="86400" />
           <el-option label="7 天" :value="604800" />
@@ -168,7 +175,14 @@
 
     <div style="font-weight:600; margin-bottom:8px">已创建链接</div>
     <el-table :data="mcpLinks" size="small" max-height="260px" v-loading="mcpLoading">
-      <el-table-column prop="label" label="名称" min-width="130" />
+      <el-table-column prop="label" label="名称" min-width="120" />
+      <el-table-column label="范围" width="100">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.scope === 'readonly' ? 'info' : (row.scope === 'debug' ? 'warning' : 'success')">
+            {{ { full: '全量', debug: '调试', readonly: '只读' }[row.scope as string] ?? row.scope ?? '全量' }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="有效期" min-width="170">
         <template #default="{ row }">{{ fmtTime(row.expires_at) }}</template>
       </el-table-column>
@@ -645,7 +659,8 @@ const q = ref("");
 const masterVer = ref("");
 const mcpShow = ref(false);
 const mcpLabel = ref("ChatGPT");
-const mcpTTL = ref(10 * 365 * 24 * 3600);
+const mcpScope = ref("debug");
+const mcpTTL = ref(2592000);
 const mcpURL = ref("");
 const mcpLinks = ref<MCPLink[]>([]);
 const mcpLoading = ref(false);
@@ -670,7 +685,7 @@ async function loadMCPLinks() {
 async function generateMCPLink() {
   mcpGenerating.value = true;
   try {
-    const created = await createMCPLink({ label: mcpLabel.value.trim() || "ChatGPT", ttl_seconds: mcpTTL.value });
+    const created = await createMCPLink({ label: mcpLabel.value.trim() || "ChatGPT", ttl_seconds: mcpTTL.value, scope: mcpScope.value });
     mcpURL.value = created.mcp_url;
     await loadMCPLinks();
     ElMessage.success("MCP 链接已生成");

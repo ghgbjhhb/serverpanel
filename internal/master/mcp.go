@@ -29,12 +29,46 @@ type MCPLink struct {
 	ID         uint       `gorm:"primaryKey" json:"id"`
 	TokenHash  string     `gorm:"uniqueIndex;size:64" json:"-"`
 	Label      string     `gorm:"size:128" json:"label"`
+	Scope      string     `gorm:"size:16;default:full" json:"scope"`
 	CreatedBy  uint       `json:"created_by"`
 	ExpiresAt  time.Time  `gorm:"index" json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	LastUsedIP string     `gorm:"size:64" json:"-"`
 	RevokedAt  *time.Time `gorm:"index" json:"revoked_at"`
 	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// 链接作用域：full 全量；debug 远程调试编程（去掉传输/部署管线）；readonly 只读巡检。
+// 白名单按 tools/list 过滤 + tools/call 校验双重生效，对客户端零协议风险。
+const (
+	mcpScopeFull     = "full"
+	mcpScopeDebug    = "debug"
+	mcpScopeReadOnly = "readonly"
+)
+
+var mcpScopeTools = map[string][]string{
+	mcpScopeDebug: {
+		"list_servers", "check_servers", "get_project_overview", "list_dir",
+		"read_file_lines", "search_code", "edit_file_block", "write_file",
+		"git_checkpoint", "check_job", "inspect_service", "execute_command",
+	},
+	mcpScopeReadOnly: {
+		"list_servers", "check_servers", "get_project_overview", "list_dir",
+		"read_file_lines", "search_code", "inspect_service", "check_job",
+	},
+}
+
+func mcpLinkAllowed(link MCPLink, name string) bool {
+	set, ok := mcpScopeTools[link.Scope]
+	if !ok {
+		return true
+	}
+	for _, n := range set {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 type mcpSession struct {
@@ -90,7 +124,7 @@ func (a *App) mcpSessionValid(sessionID string, linkID uint) bool {
 }
 
 func (a *App) handleMCPDelete(c *gin.Context) {
-	link, ok := a.lookupMCPLink(c.Param("token"))
+	link, ok := a.mcpLinkFromRequest(c)
 	if !ok {
 		mcpNotFound(c)
 		return
@@ -121,6 +155,12 @@ const (
 	mcpTTLMin    = 3600
 	mcpTTLMax    = 10 * 365 * 24 * 3600
 	mcpMaxScript = 512 << 10
+	// JSON-RPC 批量与转义膨胀余量：write_file 内容按 8MB × 2 倍最坏转义膨胀留足。
+	mcpMaxRequestBody = 16 << 20
+	// write_file 单次内容上限（受请求体限制约束；更大的文件走 transfer_file）。
+	mcpMaxWriteFile = 8 << 20
+	// SSE 服务器→客户端流的最长存活时间，防止空闲连接与 goroutine 无限堆积。
+	mcpSSEMaxLifetime = 10 * time.Minute
 )
 
 func (a *App) lookupMCPLink(token string) (MCPLink, bool) {
@@ -134,6 +174,27 @@ func (a *App) lookupMCPLink(token string) (MCPLink, bool) {
 	return link, true
 }
 
+// mcpLinkFromRequest 凭证双轨：URL path token 优先（网页客户端"无认证"模式必用），
+// 其次 Authorization: Bearer <token>（桌面/CLI 客户端可避免 token 进入 URL 与反代日志）。
+func (a *App) mcpLinkFromRequest(c *gin.Context) (MCPLink, bool) {
+	if link, ok := a.lookupMCPLink(c.Param("token")); ok {
+		return link, true
+	}
+	if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return a.lookupMCPLink(strings.TrimSpace(h[len("Bearer "):]))
+	}
+	return MCPLink{}, false
+}
+
+// mcpPublicURLBase 面板展示用的 MCP 链接前缀：反代到标准 443 时用 MCP_PUBLIC_BASE
+// 覆盖，避免生成带非标端口的 URL（网页连接器对 443 最友好）。
+func (a *App) mcpPublicURLBase(c *gin.Context) string {
+	if a.Cfg.MCPPublicBase != "" {
+		return strings.TrimRight(a.Cfg.MCPPublicBase, "/")
+	}
+	return publicBase(c) + "/api/v1/mcp"
+}
+
 func mcpNotFound(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
@@ -143,16 +204,25 @@ func (a *App) handleCreateMCPLink(c *gin.Context) {
 	var in struct {
 		Label string `json:"label"`
 		TTL   int    `json:"ttl_seconds"`
+		Scope string `json:"scope"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
 	if in.TTL == 0 {
-		in.TTL = 10 * 365 * 24 * 3600
+		in.TTL = 30 * 86400
 	}
 	if in.TTL < mcpTTLMin || in.TTL > mcpTTLMax {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ttl_seconds must be 3600..315360000"})
+		return
+	}
+	scope := strings.TrimSpace(in.Scope)
+	if scope == "" {
+		scope = mcpScopeFull
+	}
+	if scope != mcpScopeFull && scope != mcpScopeDebug && scope != mcpScopeReadOnly {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be full, debug, or readonly"})
 		return
 	}
 	raw, err := newShareToken()
@@ -163,7 +233,7 @@ func (a *App) handleCreateMCPLink(c *gin.Context) {
 	uid, _ := c.Get("uid")
 	createdBy, _ := uid.(uint)
 	link := MCPLink{
-		TokenHash: shareTokenHash(raw), Label: truncateRunes(in.Label, 128), CreatedBy: createdBy,
+		TokenHash: shareTokenHash(raw), Label: truncateRunes(in.Label, 128), Scope: scope, CreatedBy: createdBy,
 		ExpiresAt: time.Now().Add(time.Duration(in.TTL) * time.Second),
 	}
 	if link.Label == "" {
@@ -175,8 +245,8 @@ func (a *App) handleCreateMCPLink(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusCreated, gin.H{
-		"id": link.ID, "label": link.Label, "expires_at": link.ExpiresAt,
-		"mcp_url": publicBase(c) + "/api/v1/mcp/" + raw,
+		"id": link.ID, "label": link.Label, "scope": link.Scope, "expires_at": link.ExpiresAt,
+		"mcp_url": a.mcpPublicURLBase(c) + "/" + raw,
 	})
 }
 
@@ -204,7 +274,7 @@ func (a *App) handleRevokeMCPLink(c *gin.Context) {
 }
 
 func (a *App) handleMCPInfo(c *gin.Context) {
-	link, ok := a.lookupMCPLink(c.Param("token"))
+	link, ok := a.mcpLinkFromRequest(c)
 	if !ok {
 		mcpNotFound(c)
 		return
@@ -213,7 +283,7 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	// Streamable HTTP MCP clients (including OpenAI) may open an SSE stream via GET with Accept: text/event-stream.
+	// Streamable HTTP 规范：GET + Accept: text/event-stream 打开服务器→客户端 SSE 流。
 	if strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-store")
@@ -224,6 +294,8 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 		c.Writer.Flush()
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		lifetime := time.NewTimer(mcpSSEMaxLifetime)
+		defer lifetime.Stop()
 		for {
 			select {
 			case <-c.Request.Context().Done():
@@ -231,19 +303,16 @@ func (a *App) handleMCPInfo(c *gin.Context) {
 			case <-ticker.C:
 				_, _ = c.Writer.Write([]byte(": ping\n\n"))
 				c.Writer.Flush()
+			case <-lifetime.C:
+				// 规范允许服务器主动关闭 SSE 流，客户端按重连语义处理。
+				return
 			}
 		}
 	}
+	// 规范要求：不带 SSE Accept 的 GET 必须 405（链接信息走面板内部 /mcp-links 接口）。
+	c.Header("Allow", "POST, DELETE, GET")
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{
-		"name": "server-panel-mcp", "expires_at": link.ExpiresAt,
-		"tools": []string{
-			"list_servers", "check_servers", "execute_command",
-			"get_project_overview", "list_dir", "read_file_lines", "edit_file_block",
-			"write_file", "search_code", "git_checkpoint",
-			"transfer_file", "inspect_service", "check_job", "batch_execute", "build_and_deploy",
-		},
-	})
+	c.Status(http.StatusMethodNotAllowed)
 }
 
 type mcpRPCRequest struct {
@@ -331,20 +400,30 @@ func softWrapLongLines(input string, maxRunes int) string {
 	return b.String()
 }
 
-func mcpToolResult(data any, modern bool) gin.H {
+// 超过该体积时 content[0].text 只给摘要，完整 JSON 由 structuredContent 承载，
+// 避免同一结果在响应里双份内联（规范建议的双轨保持，但为超大结果让路）。
+const mcpTextInlineLimit = 256 << 10
+
+func mcpToolResult(data any) gin.H {
 	body, _ := json.Marshal(data)
 	text := softWrapLongLines(string(body), 600)
-	if modern && len(body) > 32<<10 {
-		text = fmt.Sprintf("Structured result returned (%d bytes; see structuredContent).", len(body))
+	if len(body) > mcpTextInlineLimit {
+		text = fmt.Sprintf("Structured result too large to inline (%d bytes); read structuredContent instead.", len(body))
 	}
-	result := gin.H{
+	return gin.H{
 		"content":           []gin.H{{"type": "text", "text": text}},
 		"structuredContent": data,
 	}
-	if modern {
-		result["resultType"] = "complete"
-	}
-	return result
+}
+
+// mcpToolError 工具自身执行失败按规范用 isError=true 标记（而非 JSON-RPC 错误），
+// 客户端可统一判定失败，同时保留 structuredContent 供程序化读取。
+func mcpToolError(id json.RawMessage, msg string) gin.H {
+	return mcpRPCResultObj(id, gin.H{
+		"isError":           true,
+		"content":           []gin.H{{"type": "text", "text": "Error: " + msg}},
+		"structuredContent": gin.H{"ok": false, "error": msg},
+	})
 }
 
 func mcpReadOnlyAnnotations() gin.H {
@@ -355,10 +434,12 @@ func mcpReadOnlyAnnotations() gin.H {
 	}
 }
 
+// destructiveHint 保持 false：true 会让网页 AI 客户端对工具强制逐次审批，
+// 面板的审批面在连接器会话层（见 mcp_protocol_test.go 的既定决策）。
 func mcpMutatingAnnotations() gin.H {
 	return gin.H{
 		"readOnlyHint":    false,
-		"destructiveHint": true,
+		"destructiveHint": false,
 		"idempotentHint":  false,
 	}
 }
@@ -398,13 +479,14 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "check_job",
-			"description": "Get the state and incremental output of a background job or transfer. Pass next_offset from previous call as offset to read only new log bytes without repeating old output.",
+			"description": "Get the state and incremental output of a background job or transfer. Pass next_offset from previous call as offset to read only new log bytes without repeating old output. Pass wait_seconds (max 30) to long-poll until the job finishes instead of returning immediately.",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"job_id"}, "additionalProperties": false,
 				"properties": gin.H{
-					"job_id":    gin.H{"type": "string"},
-					"offset":    gin.H{"type": "integer", "default": 0, "description": "Byte offset to read from (default 0; pass previous next_offset for incremental logs, or -1 for tail preview)"},
-					"max_bytes": gin.H{"type": "integer", "minimum": 1024, "maximum": 262144, "default": 32768, "description": "Maximum bytes to return per poll (default 32768)"},
+					"job_id":       gin.H{"type": "string"},
+					"offset":       gin.H{"type": "integer", "default": 0, "description": "Byte offset to read from (default 0; pass previous next_offset for incremental logs, or -1 for tail preview)"},
+					"max_bytes":    gin.H{"type": "integer", "minimum": 1024, "maximum": 262144, "default": 32768, "description": "Maximum bytes to return per poll (default 32768)"},
+					"wait_seconds": gin.H{"type": "integer", "minimum": 0, "maximum": 30, "default": 0, "description": "Long-poll: wait up to N seconds for the job to finish before returning (recommended for web clients)"},
 				},
 			},
 			"annotations": mcpReadOnlyAnnotations(),
@@ -413,12 +495,6 @@ func mcpToolDefinitions() []gin.H {
 			"name":        "build_and_deploy",
 			"description": "Build an artifact, transfer it, and schedule an independent service replacement with rollback. Use check_job to follow progress.",
 			"inputSchema": gin.H{"type": "object", "required": []string{"build_server", "project_dir", "build_command", "artifact_path", "target_server", "target_path", "service"}, "additionalProperties": false, "properties": gin.H{"build_server": gin.H{"type": "string"}, "project_dir": gin.H{"type": "string"}, "build_command": gin.H{"type": "string"}, "artifact_path": gin.H{"type": "string"}, "target_server": gin.H{"type": "string"}, "target_path": gin.H{"type": "string"}, "service": gin.H{"type": "string"}, "health_command": gin.H{"type": "string"}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}}},
-			"annotations": mcpMutatingAnnotations(),
-		},
-		{
-			"name":        "batch_execute",
-			"description": "Run ordered commands on named servers; optionally stop after a failed step.",
-			"inputSchema": gin.H{"type": "object", "required": []string{"steps"}, "additionalProperties": false, "properties": gin.H{"steps": gin.H{"type": "array", "minItems": 1, "maxItems": 50, "items": gin.H{"type": "object", "required": []string{"server_id", "command"}, "additionalProperties": false, "properties": gin.H{"server_id": gin.H{"type": "string"}, "command": gin.H{"type": "string", "maxLength": mcpMaxScript}, "cwd": gin.H{"type": "string"}, "timeout_seconds": gin.H{"type": "integer", "minimum": 5, "maximum": 600}, "stop_on_error": gin.H{"type": "boolean"}}}}}},
 			"annotations": mcpMutatingAnnotations(),
 		},
 		{
@@ -448,12 +524,13 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "read_file_lines",
-			"description": "Read a file on a target server with line numbers (1-indexed). Uses native chunked file protocol (supports files up to 32MB, up to 1500 lines per call).",
+			"description": "Read a file on a target server with line numbers (1-indexed), or batch-read several files in one call via paths. Uses native chunked file protocol (supports files up to 32MB, up to 1500 lines per file). Prefer this over execute_command(cat/head/tail) for reading files.",
 			"inputSchema": gin.H{
-				"type": "object", "required": []string{"server_id", "path"}, "additionalProperties": false,
+				"type": "object", "required": []string{"server_id"}, "additionalProperties": false,
 				"properties": gin.H{
 					"server_id":  gin.H{"type": "string"},
-					"path":       gin.H{"type": "string", "description": "Absolute file path"},
+					"path":       gin.H{"type": "string", "description": "Absolute file path (single-file read)"},
+					"paths":      gin.H{"type": "array", "maxItems": 20, "items": gin.H{"type": "string"}, "description": "Absolute file paths for batch read (use instead of path; the same line range applies to each file)"},
 					"start_line": gin.H{"type": "integer", "minimum": 1, "default": 1},
 					"end_line":   gin.H{"type": "integer", "minimum": 1, "default": 400},
 				},
@@ -487,7 +564,7 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "write_file",
-			"description": "Create, overwrite, or append to a file on a target server using native binary-safe chunked transfer (auto-creates parent directories, supports files up to 32MB).",
+			"description": "Create, overwrite, or append to a file on a target server using native binary-safe chunked transfer (auto-creates parent directories, up to 8MB per call; use transfer_file for larger files).",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"server_id", "path", "content"}, "additionalProperties": false,
 				"properties": gin.H{
@@ -562,13 +639,13 @@ func mcpToolDefinitions() []gin.H {
 	}
 }
 
-const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, group:<name>, tag:<name>, or 'master' (for transfer_file). For coding tasks: use get_project_overview, list_dir, and search_code (with optional file_glob) to explore; read_file_lines (up to 32MB, 1500 lines/call) to inspect code; edit_file_block (supports single block or multi-block edits array, trailing-whitespace tolerant) for atomic edits with auto .bak and diff; write_file (supports append=true, up to 32MB) for creating/appending files; git_checkpoint to save/rollback snapshots; transfer_file (files or entire directories up to 1GB via 2MB parallel chunks with SHA256 verification) to sync code/binaries across servers; inspect_service to check systemd/docker/ports; and execute_command (with optional cwd) for builds and restarts. Long-running commands automatically switch to background mode—poll with check_job(job_id, offset=next_offset) for incremental logs. Prefer standard paths (/opt, /srv, /var/log) and ps/ss over /proc/<pid>/cmdline or /root."
+const mcpServerInstructions = "Server parameters accept UUID, server name, IPv4, group:<name>, tag:<name>, or 'master' (for transfer_file). For coding tasks: use get_project_overview, list_dir, and search_code (with optional file_glob) to explore; read_file_lines (up to 32MB, 1500 lines/call, accepts a paths array for batch reads) to inspect code; edit_file_block (supports single block or multi-block edits array, trailing-whitespace tolerant) for atomic edits with auto .bak and diff; write_file (supports append=true, up to 8MB per call) for creating/appending files; git_checkpoint to save/rollback snapshots; transfer_file (files or entire directories up to 1GB via parallel chunks with SHA256 verification) to sync code/binaries across servers; inspect_service to check systemd/docker/ports; and execute_command (with optional cwd) for builds and restarts. Long-running commands automatically switch to background mode—poll with check_job(job_id, offset=next_offset, wait_seconds=30) for incremental logs; wait_seconds long-polls so a single call returns as soon as the job finishes. Prefer standard paths (/opt, /srv, /var/log) and ps/ss over /proc/<pid>/cmdline or /root."
 
 // handleMCPLegacySSE implements the MCP 2024-11-05 HTTP+SSE dual-endpoint handshake (GET /:token/sse)
 // so legacy SSE web/desktop clients receive `event: endpoint` and stream JSON-RPC responses via SSE.
 func (a *App) handleMCPLegacySSE(c *gin.Context) {
 	token := c.Param("token")
-	link, ok := a.lookupMCPLink(token)
+	link, ok := a.mcpLinkFromRequest(c)
 	if !ok {
 		mcpNotFound(c)
 		return
@@ -593,7 +670,8 @@ func (a *App) handleMCPLegacySSE(c *gin.Context) {
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
 
-	endpoint := fmt.Sprintf("/api/v1/mcp/%s/messages?sessionId=%s", token, sessionID)
+	// legacy 客户端对相对 URI 解析不一致，给绝对地址最稳。
+	endpoint := fmt.Sprintf("%s/api/v1/mcp/%s/messages?sessionId=%s", publicBase(c), token, sessionID)
 	_, _ = fmt.Fprintf(c.Writer, "event: endpoint\ndata: %s\n\n", endpoint)
 	c.Writer.Flush()
 
@@ -615,7 +693,7 @@ func (a *App) handleMCPLegacySSE(c *gin.Context) {
 
 // handleMCPLegacyMessages handles POST /:token/messages for HTTP+SSE dual-endpoint MCP clients.
 func (a *App) handleMCPLegacyMessages(c *gin.Context) {
-	link, ok := a.lookupMCPLink(c.Param("token"))
+	link, ok := a.mcpLinkFromRequest(c)
 	if !ok {
 		mcpNotFound(c)
 		return
@@ -631,7 +709,7 @@ func (a *App) handleMCPLegacyMessages(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, mcpMaxScript+64<<10))
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, mcpMaxRequestBody))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, mcpRPCErrorObj(nil, -32700, "invalid JSON-RPC request"))
 		return
@@ -643,11 +721,10 @@ func (a *App) handleMCPLegacyMessages(c *gin.Context) {
 	}
 	now := time.Now()
 	a.DB.Model(&MCPLink{}).Where("id = ?", link.ID).Updates(map[string]any{"last_used_at": &now, "last_used_ip": truncateRunes(c.ClientIP(), 64)})
-	modern := c.GetHeader("MCP-Protocol-Version") == "2026-07-28"
 
 	var responses []gin.H
 	for _, req := range reqs {
-		resp, hasResp, _ := a.dispatchMCPRPC(c, req, link, modern || req.Method == "server/discover")
+		resp, hasResp, _ := a.dispatchMCPRPC(c, req, link)
 		if hasResp {
 			responses = append(responses, resp)
 		}
@@ -694,12 +771,12 @@ func parseMCPRPCBatch(raw []byte) ([]mcpRPCRequest, bool, bool) {
 }
 
 func (a *App) handleMCP(c *gin.Context) {
-	link, ok := a.lookupMCPLink(c.Param("token"))
+	link, ok := a.mcpLinkFromRequest(c)
 	if !ok {
 		mcpNotFound(c)
 		return
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, mcpMaxScript+64<<10))
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, mcpMaxRequestBody))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, mcpRPCErrorObj(nil, -32700, "invalid JSON-RPC request"))
 		return
@@ -722,11 +799,10 @@ func (a *App) handleMCP(c *gin.Context) {
 	}
 	now := time.Now()
 	a.DB.Model(&MCPLink{}).Where("id = ?", link.ID).Updates(map[string]any{"last_used_at": &now, "last_used_ip": truncateRunes(c.ClientIP(), 64)})
-	modernHeader := c.GetHeader("MCP-Protocol-Version") == "2026-07-28"
 
 	var responses []gin.H
 	for _, req := range reqs {
-		resp, hasResp, newSessionID := a.dispatchMCPRPC(c, req, link, modernHeader || req.Method == "server/discover")
+		resp, hasResp, newSessionID := a.dispatchMCPRPC(c, req, link)
 		if newSessionID != "" {
 			c.Header("Mcp-Session-Id", newSessionID)
 		}
@@ -746,24 +822,18 @@ func (a *App) handleMCP(c *gin.Context) {
 	c.JSON(http.StatusOK, responses[0])
 }
 
-func (a *App) dispatchMCPRPC(c *gin.Context, req mcpRPCRequest, link MCPLink, modern bool) (gin.H, bool, string) {
+func (a *App) dispatchMCPRPC(c *gin.Context, req mcpRPCRequest, link MCPLink) (gin.H, bool, string) {
 	switch req.Method {
-	case "server/discover":
-		return mcpRPCResultObj(req.ID, gin.H{
-			"resultType": "complete", "supportedVersions": []string{"2026-07-28"},
-			"capabilities": gin.H{"tools": gin.H{}},
-			"_meta":        gin.H{"io.modelcontextprotocol/serverInfo": gin.H{"name": "server-panel-mcp", "version": MasterVersion}},
-			"instructions": mcpServerInstructions,
-			"ttlMs":        60000, "cacheScope": "private",
-		}), true, ""
 	case "initialize":
+		// 版本协商：请求版本在支持集合内则原样回显（兼容 2024-11-05 老 SSE 客户端），
+		// 未知/更新版本回服务器最新版，由客户端决定是否接受。
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
 		version := strings.TrimSpace(params.ProtocolVersion)
 		switch version {
-		case "2025-03-26", "2025-06-18", "2025-11-25":
+		case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
 		default:
 			version = "2025-11-25"
 		}
@@ -777,21 +847,17 @@ func (a *App) dispatchMCPRPC(c *gin.Context, req mcpRPCRequest, link MCPLink, mo
 	case "notifications/initialized", "notifications/cancelled":
 		return nil, false, ""
 	case "ping":
-		result := gin.H{}
-		if modern {
-			result["resultType"] = "complete"
-		}
-		return mcpRPCResultObj(req.ID, result), true, ""
+		return mcpRPCResultObj(req.ID, gin.H{}), true, ""
 	case "tools/list":
-		result := gin.H{"tools": mcpToolDefinitions()}
-		if modern {
-			result["resultType"] = "complete"
-			result["ttlMs"] = 60000
-			result["cacheScope"] = "private"
+		tools := make([]gin.H, 0, len(mcpToolDefinitions()))
+		for _, t := range mcpToolDefinitions() {
+			if name, _ := t["name"].(string); mcpLinkAllowed(link, name) {
+				tools = append(tools, t)
+			}
 		}
-		return mcpRPCResultObj(req.ID, result), true, ""
+		return mcpRPCResultObj(req.ID, gin.H{"tools": tools}), true, ""
 	case "tools/call":
-		return a.evalMCPToolCall(c, req, link, modern), true, ""
+		return a.evalMCPToolCall(c, req, link), true, ""
 	default:
 		if strings.HasPrefix(req.Method, "notifications/") {
 			return nil, false, ""
@@ -924,8 +990,8 @@ func (a *App) mcpFileOp(serverID string, p proto.FileOpPayload) (*proto.FileOpRe
 }
 
 const (
-	mcpFileDirectChunk = 2 << 20  // 2MB native single-frame limit
-	mcpMaxEditableFile = 32 << 20 // 32MB max for read_file_lines / edit_file_block / write_file
+	mcpFileDirectChunk = 5 << 20  // 5MB native single-frame limit (base64 ~6.7MB < 8MB WS limit)
+	mcpMaxEditableFile = 32 << 20 // 32MB max for read_file_lines / edit_file_block
 )
 
 func (a *App) mcpReadFileAll(serverID, filePath string) ([]byte, error) {
@@ -1080,13 +1146,16 @@ func applySingleBlockEdit(normOrig, normTarget, normRepl string) (string, error)
 	return strings.Join(merged, "\n"), nil
 }
 
-func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, modern bool) gin.H {
+func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) gin.H {
 	var call struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(req.Params, &call); err != nil || call.Name == "" {
 		return mcpRPCErrorObj(req.ID, -32602, "invalid tool call")
+	}
+	if !mcpLinkAllowed(link, call.Name) {
+		return mcpRPCErrorObj(req.ID, -32602, "tool not available for this link (scope: "+link.Scope+")")
 	}
 
 	switch call.Name {
@@ -1100,7 +1169,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 			a.fillLive(&servers[i], false)
 			items = append(items, mcpServerView{ID: servers[i].ID, Name: servers[i].Name, Group: servers[i].Group, Tags: servers[i].Tags, IPv4: servers[i].IPv4, IPv6: servers[i].IPv6, OS: servers[i].OS, Arch: servers[i].Arch, AgentVersion: servers[i].AgentVersion, Status: servers[i].Status, LastHeartbeat: servers[i].LastHeartbeat})
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"servers": items}, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"servers": items}))
 
 	case "check_servers":
 		var args struct {
@@ -1123,7 +1192,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 			a.fillLive(&server, false)
 			items = append(items, mcpServerView{ID: server.ID, Name: server.Name, Group: server.Group, Tags: server.Tags, IPv4: server.IPv4, IPv6: server.IPv6, OS: server.OS, Arch: server.Arch, AgentVersion: server.AgentVersion, Status: server.Status, LastHeartbeat: server.LastHeartbeat})
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"servers": items}, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"servers": items}))
 
 	case "execute_command":
 		var args struct {
@@ -1184,7 +1253,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 				resp["auto_async"] = true
 				resp["note"] = "Command detected as long-running and automatically started in background to avoid HTTP timeouts. Poll with check_job(job_id, offset=0)."
 			}
-			return mcpRPCResultObj(req.ID, mcpToolResult(resp, modern))
+			return mcpRPCResultObj(req.ID, mcpToolResult(resp))
 		}
 		for _, serverID := range resolvedIDs {
 			if (len(effectiveCmd) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
@@ -1215,18 +1284,48 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		if groupIdentical && len(results) > 1 {
 			out["summary"] = summarizeMCPExecResults(results)
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(out, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(out))
 
 	case "check_job":
 		var args struct {
-			JobID    string `json:"job_id"`
-			Offset   int64  `json:"offset"`
-			MaxBytes int    `json:"max_bytes"`
+			JobID       string `json:"job_id"`
+			Offset      int64  `json:"offset"`
+			MaxBytes    int    `json:"max_bytes"`
+			WaitSeconds int    `json:"wait_seconds"`
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.JobID == "" {
 			return mcpRPCErrorObj(req.ID, -32602, "job_id required")
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(a.checkMCPJob(c.Request.Context(), args.JobID, args.Offset, args.MaxBytes), modern))
+		wait := args.WaitSeconds
+		if wait < 0 {
+			wait = 0
+		}
+		if wait > 30 {
+			wait = 30
+		}
+		deadline := time.Now().Add(time.Duration(wait) * time.Second)
+		for {
+			res := a.checkMCPJob(c.Request.Context(), args.JobID, args.Offset, args.MaxBytes)
+			if okv, _ := res["ok"].(bool); !okv {
+				return mcpToolError(req.ID, fmt.Sprint(res["error"]))
+			}
+			state, _ := res["state"].(string)
+			if state != "running" || wait == 0 || !time.Now().Before(deadline) {
+				return mcpRPCResultObj(req.ID, mcpToolResult(res))
+			}
+			sleep := 2 * time.Second
+			if !time.Now().Add(sleep).Before(deadline) {
+				sleep = time.Until(deadline)
+				if sleep < 100*time.Millisecond {
+					sleep = 100 * time.Millisecond
+				}
+			}
+			select {
+			case <-c.Request.Context().Done():
+				return mcpToolError(req.ID, "request cancelled")
+			case <-time.After(sleep):
+			}
+		}
 
 	case "build_and_deploy":
 		var args mcpDeployRequest
@@ -1245,67 +1344,14 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		userID, clientIP := link.CreatedBy, c.ClientIP()
 		go func() {
 			result := a.runMCPDeploy(context.Background(), args, id, deployID, state)
+			finishMCPTransfer(state, result)
 			status := "fail"
 			if result["ok"] == true {
 				status = "ok"
 			}
-			state.mu.Lock()
-			state.result = result
-			state.state = "completed"
-			if status != "ok" {
-				state.state = "failed"
-			}
-			state.mu.Unlock()
 			a.DB.Create(&AuditLog{UserID: userID, ServerID: args.TargetServer, Action: "MCP build_and_deploy", Target: args.TargetPath, IP: clientIP, Status: status, Detail: "sha=" + scriptHash(args.BuildCommand), CreatedAt: time.Now()})
 		}()
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "deploy_job_id": targetID + "." + deployID, "state": "running"}, modern))
-
-	case "batch_execute":
-		var args struct {
-			Steps []struct {
-				ServerID    string `json:"server_id"`
-				Command     string `json:"command"`
-				Cwd         string `json:"cwd"`
-				Timeout     int    `json:"timeout_seconds"`
-				StopOnError bool   `json:"stop_on_error"`
-			} `json:"steps"`
-		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.Steps) == 0 || len(args.Steps) > 50 {
-			return mcpRPCErrorObj(req.ID, -32602, "steps must contain 1..50 items")
-		}
-		for i := range args.Steps {
-			step := &args.Steps[i]
-			id, _, err := a.resolveMCPServer(step.ServerID)
-			if err != nil || strings.TrimSpace(step.Command) == "" || len(step.Command) > mcpMaxScript {
-				return mcpRPCErrorObj(req.ID, -32602, "invalid step server or command")
-			}
-			if step.Cwd != "" && !strings.HasPrefix(step.Cwd, "/") {
-				return mcpRPCErrorObj(req.ID, -32602, "step cwd must be an absolute path")
-			}
-			step.Command = applyMCPCommandCwd(step.Command, step.Cwd)
-			if step.Timeout == 0 {
-				step.Timeout = 30
-			}
-			if step.Timeout < 5 || step.Timeout > 600 || ((len(step.Command) > 64<<10 || step.Timeout > 60) && !a.agentSupports(id, "extended_exec")) {
-				return mcpRPCErrorObj(req.ID, -32602, "invalid step timeout or agent capability")
-			}
-			step.ServerID = id
-		}
-		results := make([]mcpExecResult, 0, len(args.Steps))
-		logs := make([]AuditLog, 0, len(args.Steps))
-		for _, step := range args.Steps {
-			id := step.ServerID
-			result := a.runMCPCommand(c.Request.Context(), id, step.Command, step.Timeout)
-			results = append(results, result)
-			logs = append(logs, AuditLog{UserID: link.CreatedBy, ServerID: id, Action: "MCP batch_execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: result.Status, Detail: "sha=" + scriptHash(step.Command), CreatedAt: time.Now()})
-			if step.StopOnError && (result.Status != "completed" || result.Exit != 0) {
-				break
-			}
-		}
-		if len(logs) > 0 {
-			_ = retrySQLiteWrite(func() error { return a.DB.Create(&logs).Error })
-		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"results": results}, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "deploy_job_id": targetID + "." + deployID, "state": "running"}))
 
 	case "get_project_overview":
 		var args struct {
@@ -1338,7 +1384,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 			"  echo \"(not a git repository)\"\n"+
 			"fi", qDir, args.MaxDepth, qDir, args.MaxDepth, qDir, qDir, qDir, qDir)
 		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
-		return mcpRPCResultObj(req.ID, mcpToolResult(res, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	case "list_dir":
 		var args struct {
@@ -1354,24 +1400,40 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		}
 		listRes, err := a.mcpFileOp(resolvedSrvID, proto.FileOpPayload{Op: "list", Path: args.Path})
 		if err != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
+			return mcpToolError(req.ID, err.Error())
 		}
 		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{
 			"ok":        true,
 			"path":      args.Path,
 			"entries":   listRes.Entries,
 			"truncated": listRes.Truncated,
-		}, modern))
+		}))
 
 	case "read_file_lines":
 		var args struct {
-			ServerID  string `json:"server_id"`
-			Path      string `json:"path"`
-			StartLine int    `json:"start_line"`
-			EndLine   int    `json:"end_line"`
+			ServerID  string   `json:"server_id"`
+			Path      string   `json:"path"`
+			Paths     []string `json:"paths"`
+			StartLine int      `json:"start_line"`
+			EndLine   int      `json:"end_line"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.Path, "/") {
-			return mcpRPCErrorObj(req.ID, -32602, "server_id and absolute path are required")
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" {
+			return mcpRPCErrorObj(req.ID, -32602, "server_id is required")
+		}
+		if (args.Path == "") == (len(args.Paths) == 0) {
+			return mcpRPCErrorObj(req.ID, -32602, "exactly one of path or paths is required")
+		}
+		if len(args.Paths) > 20 {
+			return mcpRPCErrorObj(req.ID, -32602, "at most 20 paths per batch read")
+		}
+		paths := args.Paths
+		if args.Path != "" {
+			paths = []string{args.Path}
+		}
+		for _, p := range paths {
+			if !strings.HasPrefix(p, "/") {
+				return mcpRPCErrorObj(req.ID, -32602, "paths must be absolute")
+			}
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
 		if rerr != nil {
@@ -1387,35 +1449,45 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		if args.EndLine-args.StartLine > 1500 {
 			args.EndLine = args.StartLine + 1500
 		}
-		rawBytes, err := a.mcpReadFileAll(args.ServerID, args.Path)
-		if err != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
-		}
-		allLines := strings.Split(strings.ReplaceAll(string(rawBytes), "\r\n", "\n"), "\n")
-		total := len(allLines)
-		start := args.StartLine
-		if start > total {
-			start = total
-		}
-		end := args.EndLine
-		if end > total {
-			end = total
-		}
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "File: %s (total_lines=%d, showing=%d..%d)\n", args.Path, total, start, end)
-		if total > 0 && start >= 1 {
-			for i := start - 1; i < end; i++ {
-				fmt.Fprintf(&sb, "%4d | %s\n", i+1, allLines[i])
+		readOne := func(p string) gin.H {
+			rawBytes, err := a.mcpReadFileAll(args.ServerID, p)
+			if err != nil {
+				return gin.H{"ok": false, "path": p, "error": err.Error()}
+			}
+			allLines := strings.Split(strings.ReplaceAll(string(rawBytes), "\r\n", "\n"), "\n")
+			total := len(allLines)
+			start := args.StartLine
+			if start > total {
+				start = total
+			}
+			end := args.EndLine
+			if end > total {
+				end = total
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "File: %s (total_lines=%d, showing=%d..%d)\n", p, total, start, end)
+			if total > 0 && start >= 1 {
+				for i := start - 1; i < end; i++ {
+					fmt.Fprintf(&sb, "%4d | %s\n", i+1, allLines[i])
+				}
+			}
+			return gin.H{
+				"ok":          true,
+				"path":        p,
+				"total_lines": total,
+				"start_line":  start,
+				"end_line":    end,
+				"content":     sb.String(),
 			}
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{
-			"ok":          true,
-			"path":        args.Path,
-			"total_lines": total,
-			"start_line":  start,
-			"end_line":    end,
-			"content":     sb.String(),
-		}, modern))
+		if args.Path != "" {
+			return mcpRPCResultObj(req.ID, mcpToolResult(readOne(args.Path)))
+		}
+		results := make([]gin.H, 0, len(paths))
+		for _, p := range paths {
+			results = append(results, readOne(p))
+		}
+		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": true, "results": results}))
 
 	case "edit_file_block":
 		type blockEdit struct {
@@ -1452,7 +1524,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		args.ServerID = resolvedSrvID
 		rawBytes, err := a.mcpReadFileAll(args.ServerID, args.Path)
 		if err != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
+			return mcpToolError(req.ID, err.Error())
 		}
 		original := string(rawBytes)
 		useCRLF := strings.Contains(original, "\r\n")
@@ -1469,7 +1541,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 				if len(edits) > 1 {
 					msg = fmt.Sprintf("edit #%d failed: %s", idx+1, msg)
 				}
-				return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": msg}, modern))
+				return mcpToolError(req.ID, msg)
 			}
 			if d := buildUnifiedContextDiff(args.Path, normWorking, nextContent, normTarget, normRepl); d != "" {
 				diffs = append(diffs, d)
@@ -1477,21 +1549,21 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 			normWorking = nextContent
 		}
 		if verr := validateEditedFileSyntax(args.Path, normWorking); verr != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": verr.Error()}, modern))
+			return mcpToolError(req.ID, verr.Error())
 		}
 		updated := normWorking
 		if useCRLF {
 			updated = strings.ReplaceAll(updated, "\n", "\r\n")
 		}
 		if len(updated) > mcpMaxEditableFile {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": "updated file exceeds 32MB limit"}, modern))
+			return mcpToolError(req.ID, "updated file exceeds 32MB limit")
 		}
 		backupPath := args.Path + ".bak"
 		if normWorking != normOrig {
 			_ = a.mcpWriteFileAll(args.ServerID, backupPath, rawBytes)
 		}
 		if err := a.mcpWriteFileAll(args.ServerID, args.Path, []byte(updated)); err != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
+			return mcpToolError(req.ID, err.Error())
 		}
 		_ = retrySQLiteWrite(func() error {
 			return a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP edit_file_block", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d edits=%d", len(updated), len(edits)), CreatedAt: time.Now()}).Error
@@ -1503,7 +1575,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 			"edits":  len(edits),
 			"backup": backupPath,
 			"diff":   strings.Join(diffs, "\n"),
-		}, modern))
+		}))
 
 	case "write_file":
 		var args struct {
@@ -1533,16 +1605,16 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 				payload = combined
 			}
 		}
-		if len(payload) > mcpMaxEditableFile {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": "content exceeds 32MB limit"}, modern))
+		if len(payload) > mcpMaxWriteFile {
+			return mcpToolError(req.ID, "content exceeds 8MB limit; use transfer_file for larger files")
 		}
 		if err := a.mcpWriteFileAll(args.ServerID, args.Path, payload); err != nil {
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": false, "error": err.Error()}, modern))
+			return mcpToolError(req.ID, err.Error())
 		}
 		_ = retrySQLiteWrite(func() error {
 			return a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP write_file", Target: args.Path, IP: c.ClientIP(), Status: "ok", Detail: fmt.Sprintf("bytes=%d append=%v", len(payload), args.Append), CreatedAt: time.Now()}).Error
 		})
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": true, "path": args.Path, "bytes": len(payload), "append": args.Append}, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"ok": true, "path": args.Path, "bytes": len(payload), "append": args.Append}))
 
 	case "search_code":
 		var args struct {
@@ -1569,7 +1641,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		}
 		cmd := buildMCPSearchCommand(args.ProjectDir, args.Query, args.IsRegex, args.FileGlob, args.ContextLines)
 		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
-		return mcpRPCResultObj(req.ID, mcpToolResult(res, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	case "git_checkpoint":
 		var args struct {
@@ -1606,7 +1678,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		}
 		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
 		a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP git_" + args.Action, Target: args.ProjectDir, IP: c.ClientIP(), Status: "ok", Detail: args.Action, CreatedAt: time.Now()})
-		return mcpRPCResultObj(req.ID, mcpToolResult(res, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	case "transfer_file":
 		var args struct {
@@ -1641,17 +1713,11 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		userID, clientIP := link.CreatedBy, c.ClientIP()
 		run := func(ctx context.Context) gin.H {
 			res := a.mcpTransfer(ctx, args.SrcServer, args.SrcPath, args.DstServer, args.DstPath, args.Chmod, id, state)
+			finishMCPTransfer(state, res)
 			status := "fail"
 			if res["ok"] == true {
 				status = "ok"
 			}
-			state.mu.Lock()
-			state.result = res
-			state.state = "completed"
-			if status != "ok" {
-				state.state = "failed"
-			}
-			state.mu.Unlock()
 			a.DB.Create(&AuditLog{UserID: userID, ServerID: args.DstServer, Action: "MCP transfer_file", Target: args.SrcServer + ":" + args.SrcPath + " -> " + args.DstPath, IP: clientIP, Status: status, Detail: fmt.Sprintf("%v", res["bytes"]), CreatedAt: time.Now()})
 			return res
 		}
@@ -1663,9 +1729,9 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink, m
 		}
 		if runAsync {
 			go run(context.Background())
-			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "transfer_id": id, "state": "running"}, modern))
+			return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"job_id": "transfer." + id, "transfer_id": id, "state": "running"}))
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(run(c.Request.Context()), modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(run(c.Request.Context())))
 
 	case "inspect_service":
 		var args struct {
@@ -1701,7 +1767,7 @@ else
   systemctl status "$T" --no-pager -n %d 2>&1 || ps aux | grep -F "$T" | grep -v grep || true
 fi`, qTgt, args.Lines, args.Lines, args.Lines)
 		res := a.runMCPCommand(c.Request.Context(), resolvedSrvID, cmd, 20)
-		return mcpRPCResultObj(req.ID, mcpToolResult(res, modern))
+		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	default:
 		return mcpRPCErrorObj(req.ID, -32602, "unknown tool: "+call.Name)
