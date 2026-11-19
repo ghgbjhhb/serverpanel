@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -45,13 +46,25 @@ func New(cfg Config) *Agent {
 
 // Run main loop with backoff reconnect.
 // 退避带 ±50% 抖动：Master 重启后所有 Agent 不会同一秒窗口集中回连。
-func (a *Agent) Run() {
+func (a *Agent) Run() { a.RunContext(context.Background()) }
+
+// RunContext stops reconnecting and closes an active connection when cancelled.
+func (a *Agent) RunContext(ctx context.Context) {
 	backoff := 3 * time.Second
-	for {
-		if err := a.once(); err != nil {
+	for ctx.Err() == nil {
+		if err := a.once(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			wait := backoff/2 + time.Duration(rand.Int63n(int64(backoff)+1))
 			log.Printf("agent: connection error: %v (retry in %s)", err, wait.Round(time.Millisecond))
-			time.Sleep(wait)
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 			if backoff < 20*time.Second {
 				backoff *= 2
 			}
@@ -64,7 +77,7 @@ func (a *Agent) Run() {
 // dialer 拨号带握手超时：对端半死时快速失败，不再无限等待。
 var dialer = websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 
-func (a *Agent) dial() (*websocket.Conn, error) {
+func (a *Agent) dial(ctx context.Context) (*websocket.Conn, error) {
 	u, err := url.Parse(a.cfg.Master)
 	if err != nil {
 		return nil, err
@@ -77,23 +90,27 @@ func (a *Agent) dial() (*websocket.Conn, error) {
 	// 服务端同时兼容 query（agent_ws.go），供旧版本滚动升级。
 	wsURL := scheme + "://" + u.Host + "/ws/agent?server_id=" + url.QueryEscape(a.cfg.ServerID)
 	header := map[string][]string{"X-Agent-Token": {a.cfg.Token}}
-	c, _, err := dialer.Dial(wsURL, header)
+	c, _, err := dialer.DialContext(ctx, wsURL, header)
 	return c, err
 }
 
-func (a *Agent) once() error {
-	conn, err := a.dial()
+func (a *Agent) once(ctx context.Context) error {
+	conn, err := a.dial(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	w := newWS(conn)
+	defer closeAllSessions()
+	defer cancelExecStreams()
 
 	hi := HostInfo()
 	FillIPs(&hi)
 	reg, _ := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
-		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: []string{"extended_exec", "chunked_files"}},
+		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: agentFeatures()},
 	})
 	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err
@@ -144,18 +161,18 @@ func (a *Agent) once() error {
 				return err
 			}
 			// A dial/register write alone is not a health acknowledgement.
-		// 升级成功确认：放到 goroutine 跑——它持包级 upgradeMu，若在主循环里
-		// 同步调用会阻塞 ping ticker，导致 >80s 的升级被判"断连回滚"。
-		if !healthMarked.Load() && UpgradeTransportAllowed(a.cfg.Master) && receivedPong.Load() && time.Since(connectedAt) >= 30*time.Second && healthPending.CompareAndSwap(false, true) {
-			go func() {
-				defer healthPending.Store(false)
-				if err := MarkUpgradeHealthy(); err != nil {
-					log.Printf("agent: upgrade health acknowledgement: %v", err)
-				} else {
-					healthMarked.Store(true)
-				}
-			}()
-		}
+			// 升级成功确认：放到 goroutine 跑——它持包级 upgradeMu，若在主循环里
+			// 同步调用会阻塞 ping ticker，导致 >80s 的升级被判"断连回滚"。
+			if !healthMarked.Load() && UpgradeTransportAllowed(a.cfg.Master) && receivedPong.Load() && time.Since(connectedAt) >= 30*time.Second && healthPending.CompareAndSwap(false, true) {
+				go func() {
+					defer healthPending.Store(false)
+					if err := MarkUpgradeHealthy(); err != nil {
+						log.Printf("agent: upgrade health acknowledgement: %v", err)
+					} else {
+						healthMarked.Store(true)
+					}
+				}()
+			}
 		case <-ping.C:
 			if err := w.write(websocket.PingMessage, nil); err != nil {
 				return err
@@ -316,6 +333,12 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 				err = a.applyProbeTargets(p.Targets)
 			}
 			replyApply(w, a.cfg.ServerID, "network_probes", err)
+		case proto.CmdWindowsServiceControl:
+			var p proto.WindowsServiceControlPayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				p = proto.WindowsServiceControlPayload{}
+			}
+			handleWindowsServiceControl(w, a.cfg.ServerID, env.TraceID, p)
 		case proto.CmdFileOp:
 			var p proto.FileOpPayload
 			_ = json.Unmarshal(env.Payload, &p)

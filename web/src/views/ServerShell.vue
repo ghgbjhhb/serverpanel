@@ -28,7 +28,9 @@
     <div class="tabs" role="tablist">
       <button v-for="t in tabs" :key="t.to" class="tab" role="tab" :aria-selected="on(t.to)" :class="{ on: on(t.to) }" @click="$router.push(t.to)">{{ t.label }}</button>
     </div>
-    <router-view v-slot="{ Component }">
+    <div v-if="!s" class="card"><el-empty description="正在读取服务器信息…" /></div>
+    <div v-else-if="unsupportedPage" class="card"><el-alert title="该节点当前不支持此功能" type="info" :closable="false" /></div>
+    <router-view v-else v-slot="{ Component }">
       <keep-alive include="ServerTerminal" :max="6">
         <component :is="Component" :key="paneKey" />
       </keep-alive>
@@ -42,6 +44,7 @@ import { ArrowLeft } from "lucide-vue-next";
 import { ago } from "../api";
 import { useServer, useServers } from "../composables/useServers";
 import StatusBanner from "../components/StatusBanner.vue";
+import { isWindows, supportsEventLog, supportsTerminal } from "../utils/nodePlatform";
 const route = useRoute();
 const router = useRouter();
 const { server: s } = useServer(() => route.params.id as string);
@@ -54,17 +57,25 @@ const paneKey = computed(() => {
 });
 const tabs = computed(() => {
   const base = `/servers/${id.value}`;
+  const windows = isWindows(s.value);
   return [
     { label: "概览", to: base },
-    { label: "终端", to: base + "/terminal" },
-    { label: "防火墙", to: base + "/firewall" },
-    { label: "端口转发", to: base + "/realm" },
-    { label: "容器", to: base + "/containers" },
-    { label: "日志", to: base + "/logs" },
+    ...(s.value && supportsTerminal(s.value) ? [{ label: "终端", to: base + "/terminal" }] : []),
+    ...(!windows ? [
+      { label: "防火墙", to: base + "/firewall" },
+      { label: "端口转发", to: base + "/realm" },
+      { label: "容器", to: base + "/containers" },
+    ] : []),
+    ...(!windows || supportsEventLog(s.value) ? [{ label: "日志", to: base + "/logs" }] : []),
     { label: "文件", to: base + "/files" },
     { label: "管理", to: base + "/manage" }
   ];
 });
+const unsupportedPage = computed(() => !!s.value && (
+  (route.path === `/servers/${id.value}/terminal` && !supportsTerminal(s.value)) ||
+  (isWindows(s.value) && ["firewall", "realm", "containers"].some(part => route.path === `/servers/${id.value}/${part}`)) ||
+  (isWindows(s.value) && !supportsEventLog(s.value) && route.path === `/servers/${id.value}/logs`)
+));
 const applyFailed = computed(() => !!s.value?.last_apply && /fail|error/i.test(s.value.last_apply));
 function on(to: string) {
   const p = route.path.replace(/\/$/, "");

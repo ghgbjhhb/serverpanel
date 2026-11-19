@@ -12,14 +12,15 @@
         </el-form>
       </div>
 
-      <div class="card" style="margin-top:16px">
+      <div v-if="!isWindows(s) || (s.capabilities?.['service_watch.windows.v1'] && s.capabilities?.['cert_watch.v1'])" class="card" style="margin-top:16px">
         <h3>监控清单（服务 / 证书）</h3>
         <el-form label-width="84px">
           <el-form-item label="监控服务">
             <el-select v-model="wl.services" multiple filterable allow-create default-first-option
-              placeholder="输入 systemd 服务名回车（如 nginx）" style="width:100%">
+              :placeholder="isWindows(s) ? '输入 Windows 服务键名回车（如 Spooler）' : '输入 systemd 服务名回车（如 nginx）'" style="width:100%">
               <el-option v-for="x in serviceSuggestions" :key="x" :label="x" :value="x" />
             </el-select>
+            <div v-if="isWindows(s)" class="muted" style="margin-top:6px;width:100%">填写服务键名（不是显示名称）；当前支持字母、数字和 . _ @ : -。</div>
             <div class="muted" style="margin-top:6px;width:100%">
               <template v-if="serviceStatuses.length">
                 <span v-for="x in serviceStatuses" :key="x.name" class="svc" :class="x.state">{{ x.name }} · {{ x.state === 'active' ? '运行' : x.state === 'unknown' ? '未知' : '停止' }}</span>
@@ -53,10 +54,10 @@
           <div class="ainfo-row"><span>Agent 版本</span><span class="mono">{{ s.agent_version || "—" }}</span></div>
           <div class="ainfo-row"><span>最近下发</span><span class="muted">{{ s.last_apply || "—" }}</span></div>
         </div>
-        <p class="muted autoup-tip">自动升级已启用：检测到旧版本时后台自动分批推流更新。</p>
+        <p v-if="!isWindows(s)" class="muted autoup-tip">自动升级已启用：检测到旧版本时后台自动分批推流更新。</p>
         <div class="agent-ops">
-          <el-button :disabled="s.status !== 'online' || !!busy" @click="restart">重启 Agent</el-button>
-          <el-button :disabled="s.status !== 'online' || !!busy" @click="upgrade">手动立即升级</el-button>
+          <el-button v-if="!isWindows(s)" :disabled="s.status !== 'online' || !!busy" @click="restart">重启 Agent</el-button>
+          <el-button v-if="!isWindows(s)" :disabled="s.status !== 'online' || !!busy" @click="upgrade">手动立即升级</el-button>
         </div>
       </div>
 
@@ -68,7 +69,7 @@
       <div class="card danger-card" style="margin-top:16px">
         <h3>危险区域</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <el-button type="warning" plain :disabled="s.status !== 'online' || !!busy" @click="rebootHost">重启服务器 (Reboot)</el-button>
+          <el-button v-if="!isWindows(s)" type="warning" plain :disabled="s.status !== 'online' || !!busy" @click="rebootHost">重启服务器 (Reboot)</el-button>
           <el-button type="danger" plain @click="remove">从面板移除此机器</el-button>
         </div>
       </div>
@@ -83,6 +84,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, errMsg, type Server } from "../api";
 import TokenManager from "../components/TokenManager.vue";
 import { runExecAndWait } from "../utils/installScripts";
+import { isWindows } from "../utils/nodePlatform";
 const route = useRoute();
 const router = useRouter();
 const s = ref<Server | null>(null);
@@ -199,8 +201,10 @@ async function remove() {
   } finally { busy.value = ""; }
 }
 
-// 监控清单：服务（systemd is-active）+ 站点证书（TLS 到期探测）。
-const serviceSuggestions = ["nginx", "docker", "sshd", "frps", "frpc", "realm", "xray", "gost", "1panel", "mysql", "redis", "postgres"];
+// 按节点平台展示服务键名；证书监控使用相同的 TLS 探测。
+const serviceSuggestions = computed(() => isWindows(s.value)
+  ? ["Spooler", "W32Time", "Dnscache", "WinRM"]
+  : ["nginx", "docker", "sshd", "frps", "frpc", "realm", "xray", "gost", "1panel", "mysql", "redis", "postgres"]);
 const wl = ref<{ services: string[]; certs: string[] }>({ services: [], certs: [] });
 const wlBusy = ref(false);
 const wlLoaded = ref(false);

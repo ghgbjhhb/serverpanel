@@ -31,10 +31,10 @@
         </el-button>
       </div>
       <div class="batch-actions">
-        <el-button type="success" size="small" @click="openBatchExecDialog">
+        <el-button v-if="!selectedServers.some(isWindows)" type="success" size="small" @click="openBatchExecDialog">
           <Play :size="14" style="margin-right: 4px" />批量命令执行
         </el-button>
-        <el-button type="primary" size="small" @click="openBatchShareDialog">
+        <el-button v-if="!selectedServers.some(isWindows)" type="primary" size="small" @click="openBatchShareDialog">
           <Terminal :size="14" style="margin-right: 4px" />批量导出 AI 终端链接
         </el-button>
         <el-button size="small" @click="openBatchGroupDialog">
@@ -95,7 +95,7 @@
       </el-table-column>
       <el-table-column label="操作" width="180" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="row.status === 'online'" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
+          <el-button v-if="row.status === 'online' && supportsTerminal(row)" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
           <el-button v-if="row.status === 'online'" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/files`)">文件</el-button>
           <el-button link type="info" size="small" @click.stop="$router.push(`/servers/${row.id}`)">详情</el-button>
           <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
@@ -130,10 +130,16 @@
 
   <!-- 一键接入命令展示弹窗 -->
   <el-dialog v-model="show" title="一键接入命令" width="560px">
-    <p class="muted">去目标机以 root 执行：</p>
+    <p class="muted">Linux：在目标机以 root 执行：</p>
     <el-input v-model="cmd" type="textarea" :rows="3" readonly />
+    <el-button size="small" @click="copyStr(cmd)">复制 Linux 命令</el-button>
+    <p class="muted">Windows：以管理员身份打开 PowerShell 并执行：</p>
+    <template v-if="windowsCmd">
+      <el-input v-model="windowsCmd" type="textarea" :rows="3" readonly />
+      <el-button size="small" @click="copyStr(windowsCmd)">复制 Windows 命令</el-button>
+    </template>
+    <el-alert v-else title="当前主控未提供 Windows 安装命令，请升级主控后获取。" type="info" :closable="false" />
     <template #footer>
-      <el-button @click="copy">复制命令</el-button>
       <el-button type="primary" :disabled="!newId" @click="enter">进入这台</el-button>
     </template>
   </el-dialog>
@@ -645,12 +651,14 @@ import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServers } from "../composables/useServers";
 import { resolveSelectedServers, retainSelectedIds } from "../utils/serverSelection";
+import { isWindows, supportsTerminal } from "../utils/nodePlatform";
 
 const router = useRouter();
 const { servers, refresh, failed } = useServers();
 const loading = ref(false);
 const show = ref(false);
 const cmd = ref("");
+const windowsCmd = ref("");
 const newId = ref("");
 const adding = ref(false);
 const filt = ref("");
@@ -1363,7 +1371,7 @@ const groupOptions = computed(() => {
 });
 
 function isOutdated(row: Server): boolean {
-  if (!masterVer.value || !row.agent_version || row.status !== "online") return false;
+  if (isWindows(row) || !masterVer.value || !row.agent_version || row.status !== "online") return false;
   const parse = (v: string) => v.split(".").map(n => parseInt(n) || 0);
   const a = parse(row.agent_version);
   const m = parse(masterVer.value);
@@ -1450,7 +1458,8 @@ async function confirmAdd() {
   try {
     const name = form.value.name.trim() || nameHint.value;
     const { data } = await api.post("/servers", { name, group: form.value.group });
-    cmd.value = data.install_cmd;
+    cmd.value = typeof data.install_cmd === "string" ? data.install_cmd : "";
+    windowsCmd.value = typeof data.install_cmd_windows === "string" ? data.install_cmd_windows : "";
     newId.value = data.server?.id || "";
     showAdd.value = false;
     show.value = true;
@@ -1500,11 +1509,6 @@ async function confirmRename() {
   } finally {
     renBusy.value = false;
   }
-}
-
-async function copy() {
-  if (await copyText(cmd.value)) ElMessage.success("已复制");
-  else ElMessage.warning("复制失败，请手动选择复制");
 }
 
 function enter() {

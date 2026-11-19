@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gorilla/websocket"
@@ -61,8 +62,11 @@ func ValidateLogsSource(source, service, path string) error {
 		if base == "" || !logsNameAllow.MatchString(base) {
 			return errors.New("invalid log file name")
 		}
+	case "eventlog":
+		_, err := validateWindowsEventQuery(WindowsEventQuery{Channel: service})
+		return err
 	default:
-		return errors.New("source must be journal or file")
+		return errors.New("source must be journal, file, or eventlog")
 	}
 	return nil
 }
@@ -162,6 +166,28 @@ func startLogStream(w *wsConn, serverID string, p proto.FetchLogsPayload) {
 	}
 	if err := ValidateLogsSource(p.Source, p.Service, p.Path); err != nil {
 		stop(err.Error())
+		return
+	}
+	if p.Source == "eventlog" {
+		snapshot, err := QueryWindowsEvents(ctx, WindowsEventQuery{Channel: p.Service, Lines: p.Lines, Follow: p.Follow})
+		if err != nil {
+			stop(err.Error())
+			return
+		}
+		for text := snapshot.XML; len(text) > 0; {
+			if ctx.Err() != nil {
+				return
+			}
+			end := len(text)
+			if end > logsChunkSize {
+				end = logsChunkSize
+				for end > 0 && !utf8.RuneStart(text[end]) {
+					end--
+				}
+			}
+			sendLogChunk(w, serverID, p.Session, text[:end], "", false)
+			text = text[end:]
+		}
 		return
 	}
 	if p.Source == "file" {

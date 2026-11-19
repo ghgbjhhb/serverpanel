@@ -89,6 +89,9 @@ func (m *Module) create(c *gin.Context) {
 		in.Name = fmt.Sprintf("p-%d", in.LocalPort)
 	}
 	in.Status = "unknown"
+	if !modules.RequireServerCapability(c, in.ServerID, "frp.linux.v1") {
+		return
+	}
 	if err := m.db.Create(&in).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
@@ -122,6 +125,9 @@ func (m *Module) update(c *gin.Context) {
 	if p.Type == "" {
 		p.Type = "tcp"
 	}
+	if !modules.RequireServerCapability(c, p.ServerID, "frp.linux.v1") {
+		return
+	}
 	if err := m.db.Save(&p).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
@@ -136,6 +142,9 @@ func (m *Module) remove(c *gin.Context) {
 	var p Proxy
 	if err := m.db.First(&p, c.Param("id")).Error; err != nil {
 		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	if !modules.RequireServerCapability(c, p.ServerID, "frp.linux.v1") {
 		return
 	}
 	m.db.Delete(&p)
@@ -176,6 +185,9 @@ func (m *Module) check(c *gin.Context) {
 }
 
 func (m *Module) pushOne(c *gin.Context) {
+	if !modules.RequireServerCapability(c, c.Param("serverID"), "frp.linux.v1") {
+		return
+	}
 	m.pushServer(c.Param("serverID"))
 	c.JSON(200, gin.H{"ok": true})
 }
@@ -371,7 +383,8 @@ func validateSubdomain(s string) error {
 	return nil
 }
 
-func splitAddr(addr string) (string, int) {	addr = strings.TrimSpace(addr)
+func splitAddr(addr string) (string, int) {
+	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return "127.0.0.1", 7000
 	}

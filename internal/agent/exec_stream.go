@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,16 @@ var (
 	execStreamsMu sync.Mutex
 	execStreams   = map[string]*execStream{}
 )
+
+func cancelExecStreams() {
+	execStreamsMu.Lock()
+	old := execStreams
+	execStreams = map[string]*execStream{}
+	execStreamsMu.Unlock()
+	for _, stream := range old {
+		stream.cancel()
+	}
+}
 
 func sendExecChunk(w *wsConn, serverID string, p proto.ExecChunkPayload) {
 	b, _ := json.Marshal(proto.Envelope{
@@ -211,7 +222,12 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
 	cmd.Env = scrubExecEnv()
-	cmd.Dir = "/"
+	cmd.Cancel = func() error { killExecGroup(cmd); return nil }
+	if runtime.GOOS != "windows" {
+		cmd.Dir = "/"
+	} else if root := os.Getenv("SystemRoot"); root != "" {
+		cmd.Dir = root
+	}
 	if err := cmd.Start(); err != nil {
 		pr.Close()
 		pw.Close()
@@ -220,10 +236,7 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 		sendExecDone(w, serverID, proto.ExecChunkPayload{Session: p.Session, Exit: -1, Err: "exec start failed: " + err.Error()})
 		return
 	}
-	// 取消/超时杀整组；Wait 返回后关写端，读端排空即 EOF（无自持写端泄漏）。
-	// 注意 Windows 只杀单进程：孙进程会继承管道写端（>nul 只换 1/2 号 fd，
-	// 继承句柄照样在孙进程手里），读端 EOF 会被拖到孙进程退出；下方的
-	// 孤儿宽限专门兜这个底（Linux 进程组 kill 无此问题）。
+	// 取消/超时时终止进程树；若孤儿继承管道，读端仍受宽限期约束。
 	// waitCh 传 Wait 结果（主流程消费），waitDone 只做死亡通知（watchdog 消费）：
 	// 两者分离，一个值绝不能有两个 consumer。
 	waitCh := make(chan error, 1)
@@ -232,10 +245,6 @@ func startExecStream(w *wsConn, serverID string, p proto.ExecStreamPayload) {
 		waitCh <- cmd.Wait()
 		pw.Close()
 		close(waitDone)
-	}()
-	go func() {
-		<-ctx.Done()
-		killExecGroup(cmd)
 	}()
 	// 孤儿宽限：进程已死 2s 后仍不到 EOF（孙进程占着管道），强制关读端收尾，
 	// 避免无止境等一个与本次执行无关的孤儿。正常 EOF 毫秒级到，此处无感。

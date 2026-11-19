@@ -6,18 +6,18 @@ import "time"
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.2"
+	AgentVersion    = "0.8.4"
 )
 
 // Agent -> Master message types.
 const (
-	MsgRegister   = "register"
-	MsgHeartbeat  = "heartbeat"
-	MsgMetrics    = "metrics"
+	MsgRegister     = "register"
+	MsgHeartbeat    = "heartbeat"
+	MsgMetrics      = "metrics"
 	MsgNetworkProbe = "network_probe"
-	MsgExecResult = "exec_result"
-	MsgLogChunk   = "log_chunk"
-	MsgTerminal   = "terminal"
+	MsgExecResult   = "exec_result"
+	MsgLogChunk     = "log_chunk"
+	MsgTerminal     = "terminal"
 	// MsgExecChunk 流式命令输出块（share 链接 SSE 实时返回，0.6.0+）：
 	// Agent 边跑边发，Done=true 为最后一块（Exit 为进程退出码）。
 	MsgExecChunk   = "exec_chunk"
@@ -26,6 +26,8 @@ const (
 	MsgDockerViewResult = "docker_view_result"
 	// MsgFileOpResult 文件管理操作回执（0.5.0+，经 trace rendezvous）。
 	MsgFileOpResult = "file_op_result"
+	// MsgWindowsServiceResult is the receipt for an explicit SCM control request.
+	MsgWindowsServiceResult = "windows_service_result"
 )
 
 // Master -> Agent command types.
@@ -50,11 +52,26 @@ const (
 	// CmdFileOp 文件管理操作（0.5.0+）：list/read/write/mkdir/rename/delete，
 	// 经 trace rendezvous 回传，单文件内容上限 2MB（base64 传输）。
 	CmdFileOp = "file_op"
+	// CmdWindowsServiceControl operates an explicitly named Windows service.
+	CmdWindowsServiceControl = "windows_service_control"
 	// CmdExecStream 流式执行一次命令（0.6.0+，share 临时链接用）：
 	// 与 CmdExec 同语义（Agent 身份执行，多为 root），区别是 Agent 边跑边按
 	// session 回传 MsgExecChunk，Master 以 SSE 实时转给 HTTP 调用方。
 	CmdExecStream = "exec_stream"
 )
+
+// WindowsServiceControlPayload is a confirmed Windows SCM operation.
+type WindowsServiceControlPayload struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
+}
+
+// WindowsServiceControlResult reports whether SCM accepted the request; it
+// does not guarantee that the service has reached its target state.
+type WindowsServiceControlResult struct {
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
 
 // FileOpPayload 文件管理操作请求（Master -> Agent）。Path/Path2 均须绝对路径。
 type FileOpPayload struct {
@@ -96,7 +113,7 @@ type FileOpResultPayload struct {
 // follow=true 时持续跟随（journalctl -f / tail -F），false 只拉 backlog。
 type FetchLogsPayload struct {
 	Session string `json:"session"`
-	Op      string `json:"op"` // start | stop
+	Op      string `json:"op"`               // start | stop
 	Source  string `json:"source,omitempty"` // journal | file
 	Service string `json:"service,omitempty"`
 	Path    string `json:"path,omitempty"`
@@ -175,15 +192,15 @@ type HostInfo struct {
 
 // MetricsPayload periodic sample (default 15s, configurable).
 type MetricsPayload struct {
-	CPUUsage      float64           `json:"cpu_usage"`
-	Load1         float64           `json:"load1"`
-	Load5         float64           `json:"load5"`
-	Load15        float64           `json:"load15"`
-	MemUsed       uint64            `json:"mem_used"`
-	MemTotal      uint64            `json:"mem_total"`
-	MemAvail      uint64            `json:"mem_avail"`
-	SwapUsed      uint64            `json:"swap_used"`
-	Disks         []DiskStat        `json:"disks"`
+	CPUUsage       float64           `json:"cpu_usage"`
+	Load1          float64           `json:"load1"`
+	Load5          float64           `json:"load5"`
+	Load15         float64           `json:"load15"`
+	MemUsed        uint64            `json:"mem_used"`
+	MemTotal       uint64            `json:"mem_total"`
+	MemAvail       uint64            `json:"mem_avail"`
+	SwapUsed       uint64            `json:"swap_used"`
+	Disks          []DiskStat        `json:"disks"`
 	NetRxBps       uint64            `json:"net_rx_bps"`
 	NetTxBps       uint64            `json:"net_tx_bps"`
 	NetTotalRx     uint64            `json:"net_total_rx"`

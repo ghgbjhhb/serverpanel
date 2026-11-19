@@ -1,197 +1,255 @@
 # CODE_INDEX — 服务器管理面板代码索引
 
-> 自动梳理于 2026-09-23，基于工作区全部源码逐文件阅读（覆盖未提交变更）。
-> 用途：新人上手 / AI 辅助开发时的地图。修改代码后请同步更新。
+> 刷新日期：2026-11-19。索引基于当前工作区源码；最新已提交版本为 `0.8.15`，工作区正在准备 `Master 0.8.16`、`Agent 0.8.4`，协议版本仍为 `1`。
+>
+> 目的：为功能定位、跨端改动和排障提供一条可追踪的导航路径，而不是替代实现细节。发生跨层变更时，请同步更新本文件、相应测试和 `ARCHITECTURE.md`。
 
-## 1. 项目概览
+## 1. 系统全貌
 
-多服务器统一管理面板，Master + Agent 双单二进制架构，Go + Vue3。
+```text
+Vue 3 浏览器
+  └─ HTTPS / JWT / WebSocket ───────────────► Master（Gin + GORM + SQLite）
+                                                ├─ 持久化：data/panel.db、备份、审计、任务状态
+                                                ├─ Hub：在线 Agent、实时指标、回执与 WS fan-out
+                                                └─ WSS /ws/agent ───────────► Agent（常驻单二进制）
+                                                                               ├─ gopsutil 指标采集
+                                                                               └─ 主机运维操作与回执
 
-```
-浏览器 (Vue3 + Element Plus 按需 + echarts + xterm.js)
-  │ HTTPS/WSS  /api/v1 (JWT Bearer) + /api/v1/ws/terminal/:serverID + /api/v1/ws/logs/:serverID
-Master (gin + gorm/sqlite(WAL) + Hub 内存态)   ← internal/master + cmd/master
-  │ WSS /ws/agent（AgentToken sha256，Header 或 query）
-Agent (gopsutil + creack/pty + ufw/firewalld/nft + realm + frpc + docker) ← internal/agent
-```
-
-- 规模：Go 84 文件约 10.5k 行（含测试），前端 `web/src` 37 文件约 3.6k 行（views 21 + components 6）。
-- 数据：单 SQLite 文件 `data/panel.db`，备份目录 `data/backups/`。
-- 扩展点：新功能 = `internal/modules` 新包 + `cmd/master/main.go` 一行 Register；
-  新 Agent 能力 = `internal/proto` 加 Cmd 常量 + `internal/agent` 新文件 + readLoop 一 case。
-- 版本演进（相对 09-19 旧索引）：v0.3.0 流式日志/异地备份/运维加固 → v0.4.0 告警去抖+静默+服务/证书 watchlist →
-  v0.5.0 文件管理+streak 持久化 → v0.5.1 服务停止告警+streak 清理 → 自定义命名/inline 改名 + PATCH 部分更新修复（未提交）。
-
-## 2. 目录地图
-
-```
-cmd/master/          main.go 入口装配、certload.go TLS 证书热重载
-cmd/agent/           main.go 入口（token 支持 env/file，--upgrade-watchdog 模式）+ main_test.go
-internal/proto/      协议层：protocol.go Envelope/消息常量/指标结构、disk.go 磁盘口径、public_ip.go 公网 IP 判定
-internal/master/     控制面（见 §3，共 40 个 .go + 2 个 .sh）
-internal/agent/      受控端（见 §4，共 24 个 .go）
-internal/modules/    可插拔业务模块：firewall / realm / frp / watchlist（服务+证书监控清单）+ module.go 注册接口
-web/                 Vue3 前端（见 §5，src 下 37 文件）
-deploy/              GitHub 版安装脚本（对应 release 下载）
-internal/master/scripts/  自托管版安装脚本（go:embed，Master /install-*.sh 下发）
+外部 AI/MCP 客户端 ─ MCP Streamable HTTP 或 legacy SSE ─► Master MCP 网关 ─► Hub/Agent
 ```
 
-## 3. Master（internal/master，共 40 .go）
+- **Master**：控制面、身份认证、API、数据存储、Agent 调度和 MCP 网关。
+- **Agent**：被管理服务器上的常驻进程，维持到 Master 的 WebSocket，并执行受控命令、文件、终端和系统管理操作。
+- **Web**：Vue 3/Vite 单页应用，由 Master 托管构建产物；API 根路径为 `/api/v1`。
+- **协议**：`internal/proto` 定义 Master 与 Agent 的版本化 `Envelope`、消息、命令和共享载荷。
 
-### 3.1 文件职责
+## 2. 先从这里读
+
+| 目标 | 首选入口 | 继续追踪 |
+|---|---|---|
+| 启动 Master、参数、模块装配 | `cmd/master/main.go` | `internal/master/config.go`、`store.go`、`server.go` |
+| 启动 Agent、凭证来源、守护模式 | `cmd/agent/main.go` | `internal/agent/agent.go` |
+| HTTP 路由与中间件 | `internal/master/server.go` | 对应的 `*_api.go`、`handlers.go`、模块 `RegisterRoutes` |
+| Agent 长连接、消息分发 | `internal/master/agent_ws.go` | `hub.go`、`rendezvous.go`、`internal/proto/protocol.go` |
+| Agent 命令处理 | `internal/agent/agent.go` 的读循环 | `exec.go`、`fileops.go`、`logs.go`、`pty.go` 等能力文件 |
+| 页面、路由、登录跳转 | `web/src/main.ts` | `App.vue`、`api.ts`、各 `views/*.vue` |
+| 共享类型、统一请求鉴权 | `web/src/types.ts`、`web/src/api.ts` | 各页面与 `composables/` |
+| MCP 远程管理能力 | `internal/master/mcp.go` | `mcp_jobs.go`、`mcp_deploy.go`、`mcp_transfer.go` |
+
+## 3. 目录地图
+
+```text
+cmd/
+  master/                 Master 二进制入口、TLS 证书热加载
+  agent/                  Agent 二进制入口与启动参数测试
+internal/
+  master/                 控制面、API、数据库、Hub、MCP、运维任务
+  agent/                  Agent 连接循环、采集、执行和系统操作
+  proto/                  Master ↔ Agent 的版本化协议与公共数据结构
+  modules/                可插拔的 firewall / realm / frp / watchlist 业务模块
+web/
+  src/                    Vue 页面、组件、组合式状态、请求与工具函数
+  scripts/                前端构建后处理
+deploy/                   面向发布包的安装脚本
+Dockerfile.master         Master + 前端的多阶段镜像
+Dockerfile.agent          Agent 的多阶段镜像
+```
+
+`internal/modules` 只承载可注册业务模块。新增此类功能应实现 `modules.Module`，并在 `cmd/master/main.go` 注册；不要把模块专属路由和存储细节堆到 `server.go`。
+
+## 4. 核心数据与控制流
+
+### 4.1 浏览器请求
+
+1. 页面通过 `web/src/api.ts` 的 Axios 实例调用 `/api/v1`，请求拦截器附加 Bearer JWT。
+2. `internal/master/server.go` 建立公开、认证和模块路由，并施加认证、审计、限流、CORS 等中间件。
+3. Handler 读取或更新 GORM 模型；需要远端操作时调用 `Hub.Send` 或 `Hub.SendTrace`。
+4. 含 `trace_id` 的 Agent 回执由 `rendezvous.go` 关联，HTTP 层再轮询或返回最终结果。
+
+终端和实时日志不在 WebSocket 查询串中携带长期 JWT：前端先调用 `POST /ws/ticket` 换取单次短效 ticket，再连接 `/api/v1/ws/terminal/:serverID` 或 `/api/v1/ws/logs/:serverID`。
+
+### 4.2 Agent 心跳与指标
+
+1. `internal/agent/agent.go` 连接 `/ws/agent`、注册自身能力，并按配置周期采集指标。
+2. `collect.go` 使用 gopsutil 收集 CPU、内存、磁盘、网速、进程及服务状态；网络探测由 `network_probe.go` 处理。
+3. Master 的 `agent_ws.go` 解码 `Envelope`，`hub.go` 更新实时快照和订阅者。
+4. `server.go` 的异步指标落库路径持久化采样，并驱动流量、告警和历史图表读取。
+
+### 4.3 Master 下发到 Agent
+
+1. Master 选择 `proto.Cmd*` 命令，使用 `Hub.Send` 或 `Hub.SendTrace` 通过在线连接发送。
+2. Agent 读循环按命令分派到具体实现；涉及结果的操作带回 `trace_id`、`session` 或流式块。
+3. `agent_ws.go` 将结果分别交给 rendezvous、终端/日志 fan-out、实时执行流或特定业务处理器。
+
+新增跨端能力时，最少检查：`internal/proto/protocol.go` → Master 发送或接收分支 → Agent 分发或实现 → 能力版本门控 → 前端调用与测试。
+
+### 4.4 MCP 管理链路
+
+- 面板用户在 Web 端创建、查看和撤销 MCP 链接：`web/src/api.ts` → `mcp-links` 路由 → `MCPLink` 模型。
+- `internal/master/mcp.go` 实现 JSON-RPC、Streamable HTTP 会话、Bearer 或 URL token 鉴权、作用域过滤及 legacy SSE 双端点兼容。
+- MCP 工具调用复用 `runMCPCommand` / `CmdExecStream` 和 Agent 回执流；多个服务器可用 ID、IP、组或标签解析。
+- 长任务由 `mcp_jobs.go` 管理与长轮询；构建发布位于 `mcp_deploy.go`；带校验、断点和目录打包的跨服务器传输位于 `mcp_transfer.go`。
+- MCP 的用户可见 API 与管理面 API 分离：管理面走 JWT 的 `/api/v1/mcp-links`，远端客户端走 `/api/v1/mcp` 或携带链接 token 的子路径。
+
+## 5. Master：`internal/master/`
+
+### 5.1 平台内核
 
 | 文件 | 职责 |
 |---|---|
-| server.go | App 装配、gin 路由总表、metrics 异步落库队列（单 worker）、JWT 中间件（滑动续期半衰期换新头）、审计中间件、CORS/PublicBase/可信反代 |
-| hub.go | 在线 Agent 注册表、下行发送、终端 fanout（termSubs）+ 日志 fanout、live 指标内存快照 |
-| rendezvous.go | exec/下发回执槽（pending map + 结果保留复用 + TTL 回收 + 节流，满 1024 报 429） |
-| agent_ws.go | Agent 长连接（token 认证、register/heartbeat/metrics 处理）、浏览器终端/日志 WS 中继 |
-| handlers.go | 登录（含验证码门 + 定时对齐）、服务器 CRUD、指标查询（降采样 360 点）、审计分页 |
-| captcha.go | SVG 验证码签发/一次焚毁 + 登录失败计数（3 次后强制） |
-| servers_admin.go | 删除服务器（显式 confirm + 事务清 11 类关联 + 内存去抖清理 + 踢连接）；PATCH 已搬至 handlers.go |
-| sync.go | Agent 重连重推：firewall/realm/frp/watchlist 全量下发，解 offline 误告警（旧索引漏记） |
-| auth.go | bcrypt、JWT 签发/校验、安装 token 生成与常量时间比对 |
-| mfa.go | TOTP（RFC6238，±1 步容差 + DB CAS 防重放）、恢复码（sha256 存储，一次性） |
-| tokens.go | AgentToken 列表（不返 hash）/吊销（踢连接）/轮换（事务 + 不断连） |
-| ratelimit.go | 滑动窗口限流：登录按 IP/账号（包级 `loginIPBucket`）、API 全局按 IP |
-| settings.go | 全局阈值、显示时区（默认上海，非法回退）、邮件通知（SMTP+登录提醒）、frps token 脱敏回显、改密（token_version 轮换）、Webhook SSRF 校验 |
-| ops_settings.go | 维护模块：自动备份、异地推送（rclone copy，白名单 + 前置检查 + 状态回显）、Webhook/Telegram 通知、证书/磁盘巡检 |
-| backups.go | VACUUM INTO 快照（全局互斥）、下载、删除、恢复（暂存 + 校验 + 启动前原子替换） |
-| backup_replace_unix.go | Unix 原子替换（os.Rename） |
-| backup_replace_windows.go | Windows 原子替换（MoveFileEx 覆盖写透） |
-| janitor.go | 10 分钟巡检：指标/审计保留期清理、卡死 online 修复、离线告警、streak 兜底清理 |
-| traffic.go | 月度流量报表：checkpoint 增量 + big.Int 十进制累加（防溢出）、覆盖率统计；模型 TrafficDay/Checkpoint；小时维度 QueryHourly（原始采样，跨小时归结束小时，保留期内 1-168h） |
-| alerts.go | 阈值告警：去抖（连续 N 次超限才 fire/恢复，计数持久化至 alert_streaks 表，30s 落库/启动恢复）、维护静默窗口（MuteUntil）、站点证书到期告警、服务停止告警（Sub=服务名独立去重）、webhook/Telegram 推送 |
-| exec_api.go | exec 下发（confirm 门 + 8000 字限 + 审计记 hash）、日志快捷通道（白名单拼脚本，旧 Agent 回退保留） |
-| agent_admin.go | Agent 重启/升级（按 arch 选包，sha256 随命令下发） |
-| scripts_serve.go | /install-*.sh 模板渲染、/dl/:name 白名单下载 |
-| docker_view_api.go | 容器只读快照代理（rendezvous 20s 等待，无用户输入进命令路径） |
-| fileops_api.go | 文件管理 API（0.5.0+）：list/read/write/mkdir/rename/delete，经 CmdFileOp + trace 回传；版本门控，旧 Agent 400 提示升级 |
-| terminal_audit.go | 终端会话开/关审计 |
-| store.go | SQLite DSN（WAL + busy_timeout + NORMAL）、遗留 rules 表迁移、AllModels 注册 |
-| models.go | User/Server/AgentToken/ServerMetric/TrafficDay/TrafficCheckpoint/AuditLog/Backup/Settings/AlertEvent/AlertStreak |
-| config.go | 全部可调参数（监听/保留期/回执槽/限流/队列） |
-| errors.go | 包级哨兵错误（agent offline、webhook 非公网拦截） |
-| scripts/install-agent.sh | Agent 一键脚本：arch 识别、hash 校验、systemd 落盘 |
-| scripts/install-master.sh | Master 一键脚本：下载解包、生成 JWT_SECRET、注册服务 |
+| `server.go` | `App` 与 Gin 路由装配、公共/认证 API、中间件、异步指标入库和静态前端服务 |
+| `config.go` | Master 配置默认值、监听、公开基址、反向代理、MCP 公网基址和保留期等参数 |
+| `store.go`、`models.go`、`sqlite_retry.go` | SQLite/GORM 初始化、迁移、所有持久化模型与 busy/retry 策略 |
+| `hub.go` | 在线 Agent 注册、下行消息、实时指标快照、终端/日志/执行输出的订阅与 fan-out |
+| `agent_ws.go` | Agent 认证、WebSocket 生命周期、`Envelope` 分发、浏览器 WS 中继 |
+| `rendezvous.go` | 基于 trace 的异步操作等待、结果缓存、并发槽与过期回收 |
+| `sync.go`、`agent_features.go` | Agent 重连后的配置重推，以及按版本和能力决定是否启用功能 |
 
-### 3.2 关键逻辑（2026-09-22/23 现状，与旧索引差异处）
+### 5.2 身份与服务器管理
 
-- `PATCH /servers/:id`（`handlers.go:handlePatchServer`，e9d3671）：`map[string]any` 按 key 是否存在决定更新，
-  只发 `{name}` 不覆盖 group/note；`name` trim 非空校验、`group→group_name` 映射、`note` 直写；空更新集 400 `nothing to update`；
-  返回 `Updates + First + fillLive`。路由仍在 `server.go` authed.PATCH。
-- `DELETE /servers/:id?confirm=true`（`servers_admin.go`，未提交扩增）：事务级联删 11 类——
-  AgentToken / ServerMetric / TrafficDay / TrafficCheckpoint / firewall.Rule / realm.Rule /
-  realm.ManagedServer / frp.Proxy / watchlist.Item / AlertEvent / AlertStreak（`key = id OR LIKE id|%`）+ Server 行；
-  内存 `alertStreaks` 同步清 `id` 与 `id|*` 前缀（janitor 每 10min 兜底）；`Hub.DropLive` + 踢在线连接防幽灵上报；审计日志保留。
-- `testApp`（`handlers_test.go`，未提交）：每用例重置包级 `loginIPBucket = newBucket(1000, time.Minute)` 防 429 串扰；
-  注册新增 `watchlist.New(db)`。
-
-### 3.3 API 路由表（均 JWT，除标注）
-
-| 方法 路径 | 说明 |
+| 范围 | 关键文件 |
 |---|---|
-| GET /healthz · /readyz | 存活 / 深度健康（DB + 队列丢弃计数） |
-| GET /api/v1/version | master/agent/protocol/build 四版本 |
-| GET /install-agent.sh · /install-master.sh | 一键安装脚本（{{BASE}} 预填） |
-| GET /dl/:name | 白名单二进制/脚本下载（downloads/ 或 release/） |
-| POST /api/v1/login | 登录（限流 IP+账号，失败 3 次后要验证码，MFA 可选） |
-| GET /api/v1/captcha | 验证码 SVG（公开接口，自带限流） |
-| GET /me · POST /password | 账户信息 / 改密 |
-| GET·PUT /settings | 阈值/frps/webhook 设置 |
-| GET·POST /alerts · POST /alerts/:id/ack | 告警列表/确认 |
-| GET·POST /servers · GET·PATCH·DELETE /servers/:id | 服务器 CRUD（POST 支持自定义 name；PATCH 部分更新；DELETE 需 confirm=true） |
-| POST /servers/:id/restart · /upgrade | Agent 重启/升级（sha256） |
-| GET /servers/:id/metrics?range= | 历史指标（1h/6h/24h/7d 降采样） |
-| POST /servers/:id/token-reset | 旧轮换入口（委托 tokens.rotate） |
-| GET /servers/:id/tokens · POST …/tokens/rotate · /tokens/:tid/revoke | Agent 凭证管理 |
-| GET /servers/:id/traffic?month= /report | 月度流量报表 |
-| GET /servers/:id/traffic/hourly?hours= | 小时流量（1-168，原始采样，保留期内） |
-| GET /traffic/summary | 全机今日+累计流量汇总（总览卡片一次拉全） |
-| GET /servers/:id/docker · POST …/containers/refresh | 容器只读快照 |
-| POST /servers/:id/exec · GET /servers/:id/exec/:trace | 任意脚本下发（confirm）/回执轮询 |
-| POST /servers/:id/logs | 日志快捷拉取（service/path 白名单，旧 Agent 回退通道） |
-| POST /servers/:id/fileops（实际见 fileops_api.go） | 文件六操作代理（0.5.0+，旧 Agent 400） |
-| GET /audit-logs | 审计分页 |
-| GET·POST /backups · GET /backups/:id/download · DELETE · POST /backups/:id/restore | 备份管理 |
-| GET /maintenance · PUT /maintenance · GET /maintenance/notifications | 维护/通知配置 |
-| GET /api/v1/mfa/status · POST /mfa/setup·enable·disable·recovery-codes | MFA 全流程 |
-| GET /ws/agent（无 JWT，token 认证） | Agent 长连接 |
-| GET /api/v1/ws/terminal/:serverID（一次性 ticket query） | 浏览器终端 WS |
-| GET /api/v1/ws/logs/:serverID（一次性 ticket query） | 浏览器实时日志 WS（0.3.0+ Agent 流式中继） |
-| POST /api/v1/ws/ticket（JWT） | 签发浏览器 WS 一次性 ticket（60 秒单次，绑定机器+用途） |
-| 模块路由 | /servers/:id/firewall/*、/servers/:id/realm/*、/frp/*、GET·PUT /servers/:id/watchlist（服务+证书清单，PUT 即下发；证书支持 domain:port） |
+| 登录、JWT、密码哈希、安装令牌 | `auth.go`、`handlers.go` |
+| TOTP 与恢复码 | `mfa.go` |
+| 登录验证码、限流 | `captcha.go`、`ratelimit.go` |
+| Agent token 生命周期 | `tokens.go` |
+| 服务器 CRUD、管理员操作、引用解析 | `handlers.go`、`servers_admin.go`、`server_refs.go` |
+| 临时分享执行链接 | `sharelink.go` |
+| 终端或日志的短期 WS 凭据与审计 | `wsticket.go`、`terminal_audit.go` |
 
-### 3.4 WS 协议（internal/proto 5 文件：protocol.go/disk.go/public_ip.go + 2 测试）
+### 5.3 运维与可观测性
 
-- 帧格式 `Envelope{v, type, server_id, trace_id, payload}`，未知 type 忽略（前向兼容）。
-- Agent→Master：register / heartbeat / metrics / exec_result / log_chunk / terminal / apply_result / docker_view_result / file_op_result。
-- Master→Agent：exec / terminal / apply_firewall / apply_realm / apply_frp / fetch_logs / restart_agent / upgrade_agent / docker_view / apply_services / apply_certs / file_op。
-- 流式日志（0.3.0）：CmdFetchLogs 携带 FetchLogsPayload{session, op:start/stop, source:journal/file, service, path, lines, follow}；
-  Agent 以 MsgLogChunk{LogChunkPayload{session, data, done, err}} 回传，Master 按 session fanout 到浏览器。
-- 能力协商：capabilities.log_stream ≥ 0.3.0、files ≥ 0.5.0；旧 Agent 前端自动回退 POST /servers/:id/logs 一次性拉取。
-- 下发回执：SendTrace 注册 pending 槽（上限 1024，满 429，结果保留复用）→ 轮询 Wait(3s) → 10min TTL 后台回收。
-- disk.go：过滤 snap/overlay 等伪 FS，根优先或取最大使用率；public_ip.go：过滤私网/保留段，NAT 优先对端地址。
+| 功能 | 关键文件 |
+|---|---|
+| 任意命令、流式命令与日志快捷接口 | `exec_api.go`、`logs_capability_test.go` |
+| 文件管理 API | `fileops_api.go` |
+| 容器只读快照 | `docker_view_api.go` |
+| Agent 重启、升级、安装脚本与下载 | `agent_admin.go`、`auto_upgrade.go`、`scripts_serve.go` |
+| Windows 服务控制与面板公网 IP | `service_control_api.go`、`interface_ips.go`、`public_ip_lookup.go`（公网出口检测带缓存，NAT 出口地址可能与访问地址不同） |
+| 防火墙、Realm、FRP、监控清单同步 | `sync.go` + `internal/modules/*` |
+| 指标历史、流量与带宽 | `traffic.go`、`bandwidth.go` |
+| 告警、通知、维护和定时清理 | `alerts.go`、`ops_settings.go`、`janitor.go` |
+| 数据库备份、恢复、异地备份 | `backups.go`、`backup_replace_*.go`、`offsite_*` |
+| 公共状态页和网络探测 | `public_status.go`、`status_monitor.go`、`network_probe.go` |
+| 系统设置、SMTP、静态资源 | `settings.go`、`smtp.go`、`static_assets.go` |
 
-## 4. Agent（internal/agent，24 文件：19 实现 + 5 测试）
+### 5.4 MCP 子系统
 
-| 文件 | 职责 | 关键点 |
-|---|---|---|
-| agent.go | 主循环：dial → register → tick 采集/heartbeat/ping | 重连退避 3s→1min；写超时 10s |
-| collect.go | gopsutil 采集：CPU/内存/磁盘/网速（计数器回绕保护）/Top10 进程/服务状态 | cpu.Percent(0) 不阻塞 |
-| exec.go | 任意脚本执行：4 并发信号量、256KB 输出限长、30s 超时、进程组击杀 | Windows cmd /C，Unix bash -c |
-| exec_group_unix.go / exec_group_windows.go | 进程组差异：Unix Setpgid+kill 负 PID；Windows 空实现直接 Kill | |
-| pty.go | 终端会话：上限 8、空闲 15min 回收、shell 白名单、session 格式校验 | creack/pty |
-| firewall.go | ufw/firewalld/nft 三后端自适应全量应用，命令 30s 超时 | 幂等 |
-| realm.go | TOML 落盘 → realm check → restart，失败回滚 .bak | |
-| frp.go | frpc.toml 落盘 → frpc verify → restart，失败恢复 .bak | |
-| docker_view.go | docker ps/inspect/stats 只读快照：ID 校验、输出限长、15s 总超时、TryLock 防并发 | 不回传 env/mounts |
-| upgrade.go | 事务化自升级：sha256 + ELF 校验、磁盘锁、systemd rollback timer 看门狗、健康标记 | 仅 Linux+root+https |
-| fileops.go | 文件管理执行：list/read/write/mkdir/rename/delete，绝对路径 Clean 校验、原子写、2MB 限长、删除仅限文件/空目录 | 0.5.0 |
-| services.go | systemctl is-active 批量探测：清单由 Master 下发（CmdApplyServices），空则用内置默认，60s 缓存 | 0.4.0 |
-| certs.go | 站点证书到期探测：TLS 拨号读 NotAfter（域名或 域名:端口），5s/域、60s 批次封顶、5min 缓存；清单经 CmdApplyCerts 下发 | 0.4.0 |
-| logs.go | 流式日志采集：journal（-u 单元白名单）/ file（/var/log 白名单+Lstat 防符号链接）、follow（journalctl -f / tail -F，stdbuf 行缓冲）、并发 4、follow 10min/50MB、backlog 2MB 上限 | proto 0.3.0 |
-| hostip.go | 公网网卡地址采集（私网/保留段过滤） | |
-| wsutil.go | 单连接写串行化锁（mutex + 10s 超时） | |
-| apply.go | apply_result 回执封装 | |
-| fw_error.go | 哨兵错误：无可用防火墙后端 | |
-| 测试 5 个 | collect/docker_view/logs/upgrade/realm_error：采样截断、mock 三命令、follow 参数、升级回滚、cause 透传 | |
+| 文件 | 职责 |
+|---|---|
+| `mcp.go` | MCP 链接、协议协商、会话、工具定义与调用、命令执行、文件编辑/搜索/Git 等核心路由 |
+| `mcp_jobs.go` | 异步任务创建、状态查询、增量日志与长轮询 |
+| `mcp_deploy.go` | 在构建机和目标机之间协调构建与发布 |
+| `mcp_transfer.go` | 并行分块、校验、断点恢复、目录打包的跨 Agent 文件传输 |
+| `mcp_protocol_test.go` | MCP 会话、作用域、批量、SSE、传输和编辑行为的回归覆盖 |
 
-## 5. 前端（web/src，37 文件约 3.6k 行）
+## 6. Agent：`internal/agent/`
 
-- **main.ts**：17 条顶层路由记录（16 业务 + 1 兜底 `/:pathMatch(.*)* → /`），其中 `/servers/:id` 含 **7 个 children**，合计 24 条；
-  `/servers/:id` 为壳路由（ServerShell）内嵌详情/终端/防火墙/转发/日志/文件/管理子页；beforeEach 检查 token 与 must_change；全懒加载。
-- **api.ts**（61 行）：axios 实例 + Bearer 拦截器；401 统一踢回登录（`sessionStorage.auth_expired=1`）；终端/日志 WS URL（token 走 query，仅 WS 允许）；备份走 blob 鉴权下载；重导出 types + format 工具。
-- **types.ts**（62 行）：后端对齐的共享类型中心（Server/LiveMetrics/AlertItem/SettingsState…）。
-- **composables/**：useServers（84 行，模块级共享缓存 + 15s 轮询 + 页面隐藏暂停 + 引用计数启停；另 `useServer(id)` 单机 15s 刷新）/ useTheme（明暗切换 + localStorage）/ useTimezone（全局显示时区：App 启动同步后端，设置页保存即时生效）。
-- **utils/format.ts**：字节/时间/错误文案；fmtTime/fmtAxis 按所选时区换算（默认上海，非法回退）。
-- **utils/audit.ts**：审计中英文映射（未收录原样返回方便调试）/ **utils/installScripts.ts**：Docker/realm 一键安装脚本（exec 后台化 + 轮询 + 日志尾）。
-- **components/**（6）：PageHead / StatusBanner / Meter / ApplyHint（被动 load，不再自轮询）/ TokenManager（凭证列表+轮换/吊销+一次性安装命令）/ **LogViewer**（328 行最大组件：WS 流式 + 旧版回退、级别过滤/关键词高亮/跟随/下载，上限 5000 渲染/20000 缓存）。
-- **views/**（21 个，旧索引 20 个 + 新增 Files.vue，另补录 ServerShell.vue）：
-  Dashboard（每机摘要卡 1Panel 风格 + 异常队列，无集群图零额外请求；卡片改名/备注/今日累计流量，备注与名称独立）/ Servers（列表：搜索过滤 + 自定义命名 + 行内改名 + 行内删除）/ ServerShell（单机壳：切机下拉 + 7 tab + keep-alive，`ServerTerminal` max=6）/
-  ServerDetail（KPI+历史曲线+磁盘/进程/服务）/ ServerManage（资料表单 name/group/note + Agent 重启/升级 + 监控清单 + TokenManager + 删除危险区）/
-  Terminal（xterm，每标签唯一 session，断线任意键重连；右侧常用命令面板一键运行+备注，localStorage；运行断线自动重连再下发）/ Firewall（规则增删开关，22 端口危险确认）/ Realm（转发规则下发 + 一键安装 realm）/
-  Logs（单机日志，LogViewer 薄封装 22 行）/ OpsLogs（日志中心，跨机选机 + LogViewer 34 行）/ Files（220 行：面包屑+常用路径，需 capabilities.files，单文件 2MB 上限）/
-  Frp（全局映射页，name 可空后端生成 p-\<port\>）/ Network（转发总览：跨机计数汇总 + 直接新增转发到指定机器）/ Containers（只读快照 + Docker 一键安装/启动）/
-  Traffic（天/小时维度切换 + 柱状图，小时仅保留期内）/ Alerts（服务一键修复 + 忽略语义 + 状态中文）/ Audit（中文映射 + 未收录原样 + 展开看原始记录）/ Backups（快照新建/下载/恢复/删除）/
-  Maintenance（自动快照+异地 rclone+通知+自监控）/ Settings（改密+2FA+通知+主题+frps+显示时区+邮件通知）/ Sites（我的服务网址导航，localStorage）/ Login（按需 OTP 框 + 失败验证码）。
-- **Servers.vue 现状**（未提交，193 行）：添加对话框 `form{name(空则 server-MMDD-HHmm，maxlength 60), group}` → POST /servers → 一键接入命令对话框；
-  行内改名（名称 span 点击 + ✎ 按钮，`@click.stop` 防跳详情，PATCH `{name}`）；新增“操作”列删除按钮（ElMessageBox 二次确认 → `DELETE ?confirm=true` → reload）。
-- **构建**：Element Plus 按需（unplugin-auto-import/components + ElementPlusResolver）；manualChunks 分 vue/echarts/xterm 三包；
-  es2020 target；vite proxy /api→MASTER（默认 127.0.0.1:18081）。
+| 文件组 | 职责与边界 |
+|---|---|
+| `agent.go`、`features.go`、`wsutil.go`、`apply.go` | 连接、重连、能力注册、心跳、串行化 WebSocket 写入和配置应用回执 |
+| `cmd/agent/service_windows.go`、`scripts/install-agent-windows.ps1` | Windows 服务运行及安装；Master 内嵌安装脚本和 Windows Agent 下载入口 |
+| `windows_ops_*.go`、`service_control.go` | Windows 事件日志快照、SCM 服务查询与控制及防火墙辅助函数；具体可用能力以 Agent 注册结果和端到端接线为准 |
+| `collect.go`、`hostip.go`、`network_probe.go` | 主机指标、公网地址与网络质量采集 |
+| `command.go`、`exec.go`、`exec_stream.go`、`exec_group_*`、`output_window.go` | 受限并发的命令执行、流式输出、超时与跨平台进程终止 |
+| `pty.go`、`pty_unix.go`、`pty_windows.go` | 终端会话与跨平台实现：Unix PTY、Windows ConPTY，以及会话数量和空闲回收 |
+| `logs.go` | journal/file 日志读取与 follow 流控制 |
+| `fileops.go` | list/read/write/mkdir/rename/delete/stat/hash/chunk/replace/chmod；走 Go 文件 API，不经 shell。当前工作区 Agent 原生单次内容或分块上限为 5 MiB；普通面板文件 API 仍在 Master 侧限制为 2 MiB，较大文件应走 MCP 分块流程 |
+| `docker_view.go` | Docker 只读摘要，不返回敏感的环境变量或挂载信息 |
+| `firewall.go`、`realm.go`、`frp.go` | 防火墙、Realm、FRP 配置的落盘、校验、重载与回滚 |
+| `services.go`、`certs.go` | systemd 服务状态及 TLS 证书有效期探测 |
+| `upgrade.go` | Agent 下载、校验、自替换、watchdog 回滚与健康标记 |
 
-## 6. 测试覆盖现状
+平台差异必须放在带 `_unix.go` 或 `_windows.go` 构建约束的文件中；不要在公共路径中散布操作系统分支。
 
-已有：master 的 handlers（集成脚手架+CRUD+PATCH+去抖）/servers_admin（删除级联 11 类+内存+连接）/mfa/tokens/traffic（月报+小时桶）/settings（时区默认与校验）/ops_settings/security/logs_capability/offsite/service_alert/alerts_debounce；
-agent 的 upgrade/docker_view/collect/logs/realm_error/main（watchdog fail-closed）；
-modules 的 firewall/frp/realm（含 sync）/watchlist。
+## 7. 协议：`internal/proto/`
 
-缺口：hub.go / agent_ws.go / rendezvous.go（并发核心）、exec_api.go、backups.go 恢复流程、janitor.go、alerts.go 主引擎、agent 侧 firewall.go/frp.go/pty.go/exec.go、前端无任何单测。
+- `protocol.go`：`Envelope{v,type,server_id,trace_id,payload}`，消息类型、下行 `Cmd*`、文件操作载荷、指标与能力信息。
+- `disk.go`：磁盘选择和伪文件系统过滤规则。
+- `public_ip.go`：公网地址与保留地址的判定。
 
-## 7. 构建与部署
+约定：未知消息类型应安全忽略以保持前向兼容；新 Agent 用 `capabilities.v1` 表示完整能力清单，Master 按当前连接的实际能力对命令做门控；未声明该标记的旧 Agent 保持版本兼容逻辑。Windows Event Log 使用 `logs.eventlog.snapshot.v1`，仅支持指定通道的快照，不支持实时跟随。
 
-- `Makefile`：vet/test/build/typecheck/web-build；ldflags 注入版本 + `-s -w`。
-- CI（.github/workflows/ci.yml）：go vet + test、npm typecheck + build。缺 lint/race/vulncheck/覆盖率。
-- Docker：master 多阶段（Go 构建 + 前端构建 + debian-slim 非 root + healthcheck + 日志轮转）；agent 两阶段但无版本注入。
-- docker-compose：master 单服务，restart + healthcheck + env 注入。
-- 安装脚本：deploy/（GitHub release 版）与 internal/master/scripts/（自托管版）两套并存。
+## 8. 前端：`web/src/`
+
+### 8.1 基础设施
+
+| 位置 | 职责 |
+|---|---|
+| `main.ts` | Vue 应用、懒加载路由、登录/强制改密守卫；`/servers/:id` 是单机功能壳路由 |
+| `App.vue`、`style.css` | 全局布局、导航、主题和基础样式 |
+| `api.ts` | Axios 基址、JWT 注入、401 处理、刷新 token、WS ticket、MCP 链接和备份下载 |
+| `types.ts` | 前端与后端数据形状的共享 TypeScript 定义 |
+| `composables/useServers.ts` | 服务器列表/单机数据的共享缓存与轮询生命周期 |
+| `composables/useTheme.ts`、`useTimezone.ts`、`sharedAlerts.ts` | 跨页 UI 状态 |
+| `utils/` | 格式化、审计文案、请求去重、预取、服务器选择、终端结果和 Docker 操作辅助函数 |
+
+### 8.2 页面按领域定位
+
+| 领域 | 页面 |
+|---|---|
+| 总览与服务器 | `Dashboard.vue`、`Servers.vue`、`ServerShell.vue`、`ServerDetail.vue`、`ServerManage.vue` |
+| 远程操作 | `Terminal.vue`、`Logs.vue`、`OpsLogs.vue`、`Files.vue` |
+| 网络与服务 | `Firewall.vue`、`Realm.vue`、`Frp.vue`、`Network.vue`、`Sites.vue` |
+| 容器与流量 | `Containers.vue`、`DockerStore.vue`、`Traffic.vue` |
+| 可靠性与审计 | `Alerts.vue`、`StatusMonitor.vue`、`PublicStatus.vue`、`Audit.vue`、`Backups.vue`、`Maintenance.vue` |
+| 账户和配置 | `Login.vue`、`Settings.vue` |
+
+可复用 UI 优先放在 `components/`；新页面的 API 调用应复用 `api.ts` 和现有组合式状态，不要重复实现 token、轮询或错误跳转逻辑。
+
+## 9. 数据、构建、部署与测试
+
+### 9.1 数据
+
+- SQLite 默认位于 `data/panel.db`，由 `OpenDB` 以 WAL 模式打开；相关 WAL/SHM 文件同目录维护。
+- 核心模型见 `models.go`：用户、服务器、Agent 凭证、指标、流量、审计、备份、设置、告警、分享链接、MCP 链接、网络探测等。
+- 文件型运行状态还包括备份、MCP 传输断点和异步作业目录；清理逻辑集中在 `janitor.go` 与各子系统。
+
+### 9.2 本地验证
+
+```bash
+make vet          # go vet ./...
+make test         # go test ./...
+make build        # 编译全部 Go 包和两个入口
+make typecheck    # web 的 vue-tsc
+make web-build    # 前端构建与压缩
+make all          # 后端检查 + 前端 typecheck/build
+```
+
+前端额外命令位于 `web/package.json`：`npm test` 为 Node 测试，`npm run test:e2e` 为浏览器回归。CI（`.github/workflows/ci.yml`）还执行 `go test -race`、`govulncheck`、前端构建及 e2e 覆盖开关。
+
+### 9.3 发布入口
+
+- `Dockerfile.master`：Go 与前端双构建阶段，运行时使用非 root `panel` 用户并提供 `/readyz` healthcheck。
+- `Dockerfile.agent`：构建独立 Agent 镜像。
+- `docker-compose.yml`：单 Master 服务、持久化 `./data`、重启策略和日志轮转。
+- `deploy/`：发行包场景的安装脚本；`internal/master/scripts/`：通过 Master 嵌入并下发的自托管脚本。
+
+## 10. 改动检查清单
+
+### 新 API 或页面
+
+1. 在 `server.go` 注册路由并选择正确的认证、审计和限流边界。
+2. 将业务逻辑放到对应领域文件；持久化模型或迁移改动同步进入 `models.go` 或 `store.go`。
+3. 前端更新 `types.ts`、`api.ts`（如有共用请求）和所属页面；为路由加守卫时核对公开状态页例外。
+4. 增加后端测试及前端适用的 Node/e2e 覆盖。
+
+### 新 Agent 能力
+
+1. 在 `proto` 定义命令、载荷、回执和能力版本。
+2. 完整接入 Master 发送、Agent 分发、Master 收集回执与错误映射。
+3. 从安全和资源边界开始设计：路径、参数、输出量、并发、超时、取消和审计。
+4. 更新前端的能力门控与降级路径；在旧 Agent 在线的场景验证错误提示。
+
+### MCP 工具或传输变更
+
+1. 检查链接 scope、会话令牌、审计字段和 `MCPPublicBase` 反代情形。
+2. 复用 `runMCPCommand`、Job 和 Transfer 原语，避免另起未回收的执行或临时文件通道。
+3. 扩展 `mcp_protocol_test.go`，至少覆盖正常、拒绝和断线或重试路径。
+
+## 11. 与旧索引相比的重点更新
+
+- 当前索引补入了 0.8.x 的 MCP 网关、作用域链接、异步作业、legacy SSE 和可恢复跨服务器传输。
+- 协议覆盖 Agent 流式执行、网络探测、扩展文件操作；工作区中文件分块上限已升级至 5 MiB。
+- CI 现已包含 Race、`govulncheck`、前端 Node 测试和浏览器 e2e，不再是旧文档描述的最小 vet/test/typecheck 流程。
+- 仍以源码和测试为准：本地未提交的版本与文件上限改动尚未成为发布基线。

@@ -18,6 +18,26 @@
         </template>
       </nav>
       <div class="sp"></div>
+      <el-popover placement="right-end" trigger="click" :width="260">
+        <template #reference>
+          <button class="nav interface-trigger" :title="`${interfaceLabel}：${interfaceSummary}`" :aria-label="`查看${interfaceLabel}`">
+            <Network class="nico" />
+            <span v-if="!collapsed || isMobile" class="interface-preview">
+              <span class="interface-label">{{ interfaceLabel }}</span>
+              <span class="interface-value">{{ interfaceSummary }}</span>
+            </span>
+          </button>
+        </template>
+        <div class="interface-popover">
+          <strong>{{ interfaceLabel }}</strong>
+          <p class="interface-hint">Master 的公网地址；如经过 NAT，出口地址可能与访问地址不同。</p>
+          <ul v-if="interfaceState === 'ready' && interfaceIPs.length" class="interface-list">
+            <li v-for="ip in interfaceIPs" :key="ip"><code>{{ ip }}</code></li>
+          </ul>
+          <p v-else class="interface-hint">{{ interfaceSummary }}</p>
+          <button v-if="interfaceState === 'error' || (interfaceState === 'ready' && !interfaceIPs.length)" class="interface-retry" @click="loadInterfaceIPs">重试</button>
+        </div>
+      </el-popover>
       <button class="nav" :title="theme === 'dark' ? '浅色' : '深色'" @click="toggleTheme">
         <component :is="theme === 'dark' ? Sun : Moon" class="nico" />
         <span v-if="!collapsed || isMobile" class="nlabel">{{ theme === "dark" ? "浅色" : "深色" }}</span>
@@ -53,7 +73,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   Activity, BarChart2, Bell, CircleUserRound, Container, DatabaseBackup, FileTerminal, Globe, LayoutDashboard,
@@ -70,6 +90,38 @@ const route = useRoute();
 const uname = ref(localStorage.getItem("username") || "admin");
 const firing = ref(0);
 const buildVersion = ref("v0.8.0");
+const interfaceLabel = "面板公网 IP";
+const interfaceIPs = ref<string[]>([]);
+const interfaceState = ref<"idle" | "loading" | "ready" | "error">("idle");
+const interfaceSummary = computed(() => {
+  if (interfaceState.value === "error") return "加载失败";
+  if (interfaceState.value !== "ready") return "加载中…";
+  if (!interfaceIPs.value.length) return "暂无可用地址";
+  return interfaceIPs.value.length > 1 ? `${interfaceIPs.value[0]} 等 ${interfaceIPs.value.length} 个` : interfaceIPs.value[0];
+});
+let interfaceRequest = 0;
+async function loadInterfaceIPs() {
+  const request = ++interfaceRequest;
+  interfaceState.value = "loading";
+  try {
+    const { data } = await api.get("/interface-ips");
+    if (!Array.isArray(data?.public_ips) || !data.public_ips.every((ip: unknown) => typeof ip === "string")) throw new Error("public IP unavailable");
+    if (request !== interfaceRequest) return;
+    interfaceIPs.value = data.public_ips;
+    interfaceState.value = "ready";
+  } catch {
+    if (request === interfaceRequest) interfaceState.value = "error";
+  }
+}
+watch(() => route.path, (path) => {
+  if (path === "/login" || path === "/status" || path.startsWith("/status/") || !localStorage.getItem("token")) {
+    interfaceRequest++;
+    interfaceIPs.value = [];
+    interfaceState.value = "idle";
+  } else if (interfaceState.value === "idle") {
+    void loadInterfaceIPs();
+  }
+}, { immediate: true });
 const collapsed = ref(false);
 const mobileOpen = ref(false);
 const isMobile = ref(false);
@@ -182,7 +234,7 @@ onUnmounted(() => {
 </script>
 <style scoped>
 .shell { display: flex; min-height: 100vh; }
-.side { width: 220px; background: var(--side-bg); border-right: 1px solid var(--card-border); padding: 20px 14px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; transition: width .18s cubic-bezier(0.4, 0, 0.2, 1), margin .18s cubic-bezier(0.4, 0, 0.2, 1); }
+.side { width: 220px; background: var(--side-bg); border-right: 1px solid var(--card-border); padding: 20px 14px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; overflow-y: auto; transition: width .18s cubic-bezier(0.4, 0, 0.2, 1), margin .18s cubic-bezier(0.4, 0, 0.2, 1); }
 .side.mini { width: 68px; }
 .logo { font-weight: 700; font-size: 16px; padding: 4px 10px 18px; display: flex; align-items: center; gap: 9px; letter-spacing: -0.01em; }
 .logoicon { width: 22px; height: 22px; color: var(--brand); }
@@ -198,6 +250,15 @@ onUnmounted(() => {
 .nlabel { flex: 1; }
 .badge { font-style: normal; font-size: 11px; background: var(--bad); color: #fff; border-radius: 99px; padding: 0 7px; line-height: 18px; }
 .sp { flex: 1; }
+.interface-trigger { min-width: 0; }
+.interface-preview { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.interface-label { font-size: 11px; color: var(--ink-3); }
+.interface-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.interface-popover { min-width: 0; }
+.interface-hint { color: var(--ink-3); font-size: 12px; line-height: 1.5; margin: 8px 0; }
+.interface-list { max-height: 180px; overflow: auto; list-style: none; margin: 8px 0 0; padding: 0; }
+.interface-list li { padding: 3px 0; overflow-wrap: anywhere; }
+.interface-retry { border: 0; background: none; color: var(--brand); cursor: pointer; padding: 2px 0; }
 .side-version {
   display: flex;
   align-items: center;

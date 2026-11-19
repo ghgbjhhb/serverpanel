@@ -140,7 +140,7 @@ func (a *App) maybeAutoUpgrade(c *gin.Context, serverID string, rp proto.Registe
 		// 下载风暴 + 同步重启波。开 0-10 分钟抖动把推送错开（节流器
 		// 已保证每机 1h 一次，不会重复触发）。
 		time.Sleep(time.Duration(rand.Int63n(int64(10 * time.Minute))))
-		err := a.Hub.Send(serverID, proto.CmdUpgrade, map[string]any{"url": url, "sha256": sum})
+		err := a.Hub.SendPOSIX(serverID, proto.CmdUpgrade, map[string]any{"url": url, "sha256": sum})
 		status := "ok"
 		if err != nil {
 			status = "fail: " + err.Error()
@@ -188,7 +188,7 @@ func (a *App) JanitorAutoUpgrade() {
 		fromVer := s.AgentVersion
 		go func(targetSid, from, targetUrl, targetSum string) {
 			time.Sleep(time.Duration(rand.Int63n(int64(5 * time.Minute))))
-			err := a.Hub.Send(targetSid, proto.CmdUpgrade, map[string]any{"url": targetUrl, "sha256": targetSum})
+			err := a.Hub.SendPOSIX(targetSid, proto.CmdUpgrade, map[string]any{"url": targetUrl, "sha256": targetSum})
 			status := "ok"
 			if err != nil {
 				status = "fail: " + err.Error()

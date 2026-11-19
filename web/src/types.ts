@@ -22,7 +22,7 @@ export interface Server {
   group?: string; tags?: string[]; note?: string; last_apply?: string;
   traffic_limit_gb?: number; traffic_alert_pct?: number;
   last_heartbeat: string; last_metrics?: LiveMetrics;
-  capabilities?: { log_stream?: boolean; files?: boolean; exec_stream?: boolean };
+  capabilities?: Record<string, boolean | undefined>;
   probes?: Record<string, ProbeSummary>;
 }
 

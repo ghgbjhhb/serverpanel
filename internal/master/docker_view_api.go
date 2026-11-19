@@ -2,11 +2,12 @@ package master
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/example/server-panel/internal/proto"
+	"github.com/gin-gonic/gin"
 )
 
 // handleDockerView requests a read-only container snapshot from the Agent
@@ -20,6 +21,10 @@ func (a *App) handleDockerView(c *gin.Context) {
 		return
 	}
 	trace, err := a.Hub.SendTrace(serverID, proto.CmdDockerView, map[string]any{})
+	if errors.Is(err, errUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline or command queue full"})
 		return

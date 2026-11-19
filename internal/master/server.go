@@ -44,12 +44,12 @@ type App struct {
 	probeCh chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
 	upgradeThrottle *upgradeThrottler
-	mcpSessionMu  sync.Mutex
-	mcpSessions   map[string]mcpSession
-	mcpSSEMu      sync.Mutex
-	mcpSSEStreams map[string]chan []byte
-	mcpTransferMu sync.Mutex
-	mcpTransfers  map[string]*mcpTransferState
+	mcpSessionMu    sync.Mutex
+	mcpSessions     map[string]mcpSession
+	mcpSSEMu        sync.Mutex
+	mcpSSEStreams   map[string]chan []byte
+	mcpTransferMu   sync.Mutex
+	mcpTransfers    map[string]*mcpTransferState
 }
 
 type metricsJob struct {
@@ -267,6 +267,7 @@ func (a *App) Router() *gin.Engine {
 
 	// One-key installers + agent binaries (self-hosted, no GitHub needed).
 	r.GET("/install-agent.sh", a.serveInstallAgent)
+	r.GET("/install-agent-windows.ps1", a.serveInstallAgentWindows)
 	r.GET("/install-master.sh", a.serveInstallMaster)
 	r.Match([]string{"GET", "HEAD"}, "/dl/:name", a.serveDownload)
 
@@ -279,6 +280,7 @@ func (a *App) Router() *gin.Engine {
 	a.RegisterMFARoutes(authed)
 	a.RegisterTokenRoutes(authed)
 	authed.GET("/me", a.handleMe)
+	authed.GET("/interface-ips", a.handleInterfaceIPs)
 	authed.POST("/password", a.handleChangePassword)
 	authed.GET("/settings", a.handleGetSettings)
 	authed.PUT("/settings", a.handlePutSettings)
@@ -294,6 +296,7 @@ func (a *App) Router() *gin.Engine {
 	authed.DELETE("/servers/:id", a.handleDeleteServer)
 	authed.POST("/servers/:id/restart", a.handleRestartAgent)
 	authed.POST("/servers/:id/upgrade", a.handleUpgradeAgent)
+	authed.POST("/servers/:id/service-control", a.handleWindowsServiceControl)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.GET("/status-monitor", a.handleStatusMonitor)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
@@ -513,8 +516,15 @@ func (a *App) requireJWT() gin.HandlerFunc {
 					purpose = "logs"
 				}
 				id, _, err := a.resolveMCPServer(c.Param("serverID"))
-				if err != nil { c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"}); return }
-				for i := range c.Params { if c.Params[i].Key == "serverID" { c.Params[i].Value = id } }
+				if err != nil {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"})
+					return
+				}
+				for i := range c.Params {
+					if c.Params[i].Key == "serverID" {
+						c.Params[i].Value = id
+					}
+				}
 				c.Set("server_ref_resolved", true)
 				t, ok := consumeWSTicket(c.Query("ticket"), id, purpose)
 				if !ok {
@@ -652,6 +662,8 @@ func auditDetail(c *gin.Context) string {
 		return "realm change"
 	case strings.Contains(path, "/frp/"):
 		return "frp change"
+	case strings.HasSuffix(path, "/service-control"):
+		return "windows service " + c.GetString("service_control_detail")
 	case strings.HasSuffix(path, "/upgrade"):
 		return "agent upgrade"
 	case strings.HasSuffix(path, "/restore"):

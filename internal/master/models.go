@@ -32,6 +32,7 @@ type Server struct {
 	OS              string          `gorm:"size:64" json:"os"`
 	Arch            string          `gorm:"size:32" json:"arch"`
 	AgentVersion    string          `gorm:"size:32" json:"agent_version"`
+	AgentFeatures   string          `gorm:"type:text" json:"-"`
 	CPUModel        string          `gorm:"size:128" json:"cpu_model"`
 	CPUCores        int             `json:"cpu_cores"`
 	MemTotal        uint64          `json:"mem_total"`
@@ -44,15 +45,15 @@ type Server struct {
 	LastMetrics     string          `gorm:"type:text" json:"-"`
 	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
 	// Capabilities 运行时能力标记（不入库）：前端据此选择流式或回退通道。
-	Capabilities    map[string]bool `gorm:"-" json:"capabilities,omitempty"`
+	Capabilities map[string]bool `gorm:"-" json:"capabilities,omitempty"`
 	// Probes 最近三网探测摘要（不入库）：前端总览卡片/状态大屏直显
-	Probes          map[string]ProbeSummary `gorm:"-" json:"probes,omitempty"`
+	Probes map[string]ProbeSummary `gorm:"-" json:"probes,omitempty"`
 	// 流量限额与预警保护（0 表示不限额，AlertPct 缺省 80%）
-	TrafficLimitGB  float64         `gorm:"default:0" json:"traffic_limit_gb"`
-	TrafficAlertPct int             `gorm:"default:80" json:"traffic_alert_pct"`
-	LastHeartbeat   *time.Time      `json:"last_heartbeat"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	TrafficLimitGB  float64    `gorm:"default:0" json:"traffic_limit_gb"`
+	TrafficAlertPct int        `gorm:"default:80" json:"traffic_alert_pct"`
+	LastHeartbeat   *time.Time `json:"last_heartbeat"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type ProbeSummary struct {
@@ -139,19 +140,19 @@ type Settings struct {
 	ProbeUnicom  string `gorm:"size:255" json:"probe_unicom"`
 	ProbeMobile  string `gorm:"size:255" json:"probe_mobile"`
 	// 邮件通知（SMTP）：密码只存库不回显；LoginNotify 开启后登录成功即发邮件。
-	SmtpHost   string `gorm:"size:255" json:"smtp_host"`
-	SmtpPort   int    `json:"smtp_port"`
-	SmtpUser   string `gorm:"size:255" json:"smtp_user"`
-	SmtpPass   string `gorm:"size:255" json:"smtp_pass"`
-	SmtpFrom   string `gorm:"size:255" json:"smtp_from"`
-	NotifyMail string `gorm:"size:255" json:"notify_mail"`
-	LoginNotify bool  `json:"login_notify"`
+	SmtpHost    string `gorm:"size:255" json:"smtp_host"`
+	SmtpPort    int    `json:"smtp_port"`
+	SmtpUser    string `gorm:"size:255" json:"smtp_user"`
+	SmtpPass    string `gorm:"size:255" json:"smtp_pass"`
+	SmtpFrom    string `gorm:"size:255" json:"smtp_from"`
+	NotifyMail  string `gorm:"size:255" json:"notify_mail"`
+	LoginNotify bool   `json:"login_notify"`
 }
 
 type AlertEvent struct {
-	ID         uint       `gorm:"primaryKey" json:"id"`
-	ServerID   string     `gorm:"index;size:36" json:"server_id"`
-	Kind       string     `gorm:"size:16;index" json:"kind"`
+	ID       uint   `gorm:"primaryKey" json:"id"`
+	ServerID string `gorm:"index;size:36" json:"server_id"`
+	Kind     string `gorm:"size:16;index" json:"kind"`
 	// Sub 同类告警的子键（服务告警=服务名），实现同名多实例独立去重/恢复。
 	Sub        string     `gorm:"size:128" json:"-"`
 	Message    string     `gorm:"size:255" json:"message"`

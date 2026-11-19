@@ -3,8 +3,7 @@
     <StatusBanner v-if="s && s.status !== 'online'" level="error" title="机器离线" detail="上线后才能管理文件" />
     <template v-else-if="s">
       <div v-if="!filesCap" class="card">
-        <el-alert type="info" :closable="false" show-icon title="该机 Agent 版本低于 0.5.0，暂不支持文件管理"
-          description="在「管理」页升级 Agent 后可用。" />
+        <el-alert type="info" :closable="false" show-icon title="该节点未报告文件管理能力" description="请检查 Agent 版本和节点支持情况。" />
       </div>
       <template v-else>
         <div
@@ -35,14 +34,14 @@
 
           <div class="toolbar">
             <el-breadcrumb separator="/" class="crumbs">
-              <el-breadcrumb-item><a @click.prevent="goTo('/')">/</a></el-breadcrumb-item>
+              <el-breadcrumb-item><a @click.prevent="goTo(pathParts.root)">{{ pathParts.root }}</a></el-breadcrumb-item>
               <el-breadcrumb-item v-for="(seg, i) in segs" :key="i">
                 <a @click.prevent="goTo(prefix(i))">{{ seg }}</a>
               </el-breadcrumb-item>
             </el-breadcrumb>
             <span class="grow"></span>
             <el-input v-model="searchQuery" placeholder="搜索当前目录..." clearable size="small" style="width:160px" />
-            <el-button size="small" :disabled="!path || path === '/'" @click="goUp">上一级</el-button>
+            <el-button size="small" :disabled="!segs.length" @click="goUp">上一级</el-button>
             <el-button size="small" @click="refresh">刷新</el-button>
             <el-button size="small" @click="promptMkdir">新建目录</el-button>
             <el-button size="small" @click="promptNewFile">新建文件</el-button>
@@ -84,12 +83,17 @@
             />
           </div>
 
+          <div class="path-bar">
+            <el-input v-model="pathInput" :placeholder="windows ? '输入绝对路径，如 D:\\' : '输入绝对路径，如 /var/log'" @keyup.enter="goTo(pathInput)">
+              <template #append><el-button @click="goTo(pathInput)">前往</el-button></template>
+            </el-input>
+          </div>
           <div class="quick-bar">
             <span class="quick-label">快捷:</span>
             <span v-for="q in quickLinks" :key="q" class="qpill" @click="goTo(q)">{{ q }}</span>
-            <template v-if="customBookmarks.length">
+            <template v-if="visibleBookmarks.length">
               <span class="quick-label" style="margin-left:6px">收藏:</span>
-              <span v-for="b in customBookmarks" :key="b" class="qpill bookmark" @click="goTo(b)">
+              <span v-for="b in visibleBookmarks" :key="b" class="qpill bookmark" @click="goTo(b)">
                 {{ b }}
                 <button class="bdel" title="移除收藏" @click.stop="removeBookmark(b)">×</button>
               </span>
@@ -115,7 +119,7 @@
             <el-table-column label="操作" width="240" align="right">
               <template #default="{ row }">
                 <el-button v-if="!row.dir" link type="primary" size="small" @click="edit(row)">编辑</el-button>
-                <el-button v-if="!row.dir && isArchive(row.name)" link type="warning" size="small" :loading="extracting === row.name" @click="extractArchive(row)">解压</el-button>
+                <el-button v-if="!windows && !row.dir && isArchive(row.name)" link type="warning" size="small" :loading="extracting === row.name" @click="extractArchive(row)">解压</el-button>
                 <el-button v-if="!row.dir" link size="small" @click="download(row)">下载</el-button>
                 <el-button link size="small" @click="rename(row)">改名</el-button>
                 <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
@@ -220,7 +224,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -232,18 +236,23 @@ import StatusBanner from "../components/StatusBanner.vue";
 import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
 import { createRequestEpoch } from "../utils/requestEpoch";
+import { filePathParts, fileRoot, isWindows, joinFilePath, normalizeFilePath, parentFilePath, supportsFiles } from "../utils/nodePlatform";
 const route = useRoute();
 const { server: s } = useServer(() => route.params.id as string);
 const sid = () => route.params.id as string;
-const filesCap = computed(() => !!s.value?.capabilities?.files);
+const filesCap = computed(() => supportsFiles(s.value));
 
 interface FileEntry { name: string; size: number; dir: boolean; mode: string; mod_time: string; }
+const windows = computed(() => isWindows(s.value));
 const path = ref("/");
+const pathInput = ref("/");
 const rows = ref<FileEntry[]>([]);
 const loading = ref(false);
 const directoryRequests = createRequestEpoch();
 const searchQuery = ref("");
-const quickLinks = ["/etc", "/etc/nginx", "/opt", "/var/log", "/root", "/home", "/usr/local"];
+const quickLinks = computed(() => windows.value
+  ? [fileRoot(s.value), ...["Windows", "ProgramData", "Users"].map(name => joinFilePath(fileRoot(s.value), name, true))]
+  : ["/etc", "/etc/nginx", "/opt", "/var/log", "/root", "/home", "/usr/local"]);
 
 const BOOKMARK_KEY = "server-file-bookmarks";
 function loadBookmarks(): string[] {
@@ -253,6 +262,7 @@ function loadBookmarks(): string[] {
   } catch { return []; }
 }
 const customBookmarks = ref<string[]>(loadBookmarks());
+const visibleBookmarks = computed(() => customBookmarks.value.filter(p => !!normalizeFilePath(p, windows.value)));
 function saveBookmarks() {
   try {
     localStorage.setItem(BOOKMARK_KEY, JSON.stringify(customBookmarks.value));
@@ -260,7 +270,7 @@ function saveBookmarks() {
 }
 function addBookmark() {
   const p = path.value || "/";
-  if (!customBookmarks.value.includes(p) && !quickLinks.includes(p)) {
+  if (!customBookmarks.value.includes(p) && !quickLinks.value.includes(p)) {
     customBookmarks.value.push(p);
     saveBookmarks();
     ElMessage.success(`已收藏路径：${p}`);
@@ -279,10 +289,10 @@ const displayRows = computed(() => {
   return rows.value.filter(r => r.name.toLowerCase().includes(q));
 });
 
-const segs = computed(() => path.value.split("/").filter(Boolean));
-function prefix(i: number) { return "/" + segs.value.slice(0, i + 1).join("/"); }
-function join(dir: string, name: string) { return (dir === "/" ? "" : dir) + "/" + name; }
-function nameOf(p: string) { return p.split("/").filter(Boolean).pop() || ""; }
+const pathParts = computed(() => filePathParts(path.value, windows.value));
+const segs = computed(() => pathParts.value.segments);
+function prefix(i: number) { return pathParts.value.root + segs.value.slice(0, i + 1).join(windows.value ? "\\" : "/"); }
+function join(dir: string, name: string) { return joinFilePath(dir, name, windows.value); }
 
 async function refresh() {
   const serverId = sid();
@@ -307,12 +317,18 @@ async function refresh() {
   }
 }
 function goTo(p: string) {
-  path.value = p.endsWith("/") && p !== "/" ? p.slice(0, -1) : p;
+  const normalized = normalizeFilePath(p, windows.value);
+  if (!normalized) {
+    ElMessage.warning(windows.value ? "请输入带盘符的绝对路径，例如 D:\\" : "请输入以 / 开头的绝对路径");
+    return;
+  }
+  path.value = normalized;
+  pathInput.value = normalized;
   // Clear old-directory actions immediately, before the new request resolves.
   rows.value = [];
   void refresh();
 }
-function goUp() { goTo("/" + segs.value.slice(0, -1).join("/")); }
+function goUp() { goTo(parentFilePath(path.value, windows.value)); }
 function openRow(row: FileEntry) {
   if (row.dir) goTo(join(path.value, row.name));
   else edit(row);
@@ -746,7 +762,7 @@ function ensureAllParentDirs(items: UploadTaskItem[], baseDir: string): UploadTa
   }
 
   const sortedDirs = Array.from(dirMap.values()).sort(
-    (a, b) => a.targetFullPath.split("/").length - b.targetFullPath.split("/").length
+    (a, b) => a.relPath.split("/").length - b.relPath.split("/").length
   );
 
   return [...sortedDirs, ...fileTasks];
@@ -969,12 +985,20 @@ watch(sid, () => {
   rows.value = [];
   loading.value = false;
   path.value = "/";
+  pathInput.value = "/";
   searchQuery.value = "";
   editorOpen.value = false;
   abortUpload.value = true;
-  void refresh();
 });
-onMounted(() => { void refresh(); });
+watch(s, server => {
+  if (!server || server.id !== sid() || !supportsFiles(server) || server.status !== "online") return;
+  // Wait for the selected server's OS before issuing an absolute path.
+  if (path.value === "/" && isWindows(server)) {
+    goTo(fileRoot(server));
+  } else if (!loading.value && rows.value.length === 0) {
+    void refresh();
+  }
+}, { immediate: true });
 onUnmounted(() => { directoryRequests.invalidate(); abortUpload.value = true; });
 </script>
 <style scoped>
@@ -984,6 +1008,7 @@ onUnmounted(() => { directoryRequests.invalidate(); abortUpload.value = true; })
 .crumbs a { font-weight: 600; cursor: pointer; color: var(--ink-2); }
 .crumbs a:hover { color: var(--brand); }
 .grow { flex: 1; }
+.path-bar { margin-bottom: 12px; max-width: 600px; }
 .quick-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; padding: 6px 10px; background: var(--bg); border-radius: 8px; }
 .quick-label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
 .qpill { font-size: 12px; font-family: monospace; background: var(--surface); color: var(--ink-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; transition: all .15s ease; display: inline-flex; align-items: center; gap: 4px; }

@@ -78,6 +78,9 @@ func (m *Module) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if !modules.RequireServerCapability(c, in.ServerID, "realm.linux.v1") {
+		return
+	}
 	if err := m.db.Create(&in).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
@@ -102,6 +105,9 @@ func (m *Module) update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	if !modules.RequireServerCapability(c, r.ServerID, "realm.linux.v1") {
+		return
+	}
 	if err := m.db.Save(&r).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
@@ -111,6 +117,9 @@ func (m *Module) update(c *gin.Context) {
 }
 
 func (m *Module) remove(c *gin.Context) {
+	if !modules.RequireServerCapability(c, c.Param("id"), "realm.linux.v1") {
+		return
+	}
 	m.db.Where("id = ? AND server_id = ?", c.Param("ruleID"), c.Param("id")).Delete(&Rule{})
 	m.push(c.Param("id"))
 	c.JSON(200, gin.H{"ok": true})

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,9 @@ import (
 
 //go:embed scripts/install-agent.sh
 var installAgentSh string
+
+//go:embed scripts/install-agent-windows.ps1
+var installAgentWindowsPS1 string
 
 //go:embed scripts/install-master.sh
 var installMasterSh string
@@ -26,6 +30,17 @@ func (a *App) serveInstallAgent(c *gin.Context) {
 	body = strings.ReplaceAll(body, "{{SHA256_ARM64}}", binaryHash("agent-linux-arm64"))
 	c.Header("Content-Type", "text/x-shellscript")
 	c.String(200, body)
+}
+
+func (a *App) serveInstallAgentWindows(c *gin.Context) {
+	c.Data(200, "text/plain; charset=utf-8", []byte(installAgentWindowsPS1))
+}
+
+// windowsInstallCommand quotes every value for PowerShell single-quoted strings.
+func windowsInstallCommand(base, token, serverID string) string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	base = strings.TrimRight(base, "/")
+	return fmt.Sprintf("& ([scriptblock]::Create((Invoke-RestMethod -Uri %s))) -Master %s -Token %s -ServerId %s", quote(base+"/install-agent-windows.ps1"), quote(base), quote(token), quote(serverID))
 }
 
 // serveInstallMaster serves the master installer.
@@ -77,6 +92,9 @@ func (a *App) serveDownload(c *gin.Context) {
 // 避免 /dl 成为任意文件读取口。
 func allowedDownload(name string) bool {
 	if name == "install-agent.sh" || name == "install-master.sh" {
+		return true
+	}
+	if name == "agent-windows-amd64.exe" || name == "agent-windows-arm64.exe" {
 		return true
 	}
 	if len(name) > 12 && name[:12] == "agent-linux-" {

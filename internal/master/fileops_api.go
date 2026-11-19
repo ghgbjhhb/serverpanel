@@ -3,6 +3,7 @@ package master
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -30,6 +31,10 @@ func (a *App) fileOpCall(c *gin.Context, p proto.FileOpPayload) (*proto.FileOpRe
 	trace, err := a.Hub.SendTrace(serverID, proto.CmdFileOp, map[string]any{
 		"op": p.Op, "path": p.Path, "path2": p.Path2, "content_b64": p.ContentB64,
 	})
+	if errors.Is(err, errUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
+		return nil, false
+	}
 	if err == errOffline {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline"})
 		return nil, false

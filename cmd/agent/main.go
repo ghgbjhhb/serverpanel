@@ -2,9 +2,12 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,11 +20,12 @@ var version = proto.AgentVersion
 
 func main() {
 	var (
-		master   = flag.String("master", "", "master base url, e.g. https://panel.example.com:8080")
-		token    = flag.String("token", "", "registration token")
-		serverID = flag.String("server-id", "", "server id from panel")
-		interval = flag.Int("interval", 15, "metrics interval seconds")
-		watchdog = flag.Bool("upgrade-watchdog", false, "run retained upgrade recovery helper (Linux/root only)")
+		configPath = flag.String("config", "", "absolute path to JSON config")
+		master     = flag.String("master", "", "master base url, e.g. https://panel.example.com:8080")
+		token      = flag.String("token", "", "registration token")
+		serverID   = flag.String("server-id", "", "server id from panel")
+		interval   = flag.Int("interval", 15, "metrics interval seconds")
+		watchdog   = flag.Bool("upgrade-watchdog", false, "run retained upgrade recovery helper (Linux/root only)")
 	)
 	flag.Parse()
 	if *watchdog {
@@ -29,6 +33,27 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	var config diskConfig
+	if *configPath != "" {
+		var err error
+		config, err = loadConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	if *master == "" {
+		*master = config.Master
+	}
+	if *serverID == "" {
+		*serverID = config.ServerID
+	}
+	if *token == "" && config.TokenFile != "" {
+		b, err := os.ReadFile(config.TokenFile)
+		if err != nil {
+			log.Fatalf("read token file: %v", err)
+		}
+		*token = strings.TrimSpace(string(b))
 	}
 	// Token 优先读环境变量/文件，避免只走命令行被 ps 看到明文。
 	// 变量名顺序：AGENT_* > 旧版安装脚本写入的裸 MASTER/TOKEN/SERVER_ID（兼容存量部署）。
@@ -59,7 +84,33 @@ func main() {
 		ServerID: *serverID,
 		Interval: time.Duration(*interval) * time.Second,
 	})
-	a.Run()
+	if err := runAgent(a); err != nil {
+		log.Fatal(err)
+	}
+}
+
+type diskConfig struct {
+	Master    string `json:"master"`
+	ServerID  string `json:"server_id"`
+	TokenFile string `json:"token_file"`
+}
+
+func loadConfig(path string) (diskConfig, error) {
+	var cfg diskConfig
+	if !filepath.IsAbs(path) {
+		return cfg, fmt.Errorf("config path must be absolute")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read config: %w", err)
+	}
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse config: %w", err)
+	}
+	if cfg.TokenFile != "" && !filepath.IsAbs(cfg.TokenFile) {
+		return cfg, fmt.Errorf("token_file must be absolute")
+	}
+	return cfg, nil
 }
 
 // envFirst 依次取第一个非空环境变量：新旧变量名并存的兼容读取。

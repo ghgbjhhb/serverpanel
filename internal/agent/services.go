@@ -60,7 +60,7 @@ const svcTTL = 60 * time.Second
 // ServiceStatus returns active/inactive/unknown per unit (cached).
 // 返回拷贝：调用方改 map 不会污染缓存。
 func ServiceStatus() map[string]string {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return nil
 	}
 	svcMu.Lock()
@@ -94,6 +94,17 @@ func probeServices() map[string]string {
 	out := make(map[string]string, len(list))
 	for _, s := range list {
 		out[s] = "unknown"
+	}
+	if runtime.GOOS == "windows" {
+		results, err := QueryWindowsServices(list)
+		if err == nil {
+			for _, name := range list {
+				if result, ok := results[name]; ok && result.Error == "" {
+					out[name] = result.Status
+				}
+			}
+		}
+		return out
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

@@ -961,7 +961,10 @@ func (a *App) mcpFileOp(serverID string, p proto.FileOpPayload) (*proto.FileOpRe
 	if p.Mode != 0 {
 		payload["mode"] = p.Mode
 	}
-	trace, err := a.Hub.SendTrace(serverID, proto.CmdFileOp, payload)
+	trace, err := a.Hub.SendTracePOSIX(serverID, proto.CmdFileOp, payload)
+	if errors.Is(err, errUnsupported) {
+		return nil, fmt.Errorf("MCP file operations are unsupported on this agent: %w", err)
+	}
 	if err == errOffline {
 		return nil, errors.New("agent offline")
 	}
@@ -1306,7 +1309,9 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		deadline := time.Now().Add(time.Duration(wait) * time.Second)
 		for {
 			res := a.checkMCPJob(c.Request.Context(), args.JobID, args.Offset, args.MaxBytes)
-			if okv, _ := res["ok"].(bool); !okv {
+			// 仅当 ok 显式为 false 时才是失败；transfer 快照/磁盘记录不带 ok 键，
+			// 属于合法的 running/completed 状态，不能误判。
+			if okv, has := res["ok"].(bool); has && !okv {
 				return mcpToolError(req.ID, fmt.Sprint(res["error"]))
 			}
 			state, _ := res["state"].(string)
@@ -1786,14 +1791,19 @@ func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeo
 	start := time.Now()
 	result := mcpExecResult{ServerID: serverID, Status: "error", Exit: -1}
 	var server Server
-	if a.DB.Select("id", "name", "agent_version").Where("id = ?", serverID).First(&server).Error != nil {
+	if a.DB.Select("id", "name", "agent_version", "os").Where("id = ?", serverID).First(&server).Error != nil {
 		result.Status = "not_found"
 		result.Err = "server not found"
 		result.DurationMs = time.Since(start).Milliseconds()
 		return result
 	}
 	result.Name = server.Name
-	if !serverCapabilities(server.AgentVersion)["exec_stream"] {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(server.OS)), "windows") {
+		result.Status = "unsupported"
+		result.Err = "MCP shell operations require a POSIX agent"
+		return result
+	}
+	if !a.hasCapability(serverID, "exec_stream") {
 		result.Status = "unsupported"
 		result.Err = "agent too old, please upgrade to 0.6.0+"
 		result.DurationMs = time.Since(start).Milliseconds()
@@ -1803,10 +1813,13 @@ func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeo
 	session := "mcp-" + uuid.NewString()[:8]
 	ch, unsub := a.Hub.SubscribeExec(session)
 	defer unsub()
-	if err := a.Hub.Send(serverID, proto.CmdExecStream, map[string]any{"session": session, "op": "start", "script": wrapMCPCommandEnv(command), "timeout": timeout}); err != nil {
+	if err := a.Hub.SendPOSIX(serverID, proto.CmdExecStream, map[string]any{"session": session, "op": "start", "script": wrapMCPCommandEnv(command), "timeout": timeout}); err != nil {
 		if err == errOffline {
 			result.Status = "offline"
 			result.Err = "agent offline"
+		} else if errors.Is(err, errUnsupported) {
+			result.Status = "unsupported"
+			result.Err = err.Error()
 		} else {
 			result.Err = "send fail"
 		}

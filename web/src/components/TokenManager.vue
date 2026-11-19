@@ -13,10 +13,19 @@
       <el-table-column label="状态" width="100"><template #default="{ row }">{{ row.revoked_at ? '已吊销' : expired(row) ? '已过期' : '有效' }}</template></el-table-column>
       <el-table-column label="操作" min-width="145"><template #default="{ row }"><el-button size="small" type="danger" plain :disabled="busy" @click="revoke(row)">{{ row.revoked_at ? '断开残留连接' : '吊销并断开' }}</el-button></template></el-table-column>
     </el-table>
-    <div v-if="installCmd" class="token-result">
+    <div v-if="installCmd || windowsCmd || rotationComplete" class="token-result">
       <el-alert title="轮换成功：新安装命令仅本次可见，请立即安全保存并重新部署。旧凭证在下次连接时失效；当前连接不会被主动断开。" type="warning" :closable="false" />
-      <el-input :model-value="installCmd" type="textarea" :rows="5" readonly aria-label="新安装命令（包含敏感凭证）" />
-      <el-button @click="copyCommand">复制安装命令</el-button>
+      <template v-if="installCmd">
+        <p class="muted">Linux：在目标机以 root 执行</p>
+        <el-input :model-value="installCmd" type="textarea" :rows="3" readonly aria-label="Linux 安装命令（包含敏感凭证）" />
+        <el-button @click="copyCommand(installCmd)">复制 Linux 命令</el-button>
+      </template>
+      <p class="muted">Windows：以管理员身份打开 PowerShell 并执行</p>
+      <template v-if="windowsCmd">
+        <el-input :model-value="windowsCmd" type="textarea" :rows="3" readonly aria-label="Windows 安装命令（包含敏感凭证）" />
+        <el-button @click="copyCommand(windowsCmd)">复制 Windows 命令</el-button>
+      </template>
+      <el-alert v-else title="当前主控未提供 Windows 安装命令，请升级主控后重新轮换凭证获取。" type="info" :closable="false" />
       <el-button @click="hideCommand">已安全保存，隐藏</el-button>
     </div>
   </section>
@@ -32,6 +41,8 @@ const tokens = ref<TokenMeta[]>([]);
 const busy = ref(false);
 const loadError = ref("");
 const installCmd = ref("");
+const windowsCmd = ref("");
+const rotationComplete = ref(false);
 const expired = (row: TokenMeta) => !!row.expires_at && Date.parse(row.expires_at) <= Date.now();
 const endpoint = (id: string) => `/servers/${encodeURIComponent(id)}/tokens`;
 async function load() {
@@ -51,7 +62,11 @@ async function rotate() {
   busy.value = true;
   try {
     const { data } = await api.post(`${endpoint(id)}/rotate`, { confirm: true });
-    if (id === props.serverId) installCmd.value = data.install_cmd;
+    if (id === props.serverId) {
+      installCmd.value = typeof data.install_cmd === "string" ? data.install_cmd : "";
+      windowsCmd.value = typeof data.install_cmd_windows === "string" ? data.install_cmd_windows : "";
+      rotationComplete.value = true;
+    }
     emit("changed");
   } catch (e: unknown) { ElMessage.error(errMsg(e, "轮换失败")); }
   finally { busy.value = false; await load(); }
@@ -68,14 +83,15 @@ async function revoke(row: TokenMeta) {
   } catch (e: unknown) { ElMessage.error(errMsg(e, "吊销失败")); }
   finally { busy.value = false; await load(); }
 }
-async function copyCommand() {
-  if (await copyText(installCmd.value)) ElMessage.success("已复制，请安全保存");
+async function copyCommand(command: string) {
+  if (await copyText(command)) ElMessage.success("已复制，请安全保存");
   else ElMessage.warning("复制失败，请手动选择安装命令复制");
 }
+function clearCommands() { installCmd.value = ""; windowsCmd.value = ""; rotationComplete.value = false; }
 async function hideCommand() {
-  try { await ElMessageBox.confirm("确认已经安全保存？隐藏后不能再次查看。", "隐藏安装命令"); installCmd.value = ""; } catch { /* cancelled */ }
+  try { await ElMessageBox.confirm("确认已经安全保存？隐藏后不能再次查看。", "隐藏安装命令"); clearCommands(); } catch { /* cancelled */ }
 }
-watch(() => props.serverId, () => { tokens.value = []; installCmd.value = ""; void load(); }, { immediate: true });
+watch(() => props.serverId, () => { tokens.value = []; clearCommands(); void load(); }, { immediate: true });
 defineExpose({ load });
 </script>
 <style scoped>

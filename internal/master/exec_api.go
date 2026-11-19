@@ -3,6 +3,7 @@ package master
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -41,6 +42,10 @@ func (a *App) handleExecPost(c *gin.Context) {
 		return
 	}
 	trace, err := a.Hub.SendTrace(c.Param("id"), proto.CmdExec, map[string]any{"script": in.Script})
+	if errors.Is(err, errUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
+		return
+	}
 	if err == errOffline {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline"})
 		return
@@ -57,7 +62,7 @@ func (a *App) handleExecPost(c *gin.Context) {
 	a.DB.Create(&AuditLog{ServerID: c.Param("id"),
 		Action: "POST /servers/:id/exec", Target: c.Request.URL.Path,
 		IP: c.ClientIP(), Status: "ok",
-		Detail: "sha=" + scriptHash(in.Script) + " len=" + strconv.Itoa(len(in.Script)),
+		Detail:    "sha=" + scriptHash(in.Script) + " len=" + strconv.Itoa(len(in.Script)),
 		CreatedAt: time.Now()})
 	c.JSON(202, gin.H{"trace_id": trace})
 }
@@ -130,7 +135,15 @@ func (a *App) handleLogsPost(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "service or path required"})
 		return
 	}
-	trace, err := a.Hub.SendTrace(c.Param("id"), proto.CmdExec, map[string]any{"script": script})
+	if !a.hasCapability(c.Param("id"), "logs") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent does not support Linux logs", "code": "unsupported"})
+		return
+	}
+	trace, err := a.Hub.SendTracePOSIX(c.Param("id"), proto.CmdExec, map[string]any{"script": script})
+	if errors.Is(err, errUnsupported) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
+		return
+	}
 	if err == errOffline {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline"})
 		return

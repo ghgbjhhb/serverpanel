@@ -22,12 +22,12 @@
   </PageHead>
 
   <div v-if="blocked" class="card">
-    <p>目标服务器未在线或连接异常，无法打开终端。</p>
+    <p>{{ serverInfo && !supportsTerminal(serverInfo) ? '该节点未报告交互终端能力。' : '目标服务器未在线或连接异常，无法打开终端。' }}</p>
     <el-button type="primary" size="small" @click="retry">重试连接</el-button>
   </div>
   <template v-else>
     <div class="sharebar">
-      <div class="sharebar-left">
+      <div v-if="!isWindows(serverInfo)" class="sharebar-left">
         <el-button type="primary" plain size="small" :disabled="!shareCap" @click="openShare">临时远程链接</el-button>
         <span v-if="opened && !shareCap" class="muted">需 Agent 0.6.0+</span>
       </div>
@@ -46,7 +46,7 @@
     </div>
 
     <!-- 高频常用命令胶囊栏 -->
-    <div class="quick-pills-bar">
+    <div v-if="!isWindows(serverInfo)" class="quick-pills-bar">
       <span class="qp-label">常用快捷：</span>
       <button
         v-for="cmd in QUICK_COMMANDS"
@@ -67,7 +67,7 @@
         </div>
         <div ref="box" :style="{ height: isFullscreen ? 'calc(100vh - 54px)' : '68vh' }" />
       </div>
-      <div class="snips card">
+      <div v-if="!isWindows(serverInfo)" class="snips card">
         <div class="shead"><strong>常用命令</strong><el-button link type="primary" size="small" @click="openAdd">＋ 添加</el-button></div>
         <div v-for="s in snips" :key="s.id" class="snip" :title="s.cmd">
           <div class="sname">{{ s.name }}</div>
@@ -238,6 +238,7 @@ import { api, copyText, errMsg, fmtTime, wsTerminalURL } from "../api";
 import { createShareLink, listShareLinks, revokeShareLink } from "../api";
 import type { ShareLink, ShareLinkCreated } from "../api";
 import type { Server } from "../types";
+import { isWindows, supportsTerminal } from "../utils/nodePlatform";
 import PageHead from "../components/PageHead.vue";
 import "@xterm/xterm/css/xterm.css";
 defineOptions({ name: "ServerTerminal" });
@@ -465,7 +466,7 @@ async function open() {
     const { data } = await api.get(`/servers/${sid}`);
     if (request !== openSeq || currentServerId.value !== sid) return;
     serverInfo.value = data;
-    if (data.status !== "online") { blocked.value = true; return; }
+    if (data.status !== "online" || !supportsTerminal(data)) { blocked.value = true; return; }
     shareCap.value = !!data.capabilities?.exec_stream;
   } catch {
     if (request === openSeq && currentServerId.value === sid) blocked.value = true;

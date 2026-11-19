@@ -18,6 +18,12 @@ Agent:
 go run ./cmd/agent --master http://MASTER:8080 --token TOKEN --server-id ID
 ```
 
+### Windows 节点
+
+Windows 节点使用原生 Agent，不需要安装 WSL。Docker 构建的 Master 镜像包含 Windows amd64 和 arm64 安装产物；自行部署 Master 时，可在源码目录运行 `make windows-agent`，将生成的 `downloads/` 目录放在 Master 的工作目录中。Master 通过 `/dl/` 提供这些文件。
+
+在面板创建服务器或轮换 Agent 令牌时，选择 Windows 安装命令，并在目标 Windows 主机的管理员 PowerShell 中执行。Windows Agent 的功能以节点注册时报告的能力为准，Linux 专用的功能不会自动在 Windows 上启用。Windows 服务状态可查询，已接入的服务启动、停止和重启请求须在面板确认；事件日志提供 Application、System、Security 通道的 XML 快照，不支持实时跟随。Windows 防火墙管理、Agent 自动升级和回滚尚未接入；基于 POSIX shell 的 MCP 工具也不支持 Windows。
+
 ## 生产部署
 
 - 必填：`JWT_SECRET`（32 字节随机 hex，见 `.env.example`）。

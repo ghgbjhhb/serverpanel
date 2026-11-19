@@ -22,16 +22,16 @@ var version = "v" + master.MasterVersion
 
 func main() {
 	var (
-		addr    = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
-		dataDir = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
-		secret  = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
-		pubBase = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
-		mcpBase = flag.String("mcp-public-base", os.Getenv("MCP_PUBLIC_BASE"), "public base url for MCP link URLs, e.g. https://panel.example.com/panel-mcp (empty: PUBLIC_BASE + /api/v1/mcp)")
-		trusted = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
-		cors = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
-		tlsAddr = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
-		tlsCert = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
-		tlsKey = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
+		addr     = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
+		dataDir  = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
+		secret   = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
+		pubBase  = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
+		mcpBase  = flag.String("mcp-public-base", os.Getenv("MCP_PUBLIC_BASE"), "public base url for MCP link URLs, e.g. https://panel.example.com/panel-mcp (empty: PUBLIC_BASE + /api/v1/mcp)")
+		trusted  = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
+		cors     = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
+		tlsAddr  = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
+		tlsCert  = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
+		tlsKey   = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
 		noAutoUp = flag.String("auto-upgrade", os.Getenv("AUTO_UPGRADE"), "agent auto upgrade on version drift (1/true default, 0/false to disable)")
 	)
 	flag.Parse()
@@ -96,6 +96,9 @@ func main() {
 	}
 	app.StartJanitor()
 	ensureAdmin(app)
+
+	// Reject unsupported platform configurations before modules persist them.
+	modules.CheckServerCapability = app.CheckServerCapability
 
 	// Module push channels: DB change -> Agent.
 	firewall.Sender = func(serverID string, rules []firewall.Rule) error {

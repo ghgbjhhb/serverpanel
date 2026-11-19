@@ -5,6 +5,9 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /master ./cmd/master
+# 安装入口从工作目录的 downloads/ 提供 Agent，随镜像构建 Windows 版本。
+RUN CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /agent-windows-amd64.exe ./cmd/agent \
+  && CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /agent-windows-arm64.exe ./cmd/agent
 
 # 前端构建：单二进制托管 web/dist，无产物则前端路由 404，故镜像内必带。
 FROM node:20-bookworm-slim AS webbuild
@@ -20,7 +23,10 @@ RUN useradd -r -u 10001 -d /data -s /usr/sbin/nologin panel \
   && apt-get update && apt-get install -y --no-install-recommends wget ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=build /master /master
+COPY --from=build /agent-windows-amd64.exe /downloads/agent-windows-amd64.exe
+COPY --from=build /agent-windows-arm64.exe /downloads/agent-windows-arm64.exe
 COPY --from=webbuild /web/dist /web/dist
+COPY THIRD_PARTY_NOTICES.md /usr/share/doc/server-panel/THIRD_PARTY_NOTICES.md
 USER panel
 VOLUME ["/data"]
 EXPOSE 8080

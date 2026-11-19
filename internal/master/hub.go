@@ -14,11 +14,13 @@ import (
 
 // AgentConn one online Agent connection.
 type AgentConn struct {
-	ServerID string
-	Conn     *websocket.Conn
-	mu       sync.Mutex
-	lastSeen time.Time
-	features map[string]bool
+	ServerID         string
+	Conn             *websocket.Conn
+	mu               sync.Mutex
+	lastSeen         time.Time
+	features         map[string]bool
+	awaitingRegister bool
+	osName           string
 }
 
 // Hub online Agent registry + downlink delivery + terminal/logs fanout + exec rendezvous.
@@ -140,7 +142,7 @@ func (h *Hub) reapLoop() {
 
 // Attach registers/replaces an Agent connection.
 func (h *Hub) Attach(serverID string, c *websocket.Conn) *AgentConn {
-	ac := &AgentConn{ServerID: serverID, Conn: c, lastSeen: time.Now()}
+	ac := &AgentConn{ServerID: serverID, Conn: c, lastSeen: time.Now(), awaitingRegister: true}
 	h.mu.Lock()
 	old, dup := h.agents[serverID]
 	h.agents[serverID] = ac
@@ -181,9 +183,20 @@ func (h *Hub) Touch(serverID string) {
 	}
 }
 
-func (h *Hub) write(ac *AgentConn, b []byte) error {
+func (h *Hub) write(ac *AgentConn, msgType string, b []byte, posix bool) error {
 	ac.mu.Lock()
 	defer ac.mu.Unlock()
+	if err := ac.commandAllowedLocked(msgType); err != nil {
+		return err
+	}
+	if msgType == proto.CmdFetchLogs {
+		if err := ac.logCommandAllowedLocked(b); err != nil {
+			return err
+		}
+	}
+	if posix && ac.osName == "windows" {
+		return errUnsupported
+	}
 	// 控制面写超时 5s：慢/半死连接快速失败，避免同 Agent 下发队头阻塞。
 	ac.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return ac.Conn.WriteMessage(websocket.TextMessage, b)
@@ -202,6 +215,15 @@ func (h *Hub) Close() {
 
 // Send downlink command (fire-and-forget).
 func (h *Hub) Send(serverID, msgType string, payload any) error {
+	return h.send(serverID, msgType, payload, false)
+}
+
+// SendPOSIX refuses Master-generated shell scripts on Windows connections.
+func (h *Hub) SendPOSIX(serverID, msgType string, payload any) error {
+	return h.send(serverID, msgType, payload, true)
+}
+
+func (h *Hub) send(serverID, msgType string, payload any, posix bool) error {
 	h.mu.RLock()
 	ac, ok := h.agents[serverID]
 	h.mu.RUnlock()
@@ -212,7 +234,7 @@ func (h *Hub) Send(serverID, msgType string, payload any) error {
 	if err != nil {
 		return err
 	}
-	return h.write(ac, b)
+	return h.write(ac, msgType, b, posix)
 }
 
 // pendingCountLocked 统计某服务器未回执的 trace 数（调用方已持 pendMu）。
@@ -229,6 +251,14 @@ func (h *Hub) pendingCountLocked(serverID string) int {
 // SendTrace sends a command and registers a pending slot for its回执.
 // Returns the trace ID for polling. Slots are capped: full returns 429 upstream.
 func (h *Hub) SendTrace(serverID, msgType string, payload map[string]any) (string, error) {
+	return h.sendTrace(serverID, msgType, payload, false)
+}
+
+func (h *Hub) SendTracePOSIX(serverID, msgType string, payload map[string]any) (string, error) {
+	return h.sendTrace(serverID, msgType, payload, true)
+}
+
+func (h *Hub) sendTrace(serverID, msgType string, payload map[string]any, posix bool) (string, error) {
 	max, _ := h.pendingLimit()
 	h.pendMu.Lock()
 	// 限额按 serverID 分桶：一台不回执的 Agent 不能挤占全站 trace 预算，
@@ -263,7 +293,7 @@ func (h *Hub) SendTrace(serverID, msgType string, payload map[string]any) (strin
 		h.pendMu.Unlock()
 		return "", err
 	}
-	if err := h.write(ac, b); err != nil {
+	if err := h.write(ac, msgType, b, posix); err != nil {
 		h.pendMu.Lock()
 		delete(h.pending, trace)
 		h.pendMu.Unlock()

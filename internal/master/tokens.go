@@ -122,5 +122,5 @@ func (a *App) handleRotateToken(c *gin.Context) {
 	base := strings.TrimRight(publicBase(c), "/")
 	cmd := "curl -fsSL " + shellQuote(base+"/install-agent.sh") + " | bash -s -- --token " + shellQuote(raw) + " --server-id " + shellQuote(s.ID) + " --master " + shellQuote(base)
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"ok": true, "id": fresh.ID, "token": raw, "install_cmd": cmd, "expires_at": exp, "redeploy_required": true, "connection_preserved": true, "note": "old credentials revoked; current connection preserved only until disconnect. Redeploy with this command before restarting the agent; normal upgrade does not distribute the new token."})
+	c.JSON(200, gin.H{"ok": true, "id": fresh.ID, "token": raw, "install_cmd": cmd, "install_cmd_windows": windowsInstallCommand(base, raw, s.ID), "expires_at": exp, "redeploy_required": true, "connection_preserved": true, "note": "old credentials revoked; current connection preserved only until disconnect. Redeploy with this command before restarting the agent; normal upgrade does not distribute the new token."})
 }

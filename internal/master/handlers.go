@@ -110,6 +110,7 @@ func agentVersionAtLeast(ver, min string) bool {
 // serverCapabilities 按 Agent 版本推导能力标记（返回给前端门控 UI/接口）。
 func serverCapabilities(ver string) map[string]bool {
 	return map[string]bool{
+		"terminal": true, "exec": true, "logs": true,
 		"log_stream":  agentVersionAtLeast(ver, "0.3.0"),
 		"files":       agentVersionAtLeast(ver, "0.5.0"),
 		"exec_stream": agentVersionAtLeast(ver, "0.6.0"),
@@ -119,27 +120,27 @@ func serverCapabilities(ver string) map[string]bool {
 // hasCapability 服务端能力校验（旧 Agent 直接 400 并提示升级）。
 func (a *App) hasCapability(serverID, cap string) bool {
 	var s Server
-	if err := a.DB.Select("agent_version").Where("id = ?", serverID).First(&s).Error; err != nil {
+	if err := a.DB.Select("id", "agent_version", "agent_features").Where("id = ?", serverID).First(&s).Error; err != nil {
 		return false
 	}
-	return serverCapabilities(s.AgentVersion)[cap]
+	return a.capabilitiesForServer(s)[cap]
 }
 
 // capabilityOf 返回服务器存在性与能力集。
 func (a *App) capabilityOf(serverID string) (map[string]bool, bool) {
 	var s Server
-	if err := a.DB.Select("agent_version").Where("id = ?", serverID).First(&s).Error; err != nil {
+	if err := a.DB.Select("id", "agent_version", "agent_features").Where("id = ?", serverID).First(&s).Error; err != nil {
 		return nil, false
 	}
-	return serverCapabilities(s.AgentVersion), true
+	return a.capabilitiesForServer(s), true
 }
 
 // handleCreateServer add server: ServerID + one-time token + install cmd.
 func (a *App) handleCreateServer(c *gin.Context) {
 	var in struct {
-		Name  string `json:"name"`
-		Group string `json:"group"`
-		Note  string `json:"note"`
+		Name  string   `json:"name"`
+		Group string   `json:"group"`
+		Note  string   `json:"note"`
 		Tags  []string `json:"tags"`
 	}
 	_ = c.ShouldBindJSON(&in)
@@ -166,9 +167,10 @@ func (a *App) handleCreateServer(c *gin.Context) {
 	// install_cmd 含一次性 token：只返回一次，审计仅记 hash（见 auditMiddleware）。
 	base := publicBase(c)
 	c.JSON(200, gin.H{
-		"server":      srv,
-		"token":       raw,
-		"install_cmd": "curl -fsSL " + shellQuote(base+"/install-agent.sh") + " | bash -s -- --token " + shellQuote(raw) + " --server-id " + shellQuote(id) + " --master " + shellQuote(base),
+		"server":              srv,
+		"token":               raw,
+		"install_cmd":         "curl -fsSL " + shellQuote(base+"/install-agent.sh") + " | bash -s -- --token " + shellQuote(raw) + " --server-id " + shellQuote(id) + " --master " + shellQuote(base),
+		"install_cmd_windows": windowsInstallCommand(base, raw, id),
 	})
 }
 
@@ -330,7 +332,7 @@ func (a *App) fillLive(s *Server, full bool) {
 	} else if s.Status == "online" {
 		s.Status = "offline"
 	}
-	s.Capabilities = serverCapabilities(s.AgentVersion)
+	s.Capabilities = a.capabilitiesForServer(*s)
 	raw, ok := a.Hub.GetLive(s.ID)
 	if !ok && s.LastMetrics != "" {
 		raw = json.RawMessage(s.LastMetrics)

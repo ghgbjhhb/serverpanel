@@ -4,6 +4,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/example/server-panel/internal/agent"
@@ -20,6 +21,19 @@ func TestWatchdogFlagRejectedOutsideLinuxRoot(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	if os.Getenv("PT_AGENT_WATCHDOG") != "" {
 		t.Skip("child already running")
+	}
+}
+
+func TestConfigPathsMustBeAbsolute(t *testing.T) {
+	if _, err := loadConfig("relative.json"); err == nil {
+		t.Fatal("relative config path accepted")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"master":"https://example.invalid","server_id":"one","token_file":"relative-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("relative token path accepted")
 	}
 }
 

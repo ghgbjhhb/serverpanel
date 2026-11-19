@@ -46,7 +46,7 @@ func loopbackWS(t *testing.T) (*wsConn, func() (string, proto.ExecChunkPayload))
 		select {
 		case msg := <-frames:
 			var env struct {
-				Type    string               `json:"type"`
+				Type    string                 `json:"type"`
 				Payload proto.ExecChunkPayload `json:"payload"`
 			}
 			if err := json.Unmarshal(msg, &env); err != nil {
@@ -126,12 +126,14 @@ func TestExecStreamStopSafe(t *testing.T) {
 
 func TestBuildExecStreamCmd(t *testing.T) {
 	cmd, cleanup, err := buildExecCommand(context.Background(), "echo hi")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer cleanup()
 	joined := strings.Join(append([]string{cmd.Path}, cmd.Args...), " ")
 	if runtime.GOOS == "windows" {
-		if !strings.Contains(joined, "cmd") {
-			t.Fatalf("windows cmd missing: %s", joined)
+		if !strings.Contains(strings.ToLower(joined), "powershell") {
+			t.Fatalf("windows PowerShell missing: %s", joined)
 		}
 	} else if !strings.Contains(joined, "bash") {
 		t.Fatalf("bash missing: %s", joined)
@@ -143,7 +145,7 @@ func TestExecStreamOrder(t *testing.T) {
 	w, next := loopbackWS(t)
 	script := "echo out1; echo err1 >&2; echo out2"
 	if runtime.GOOS == "windows" {
-		script = "echo out1& echo err1 1>&2& echo out2"
+		script = "Write-Output out1; [Console]::Error.WriteLine('err1'); Write-Output out2"
 	}
 	sess := "share-order01"
 	HandleExecStream(w, "s1", proto.ExecStreamPayload{Session: sess, Op: "start", Script: script})
@@ -174,7 +176,7 @@ func TestExecStreamOrder(t *testing.T) {
 // windows 用 cmd 自带 for（避开 cmd 引用转义坑和外部依赖），都没有就 ""。
 func bigOutputScript() string {
 	if runtime.GOOS == "windows" {
-		return "for /L %i in (1,1,80) do @echo " + strings.Repeat("A", 8100)
+		return "1..80 | ForEach-Object { Write-Output ('A' * 8100) }"
 	}
 	if _, err := exec.LookPath("yes"); err != nil {
 		return ""
@@ -229,9 +231,7 @@ func TestExecStreamTimeoutPartial(t *testing.T) {
 	w, next := loopbackWS(t)
 	script := "echo BEFORE; sleep 30"
 	if runtime.GOOS == "windows" {
-		// ping 的 stderr 默认继承管道：子进程活着就占住写端，EOF 拖到 ping 结束；
-		// 2>nul 断掉继承，kill 后立刻 EOF。
-		script = "echo BEFORE& ping -n 11 127.0.0.1 >nul 2>nul"
+		script = "Write-Output BEFORE; Start-Sleep -Seconds 30"
 	}
 	sess := "share-timeout01"
 	start := time.Now()

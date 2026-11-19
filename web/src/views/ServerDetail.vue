@@ -25,7 +25,7 @@
 
         <div class="spec-item">
           <span class="spec-label">系统与架构</span>
-          <div class="spec-val" :title="s.os || '—'">{{ s.os || "Linux" }} <span class="tag-arch">{{ s.arch || "amd64" }}</span></div>
+          <div class="spec-val" :title="s.os || '—'">{{ s.os || "—" }} <span class="tag-arch">{{ s.arch || "—" }}</span></div>
         </div>
 
         <div class="spec-item">
@@ -63,7 +63,7 @@
         <div class="kpi-detail">
           <div class="kpi-name">CPU 使用率</div>
           <div class="kpi-main" :class="heat(cpu)">{{ cpu.toFixed(1) }}%</div>
-          <div class="kpi-sub mono" title="1 / 5 / 15 分钟平均负载">
+          <div v-if="!isWindows(s)" class="kpi-sub mono" title="1 / 5 / 15 分钟平均负载">
             负载 {{ lm ? `${lm.load1.toFixed(2)} / ${lm.load5.toFixed(2)}` : "—" }}
           </div>
         </div>
@@ -131,7 +131,7 @@
         <div class="chart-radios">
           <el-radio-group v-model="metricType" size="small" @change="draw">
             <el-radio-button label="cpu_mem">CPU 与内存</el-radio-button>
-            <el-radio-button label="load">系统平均负载</el-radio-button>
+            <el-radio-button v-if="!isWindows(s)" label="load">系统平均负载</el-radio-button>
             <el-radio-button label="net">网络速率吞吐</el-radio-button>
             <el-radio-button label="disk_io">磁盘读写速率</el-radio-button>
           </el-radio-group>
@@ -227,7 +227,7 @@
                 <span class="st" :class="row.ok ? 'ok' : 'bad'">{{ row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="150" align="right">
+            <el-table-column v-if="!isWindows(s) || s?.capabilities?.['service_control.windows.v1']" label="操作" width="150" align="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'restart')">重启</el-button>
                 <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'start')">启动</el-button>
@@ -249,7 +249,7 @@
             <el-table-column label="内存" width="75">
               <template #default="{ row }"><span class="mono">{{ row.mem.toFixed(1) }}%</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="65" align="right">
+            <el-table-column v-if="!isWindows(s)" label="操作" width="65" align="right">
               <template #default="{ row }">
                 <el-button link type="danger" size="small" @click="killProc(row)">结束</el-button>
               </template>
@@ -279,6 +279,7 @@ import { api, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, m
 import { useServer } from "../composables/useServers";
 import { makeHourlySeries, type HourlyTrafficReport } from "../utils/hourlyTraffic";
 import { runExecAndWait } from "../utils/installScripts";
+import { isWindows } from "../utils/nodePlatform";
 import RingGauge from "../components/RingGauge.vue";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
@@ -374,6 +375,13 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
   }
   svcBusy.value = name;
   try {
+    if (isWindows(s.value)) {
+      const { data } = await api.post(`/servers/${encodeURIComponent(serverId)}/service-control`, { name, action: act, confirm: true });
+      if (data?.status !== "accepted") throw new Error("服务操作未获确认，请检查服务状态");
+      ElMessage.success(`已向 Windows 提交${actNames[act]}请求，请稍后查看服务状态`);
+      setTimeout(reload, 3000);
+      return;
+    }
     const res = await runExecAndWait(serverId, `systemctl ${act} ${name}`);
     if (res.ok) {
       ElMessage.success(`服务 ${name} 已执行${actNames[act]}`);

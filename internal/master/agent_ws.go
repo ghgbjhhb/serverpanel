@@ -41,6 +41,20 @@ type rawEnvelope struct {
 	Payload  json.RawMessage `json:"payload"`
 }
 
+// agentConnectionIP resolves forwarding headers only when the immediate peer is
+// a configured trusted proxy. Gin then walks the forwarded chain from right to
+// left, preventing an untrusted client from supplying a fake earlier address.
+func agentConnectionIP(c *gin.Context, trustedProxies []string) string {
+	peer, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+	if err != nil {
+		peer = c.Request.RemoteAddr
+	}
+	if trustedRemoteIP(c.Request, trustedProxies) {
+		return c.ClientIP()
+	}
+	return peer
+}
+
 // handleAgentWS Agent long-conn entry: query token + server_id auth.
 func (a *App) handleAgentWS(c *gin.Context) {
 	token := c.Query("token")
@@ -120,24 +134,28 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if ac, ok := a.Hub.Get(serverID); ok && ac.Conn == conn {
 				ac.mu.Lock()
 				ac.features = make(map[string]bool, len(rp.Features))
+				ac.awaitingRegister = false
+				ac.osName = strings.ToLower(strings.TrimSpace(rp.HostInfo.OS))
 				for _, feature := range rp.Features {
 					ac.features[feature] = true
 				}
 				ac.mu.Unlock()
 			}
-			peer, _, _ := net.SplitHostPort(c.Request.RemoteAddr)
+			peer := agentConnectionIP(c, a.Cfg.TrustedProxies)
 			v4, v6 := proto.HostPublicIPs(rp.HostInfo.IPv4, rp.HostInfo.IPv6, peer)
 			// 服务端收敛长度/字符集，避免被控 Agent 撑爆列/污染展示。
 			hostname := truncateRunes(rp.HostInfo.Hostname, 128)
 			cpuModel := truncateRunes(rp.HostInfo.CPUModel, 256)
 			osName := truncateRunes(rp.HostInfo.OS+" "+rp.HostInfo.Platform, 128)
 			arch := truncateRunes(rp.HostInfo.Arch, 32)
+			featuresJSON, _ := json.Marshal(rp.Features)
 			a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
-				"hostname":      hostname,
-				"os":            osName,
-				"arch":          arch,
-				"agent_version": truncateRunes(rp.AgentVer, 64),
-				"cpu_model":     cpuModel, "cpu_cores": rp.HostInfo.CPUCores,
+				"agent_features": string(featuresJSON),
+				"hostname":       hostname,
+				"os":             osName,
+				"arch":           arch,
+				"agent_version":  truncateRunes(rp.AgentVer, 64),
+				"cpu_model":      cpuModel, "cpu_cores": rp.HostInfo.CPUCores,
 				"mem_total": rp.HostInfo.MemTotal, "boot_time": rp.HostInfo.BootTime,
 				"ipv4":   v4,
 				"ipv6":   v6,
@@ -203,28 +221,30 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			} else if strings.EqualFold(p.Status, "ok") {
 				a.resolveAlertSub(serverID, "apply", p.Kind)
 			}
-			case proto.MsgExecResult:
-				a.Hub.Resolve(env.TraceID, env.Payload)
-			case proto.MsgDockerViewResult:
-				a.Hub.Resolve(env.TraceID, env.Payload)
-			case proto.MsgFileOpResult:
-				a.Hub.Resolve(env.TraceID, env.Payload)
-			case proto.MsgTerminal:
-				var p struct {
-					Session string `json:"session"`
-					Data    string `json:"data"`
-				}
-				if err := json.Unmarshal(env.Payload, &p); err != nil {
-					continue
-				}
-				a.Hub.PublishTerminal(p.Session, []byte(p.Data))
-			case proto.MsgLogChunk:
-				// 整包透传给订阅者（data/done/err 结构由浏览器解析）。
-				var p proto.LogChunkPayload
-				if err := json.Unmarshal(env.Payload, &p); err != nil || p.Session == "" {
-					continue
-				}
-				a.Hub.PublishLogs(p.Session, env.Payload)
+		case proto.MsgExecResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgDockerViewResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgFileOpResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgWindowsServiceResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgTerminal:
+			var p struct {
+				Session string `json:"session"`
+				Data    string `json:"data"`
+			}
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				continue
+			}
+			a.Hub.PublishTerminal(p.Session, []byte(p.Data))
+		case proto.MsgLogChunk:
+			// 整包透传给订阅者（data/done/err 结构由浏览器解析）。
+			var p proto.LogChunkPayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil || p.Session == "" {
+				continue
+			}
+			a.Hub.PublishLogs(p.Session, env.Payload)
 		case proto.MsgExecChunk:
 			// 流式命令输出整包透传给 SSE 订阅者（share 临时链接）。
 			var p proto.ExecChunkPayload
@@ -244,6 +264,10 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 	var s Server
 	if err := a.DB.Where("id = ?", serverID).First(&s).Error; err != nil {
 		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if !a.capabilitiesForServer(s)["terminal"] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent does not support terminal", "code": "unsupported"})
 		return
 	}
 	session := c.Query("session")
@@ -272,7 +296,10 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 	a.logTerminal(c, serverID, session, "terminal open")
 	defer a.logTerminal(c, serverID, session, "terminal close")
 
-	_ = a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"})
+	if err := a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"}); err != nil {
+		_ = bconn.WriteMessage(websocket.TextMessage, []byte(`{"error":"agent unavailable or terminal unsupported"}`))
+		return
+	}
 
 	ch, unsub := a.Hub.SubscribeTerminal(session)
 	defer func() {
@@ -379,8 +406,15 @@ func validateLogsStart(source, service, path string) error {
 		if !logsPathAllow(path) {
 			return errors.New("path must be a file under /var/log/")
 		}
+	case "eventlog":
+		if service != "Application" && service != "System" && service != "Security" {
+			return errors.New("event log channel must be Application, System, or Security")
+		}
+		if path != "" {
+			return errors.New("event log path must be empty")
+		}
 	default:
-		return errors.New("source must be journal or file")
+		return errors.New("source must be journal, file, or eventlog")
 	}
 	return nil
 }
@@ -393,6 +427,11 @@ func (a *App) handleBrowserLogsWS(c *gin.Context) {
 	var s Server
 	if err := a.DB.Where("id = ?", serverID).First(&s).Error; err != nil {
 		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	capabilities := a.capabilitiesForServer(s)
+	if !capabilities["log_stream"] && !capabilities["logs.eventlog.snapshot.v1"] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "agent does not support logs", "code": "unsupported"})
 		return
 	}
 	session := c.Query("session")
@@ -473,11 +512,17 @@ func (a *App) handleBrowserLogsWS(c *gin.Context) {
 					pushErr(err.Error())
 					continue
 				}
+				if in.Source == "eventlog" && in.Follow {
+					pushErr("event log follow is not supported")
+					continue
+				}
 				if err := a.Hub.Send(serverID, proto.CmdFetchLogs, map[string]any{
 					"session": session, "op": "start", "source": in.Source,
 					"service": in.Service, "path": in.Path, "lines": in.Lines, "follow": in.Follow,
 				}); err == errOffline {
 					pushErr("agent offline")
+				} else if err != nil {
+					pushErr(err.Error())
 				}
 			}
 		}

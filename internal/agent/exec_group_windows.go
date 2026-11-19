@@ -4,12 +4,15 @@ package agent
 
 import (
 	"os/exec"
+	"strconv"
 )
 
 func setExecPgid(cmd *exec.Cmd) {}
 
 func killExecGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
+		// Ask Windows to terminate the process tree before falling back to the parent.
+		_ = exec.Command("taskkill.exe", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run()
 		_ = cmd.Process.Kill()
 	}
 }
