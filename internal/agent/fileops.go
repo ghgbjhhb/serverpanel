@@ -75,6 +75,8 @@ func fileFail(msg string) proto.FileOpResultPayload {
 
 func runFileOp(p proto.FileOpPayload) proto.FileOpResultPayload {
 	switch p.Op {
+	case "project_list", "project_read":
+		return projectFileOp(p)
 	case "list":
 		return fileOpList(p.Path)
 	case "read":

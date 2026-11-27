@@ -41,6 +41,14 @@ Windows 节点使用原生 Agent，不需要安装 WSL。Docker 构建的 Master
 - 恢复前自动再备一份 `restore-auto-*.db`，恢复后 Master 自动重启。
 - Docker 部署自带 `restart: unless-stopped`，恢复后自动拉起。
 
+## MCP 增强（0.9.0）
+
+- Windows 整目录传输使用系统 tar.exe 打包、复用原有分块文件传输及 SHA256 校验，再在目标机解包。支持 Linux / Windows 混合传输；Windows 目录需位于盘符根目录之下，源目录父级需要可写。压缩包上限 1 GiB；目录内容变化时不能保证继续原断点。
+- Windows 异步命令在执行过程中保留可增量读取的输出，check_job 可使用 next_offset；任务中心详情每 2 秒刷新。输出仍受 Agent 原有输出限制；Master 重启后原 Windows 任务不能保证继续执行。
+- MCP 新增项目只读链接，绑定一个服务器 UUID 和绝对项目根目录。仅开放 list_servers、check_servers、list_dir、read_file_lines；项目文件访问由 Agent 的 os.Root 限制在根目录内，单文件最多 5 MiB，禁止任意执行、写入、部署和传输。旧 Agent 不支持时明确拒绝，不降级为无限制读文件。项目根目录由管理员选定，应仅包含允许公开给该链接的资料。
+- inspect_service 支持 Windows 服务、进程、TCP/UDP 端口查询。旧全量、调试、只读链接的原有权限不变。
+- Master 0.9.0、Agent 0.8.6，协议仍为 v1。由于使用 os.Root，Go 最低构建版本提高至 1.24；项目链接需要升级 Agent。Windows 客户端仍按现有手动升级方式更新。
+
 ## VPS 资产与历史指标优化（0.8.21）
 
 - 「运维 → VPS 资产」登记节点的供应商、币种、每期费用、续费周期、到期日期和带宽，按币种汇总折合月费和年费，显示 30 天内到期及已过期的节点。到期日按 UTC 日历日期计算；不自动续费或换算汇率。

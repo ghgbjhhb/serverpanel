@@ -1,6 +1,6 @@
 module github.com/example/server-panel
 
-go 1.23
+go 1.24
 
 require (
 	github.com/UserExistsError/conpty v0.1.4

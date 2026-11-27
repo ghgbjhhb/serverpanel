@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -281,16 +282,30 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 		}
 	}
 	if srcIsDir {
-		if (!sourceLocal && a.mcpWindows(sourceID)) || (!destLocal && a.mcpWindows(destID)) {
-			return gin.H{"ok": false, "error": "Windows directory transfers require a file archive; transfer an individual file instead"}
+		sourceWindows := !sourceLocal && a.mcpWindows(sourceID)
+		destWindows := !destLocal && a.mcpWindows(destID)
+		if (sourceWindows && !a.agentSupports(sourceID, "chunked_files")) || (destWindows && !a.agentSupports(destID, "chunked_files")) {
+			return gin.H{"ok": false, "error": "Windows directory transfer requires native chunked file support"}
 		}
 		srcTar := fmt.Sprintf("/tmp/.mcp-dir-src-%s.tar.gz", id)
 		if sourceLocal {
 			srcTar = filepath.Join(os.TempDir(), fmt.Sprintf(".mcp-dir-src-%s.tar.gz", id))
+		} else if sourceWindows {
+			srcPath = path.Clean(strings.ReplaceAll(srcPath, "\\", "/"))
+			if !mcpWindowsPath(srcPath) {
+				return gin.H{"ok": false, "error": "Windows directory source must be below a drive root"}
+			}
+			srcTar = mcpParent(srcPath) + "/.mcp-dir-src-" + id + ".tar.gz"
 		}
 		dstTar := fmt.Sprintf("/tmp/.mcp-dir-dst-%s.tar.gz", id)
 		if destLocal {
 			dstTar = filepath.Join(os.TempDir(), fmt.Sprintf(".mcp-dir-dst-%s.tar.gz", id))
+		} else if destWindows {
+			dstPath = path.Clean(strings.ReplaceAll(dstPath, "\\", "/"))
+			if !mcpWindowsPath(dstPath) {
+				return gin.H{"ok": false, "error": "Windows directory destination must be below a drive root"}
+			}
+			dstTar = mcpParent(dstPath) + "/.mcp-dir-dst-" + id + ".tar.gz"
 		}
 		if sourceLocal {
 			if perr := a.runLocalTar(ctx, 120, "-czf", srcTar, "-C", srcPath, "."); perr != nil {
@@ -298,14 +313,17 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 			}
 			defer func() { _ = os.Remove(srcTar) }()
 		} else {
-			packCmd := fmt.Sprintf("tar -czf %s -C %s .", shellSingleQuote(srcTar), shellSingleQuote(srcPath))
-			packRes := a.runMCPCommand(ctx, sourceID, packCmd, 120)
-			if packRes.Exit != 0 {
-				return gin.H{"ok": false, "error": "pack source directory failed: " + strings.TrimSpace(packRes.Err+" "+packRes.Output)}
-			}
 			defer func() {
 				_, _ = a.mcpFileOp(sourceID, proto.FileOpPayload{Op: "delete", Path: srcTar})
 			}()
+			packCmd := fmt.Sprintf("tar -czf %s -C %s .", shellSingleQuote(srcTar), shellSingleQuote(srcPath))
+			if sourceWindows {
+				packCmd = "tar.exe -czf " + psLiteral(srcTar) + " -C " + psLiteral(srcPath) + " .\nexit $LASTEXITCODE"
+			}
+			packRes := a.runMCPCommandForOS(ctx, sourceID, packCmd, 120, sourceWindows)
+			if packRes.Exit != 0 {
+				return gin.H{"ok": false, "error": "pack source directory failed: " + strings.TrimSpace(packRes.Err+" "+packRes.Output)}
+			}
 		}
 
 		res := a.mcpTransfer(ctx, srcRef, srcTar, dstRef, dstTar, "0600", id, state)
@@ -326,7 +344,10 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 		} else {
 			unpackCmd := fmt.Sprintf("mkdir -p %s && tar -xzf %s -C %s && rm -f -- %s",
 				shellSingleQuote(dstPath), shellSingleQuote(dstTar), shellSingleQuote(dstPath), shellSingleQuote(dstTar))
-			unpackRes := a.runMCPCommand(ctx, destID, unpackCmd, 120)
+			if destWindows {
+				unpackCmd = "[IO.Directory]::CreateDirectory(" + psLiteral(dstPath) + ") | Out-Null\ntar.exe -xzf " + psLiteral(dstTar) + " -C " + psLiteral(dstPath) + "\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nRemove-Item -LiteralPath " + psLiteral(dstTar) + " -Force\nexit 0"
+			}
+			unpackRes := a.runMCPCommandForOS(ctx, destID, unpackCmd, 120, destWindows)
 			if unpackRes.Exit != 0 {
 				return gin.H{"ok": false, "error": "extract destination directory failed: " + strings.TrimSpace(unpackRes.Err+" "+unpackRes.Output)}
 			}

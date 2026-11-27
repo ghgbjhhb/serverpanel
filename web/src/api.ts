@@ -54,12 +54,13 @@ export async function revokeShareLink(serverID: string, linkID: number): Promise
 // 面板级 MCP：一个远程 MCP 链接可访问当前面板管理的全部服务器。
 export interface MCPLink {
   id: number; label: string; scope: string; expires_at: string;
+  project_server_id?: string; project_root?: string;
   last_used_at: string | null; revoked_at: string | null; created_at: string;
 }
 export interface MCPLinkCreated {
   id: number; label: string; mcp_url: string; expires_at: string;
 }
-export async function createMCPLink(opts: { label: string; ttl_seconds: number; scope?: string }): Promise<MCPLinkCreated> {
+export async function createMCPLink(opts: { label: string; ttl_seconds: number; scope?: string; project_server_id?: string; project_root?: string }): Promise<MCPLinkCreated> {
   const { data } = await api.post("/mcp-links", opts);
   return data as MCPLinkCreated;
 }

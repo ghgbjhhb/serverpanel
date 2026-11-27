@@ -146,7 +146,7 @@
 
   <!-- 面板级 MCP 接入 -->
   <el-dialog v-model="mcpShow" title="MCP 接入" width="700px" @open="loadMCPLinks">
-    <p class="muted" style="margin-top:0">生成一条面板级 MCP 链接后，可直接列出、探测并对当前面板管理的服务器执行命令。</p>
+    <p class="muted" style="margin-top:0">按工具范围生成 MCP 链接；项目只读链接仅能访问指定服务器和目录。</p>
     <div style="display:flex; gap:10px; align-items:flex-end; margin:16px 0">
       <el-form-item label="名称" style="margin-bottom:0; flex:1">
         <el-input v-model="mcpLabel" maxlength="60" placeholder="如 ChatGPT / Cursor" />
@@ -156,6 +156,7 @@
           <el-option label="全量（运维）" value="full" />
           <el-option label="远程调试（编程）" value="debug" />
           <el-option label="只读（试用）" value="readonly" />
+          <el-option label="项目只读" value="project" />
         </el-select>
       </el-form-item>
       <el-form-item label="有效期" style="margin-bottom:0; width:150px">
@@ -168,7 +169,16 @@
           <el-option label="长期（10 年）" :value="315360000" />
         </el-select>
       </el-form-item>
-      <el-button type="primary" :loading="mcpGenerating" @click="generateMCPLink">生成链接</el-button>
+      <el-button type="primary" :loading="mcpGenerating" :disabled="mcpScope === 'project' && (!mcpProjectServer || !mcpProjectRoot.trim())" @click="generateMCPLink">生成链接</el-button>
+    </div>
+    <div v-if="mcpScope === 'project'" style="margin-bottom:16px">
+      <el-form-item label="项目服务器">
+        <el-select v-model="mcpProjectServer" filterable placeholder="选择一台服务器" style="width:100%">
+          <el-option v-for="node in servers" :key="node.id" :value="node.id" :label="node.name || node.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="项目根目录"><el-input v-model="mcpProjectRoot" placeholder="Linux 或 Windows 绝对路径" /></el-form-item>
+      <p class="muted" style="font-size:12px">需要 Agent 0.8.6 或更新版本。仅允许列出节点、检查状态、浏览目录和读取文件（单文件不超过 5 MiB），不能执行命令或修改文件。</p>
     </div>
 
     <div v-if="mcpURL" class="card" style="padding:14px; margin-bottom:16px">
@@ -185,9 +195,12 @@
       <el-table-column label="范围" width="100">
         <template #default="{ row }">
           <el-tag size="small" :type="row.scope === 'readonly' ? 'info' : (row.scope === 'debug' ? 'warning' : 'success')">
-            {{ { full: '全量', debug: '调试', readonly: '只读' }[row.scope as string] ?? row.scope ?? '全量' }}
+            {{ { full: '全量', debug: '调试', readonly: '只读', project: '项目只读' }[row.scope as string] ?? row.scope ?? '全量' }}
           </el-tag>
         </template>
+      </el-table-column>
+      <el-table-column label="项目目录" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.project_root || "—" }}</template>
       </el-table-column>
       <el-table-column label="有效期" min-width="170">
         <template #default="{ row }">{{ fmtTime(row.expires_at) }}</template>
@@ -668,6 +681,8 @@ const masterVer = ref("");
 const mcpShow = ref(false);
 const mcpLabel = ref("ChatGPT");
 const mcpScope = ref("debug");
+const mcpProjectServer = ref("");
+const mcpProjectRoot = ref("");
 const mcpTTL = ref(2592000);
 const mcpURL = ref("");
 const mcpLinks = ref<MCPLink[]>([]);
@@ -693,7 +708,7 @@ async function loadMCPLinks() {
 async function generateMCPLink() {
   mcpGenerating.value = true;
   try {
-    const created = await createMCPLink({ label: mcpLabel.value.trim() || "ChatGPT", ttl_seconds: mcpTTL.value, scope: mcpScope.value });
+    const created = await createMCPLink({ label: mcpLabel.value.trim() || "ChatGPT", ttl_seconds: mcpTTL.value, scope: mcpScope.value, ...(mcpScope.value === "project" ? { project_server_id: mcpProjectServer.value, project_root: mcpProjectRoot.value.trim() } : {}) });
     mcpURL.value = created.mcp_url;
     await loadMCPLinks();
     ElMessage.success("MCP 链接已生成");

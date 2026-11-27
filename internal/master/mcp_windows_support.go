@@ -103,3 +103,20 @@ func mcpWindowsGit(dir, action, message string) string {
 	}
 	return ""
 }
+
+func mcpWindowsInspect(target string) string {
+	return "$target = " + psLiteral(target) + `
+if ($target -match '^\d{1,5}$') {
+    $port = [int]$target
+    if ($port -lt 1 -or $port -gt 65535) { throw 'Invalid port' }
+    Write-Output "=== TCP $port ==="
+    Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,State,OwningProcess | Format-Table -AutoSize
+    Write-Output "=== UDP $port ==="
+    Get-NetUDPEndpoint -LocalPort $port -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize
+    exit 0
+}
+$services = @(Get-Service | Where-Object { $_.Name -eq $target -or $_.DisplayName -eq $target })
+if ($services.Count) { $services | Select-Object Name,DisplayName,Status,StartType | Format-List; exit 0 }
+Get-Process | Where-Object { $_.ProcessName -eq $target } | Select-Object Id,ProcessName,CPU,WorkingSet | Format-Table -AutoSize
+exit 0`
+}

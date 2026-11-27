@@ -98,7 +98,7 @@ let timer:ReturnType<typeof setInterval>;
 onMounted(async()=>{
   void load();
   try{const {data}=await api.get<{items:Server[]}>("/servers"); names.value=Object.fromEntries(data.items.map(node=>[node.id,node.name]));}catch{/* task IDs remain visible */}
-  timer=setInterval(()=>{if(visible.value&&detail.value?.task.state==="running")void refreshDetail();else if(!visible.value)void load();},5000);
+  timer=setInterval(()=>{if(visible.value&&detail.value?.task.state==="running")void refreshDetail();else if(!visible.value)void load();},2000);
 });
 onBeforeUnmount(()=>clearInterval(timer));
 </script>

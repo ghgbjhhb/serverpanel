@@ -31,13 +31,31 @@ func (a *App) startWindowsMCPJob(serverID, script string, timeout int) (string, 
 		}
 	}
 	file := filepath.Join(windowsJobDir, id+".json")
+	logFile, err := os.OpenFile(filepath.Join(windowsJobDir, id+".log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(file, []byte("null"), 0600); err != nil {
+		logFile.Close()
+		_ = os.Remove(logFile.Name())
 		return "", err
 	}
 	jobID := "windows." + id
 	a.recordTask(jobID, "command", serverID)
 	go func() {
-		result := a.runMCPCommandForOS(context.Background(), serverID, script, timeout, true)
+		result := a.runMCPCommandStream(context.Background(), serverID, script, timeout, true, func(chunk string) {
+			if _, err := logFile.WriteString(chunk); err != nil {
+				logHub("Windows job log: " + err.Error())
+			}
+		})
+		if result.Err != "" {
+			if _, err := logFile.WriteString("\n" + result.Err); err != nil {
+				logHub("Windows job log: " + err.Error())
+			}
+		}
+		if err := logFile.Close(); err != nil {
+			logHub("Windows job log: " + err.Error())
+		}
 		a.updateTask(jobID, gin.H{"state": "completed", "exit": result.Exit, "output": result.Output + "\n" + result.Err})
 		data, err := json.Marshal(result)
 		if err != nil {
@@ -68,16 +86,23 @@ func checkWindowsMCPJob(jobID string, offset int64, maxBytes int) gin.H {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return gin.H{"ok": false, "error": "invalid job record"}
 	}
-	if result == nil {
-		return gin.H{"ok": true, "job_id": jobID, "state": "running", "exit": nil, "bytes": 0, "offset": 0, "next_offset": 0, "has_more": false, "output": ""}
+	state := "running"
+	var exit any
+	if result != nil {
+		state, exit = "completed", result.Exit
 	}
 	if maxBytes <= 0 {
 		maxBytes = mcpJobDefaultMaxBytes
 	}
 	maxBytes = min(maxBytes, mcpJobMaxBytesLimit)
-	output := result.Output
-	if result.Err != "" {
-		output += "\n" + result.Err
+	var output string
+	if data, err := os.ReadFile(filepath.Join(windowsJobDir, id.String()+".log")); err == nil {
+		output = string(data)
+	} else if result != nil {
+		output = result.Output
+		if result.Err != "" {
+			output += "\n" + result.Err
+		}
 	}
 	size := int64(len(output))
 	if offset < 0 {
@@ -86,5 +111,5 @@ func checkWindowsMCPJob(jobID string, offset int64, maxBytes int) gin.H {
 	offset = min(offset, size)
 	end := min(size, offset+int64(maxBytes))
 	body, start, next := alignUTF8Window(output[offset:end], offset, end < size)
-	return gin.H{"ok": true, "job_id": jobID, "state": "completed", "exit": result.Exit, "bytes": size, "offset": start, "next_offset": next, "has_more": next < size, "output": body}
+	return gin.H{"ok": true, "job_id": jobID, "state": state, "exit": exit, "bytes": size, "offset": start, "next_offset": next, "has_more": next < size, "output": body}
 }

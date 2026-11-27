@@ -25,16 +25,18 @@ import (
 )
 
 type MCPLink struct {
-	ID         uint       `gorm:"primaryKey" json:"id"`
-	TokenHash  string     `gorm:"uniqueIndex;size:64" json:"-"`
-	Label      string     `gorm:"size:128" json:"label"`
-	Scope      string     `gorm:"size:16;default:full" json:"scope"`
-	CreatedBy  uint       `json:"created_by"`
-	ExpiresAt  time.Time  `gorm:"index" json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
-	LastUsedIP string     `gorm:"size:64" json:"-"`
-	RevokedAt  *time.Time `gorm:"index" json:"revoked_at"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID              uint       `gorm:"primaryKey" json:"id"`
+	TokenHash       string     `gorm:"uniqueIndex;size:64" json:"-"`
+	Label           string     `gorm:"size:128" json:"label"`
+	Scope           string     `gorm:"size:16;default:full" json:"scope"`
+	ProjectServerID string     `gorm:"size:36" json:"project_server_id,omitempty"`
+	ProjectRoot     string     `gorm:"type:text" json:"project_root,omitempty"`
+	CreatedBy       uint       `json:"created_by"`
+	ExpiresAt       time.Time  `gorm:"index" json:"expires_at"`
+	LastUsedAt      *time.Time `json:"last_used_at"`
+	LastUsedIP      string     `gorm:"size:64" json:"-"`
+	RevokedAt       *time.Time `gorm:"index" json:"revoked_at"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // 链接作用域：full 全量；debug 远程调试编程（去掉传输/部署管线）；readonly 只读巡检。
@@ -46,6 +48,7 @@ const (
 )
 
 var mcpScopeTools = map[string][]string{
+	mcpScopeProject: {"list_servers", "check_servers", "list_dir", "read_file_lines"},
 	mcpScopeDebug: {
 		"list_servers", "check_servers", "get_project_overview", "list_dir",
 		"read_file_lines", "search_code", "edit_file_block", "write_file",
@@ -201,9 +204,11 @@ func mcpNotFound(c *gin.Context) {
 
 func (a *App) handleCreateMCPLink(c *gin.Context) {
 	var in struct {
-		Label string `json:"label"`
-		TTL   int    `json:"ttl_seconds"`
-		Scope string `json:"scope"`
+		Label           string `json:"label"`
+		TTL             int    `json:"ttl_seconds"`
+		Scope           string `json:"scope"`
+		ProjectServerID string `json:"project_server_id"`
+		ProjectRoot     string `json:"project_root"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
@@ -220,9 +225,23 @@ func (a *App) handleCreateMCPLink(c *gin.Context) {
 	if scope == "" {
 		scope = mcpScopeFull
 	}
-	if scope != mcpScopeFull && scope != mcpScopeDebug && scope != mcpScopeReadOnly {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be full, debug, or readonly"})
+	if scope != mcpScopeFull && scope != mcpScopeDebug && scope != mcpScopeReadOnly && scope != mcpScopeProject {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "scope must be full, debug, readonly, or project"})
 		return
+	}
+	if scope == mcpScopeProject {
+		var target Server
+		in.ProjectRoot = strings.TrimSpace(in.ProjectRoot)
+		if a.DB.First(&target, "id = ?", in.ProjectServerID).Error != nil || len(in.ProjectRoot) > 4096 || !mcpAbsolutePath(in.ProjectRoot) || mcpWindowsPath(in.ProjectRoot) != strings.HasPrefix(strings.ToLower(target.OS), "windows") {
+			c.JSON(400, gin.H{"error": "project scope requires a server and an absolute root on its filesystem"})
+			return
+		}
+		if _, err := projectRelative(in.ProjectRoot, in.ProjectRoot); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+	} else {
+		in.ProjectServerID, in.ProjectRoot = "", ""
 	}
 	raw, err := newShareToken()
 	if err != nil {
@@ -233,7 +252,7 @@ func (a *App) handleCreateMCPLink(c *gin.Context) {
 	createdBy, _ := uid.(uint)
 	link := MCPLink{
 		TokenHash: shareTokenHash(raw), Label: truncateRunes(in.Label, 128), Scope: scope, CreatedBy: createdBy,
-		ExpiresAt: time.Now().Add(time.Duration(in.TTL) * time.Second),
+		ExpiresAt: time.Now().Add(time.Duration(in.TTL) * time.Second), ProjectServerID: in.ProjectServerID, ProjectRoot: in.ProjectRoot,
 	}
 	if link.Label == "" {
 		link.Label = "MCP access"
@@ -629,7 +648,7 @@ func mcpToolDefinitions() []gin.H {
 				"type": "object", "required": []string{"server_id", "target"}, "additionalProperties": false,
 				"properties": gin.H{
 					"server_id": gin.H{"type": "string", "description": "Target server UUID, name, or IP"},
-					"target":    gin.H{"type": "string", "description": "Systemd unit name, container name, or port number"},
+					"target":    gin.H{"type": "string", "description": "Linux systemd unit, container name, or port; Windows service name, process name, or port"},
 					"lines":     gin.H{"type": "integer", "minimum": 10, "maximum": 200, "default": 40},
 				},
 			},
@@ -837,11 +856,15 @@ func (a *App) dispatchMCPRPC(c *gin.Context, req mcpRPCRequest, link MCPLink) (g
 			version = "2025-11-25"
 		}
 		sessionID := a.mcpIssueSession(link.ID)
+		instructions := mcpServerInstructions
+		if link.Scope == mcpScopeProject {
+			instructions = "Read-only project access. Use list_servers for the allowed server ID and project_root, then list_dir and read_file_lines with absolute paths inside that root. No commands, writes, or transfers."
+		}
 		return mcpRPCResultObj(req.ID, gin.H{
 			"protocolVersion": version,
 			"capabilities":    gin.H{"tools": gin.H{"listChanged": false}},
 			"serverInfo":      gin.H{"name": "server-panel-mcp", "version": MasterVersion},
-			"instructions":    mcpServerInstructions,
+			"instructions":    instructions,
 		}), true, sessionID
 	case "notifications/initialized", "notifications/cancelled":
 		return nil, false, ""
@@ -1184,10 +1207,17 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		}
 		items := make([]mcpServerView, 0, len(servers))
 		for i := range servers {
+			if link.Scope == mcpScopeProject && servers[i].ID != link.ProjectServerID {
+				continue
+			}
 			a.fillLive(&servers[i], false)
 			items = append(items, mcpServerView{ID: servers[i].ID, Name: servers[i].Name, Group: servers[i].Group, Tags: servers[i].Tags, IPv4: servers[i].IPv4, IPv6: servers[i].IPv6, OS: servers[i].OS, Arch: servers[i].Arch, AgentVersion: servers[i].AgentVersion, Status: servers[i].Status, LastHeartbeat: servers[i].LastHeartbeat})
 		}
-		return mcpRPCResultObj(req.ID, mcpToolResult(gin.H{"servers": items}))
+		out := gin.H{"servers": items}
+		if link.Scope == mcpScopeProject {
+			out["project_root"] = link.ProjectRoot
+		}
+		return mcpRPCResultObj(req.ID, mcpToolResult(out))
 
 	case "check_servers":
 		var args struct {
@@ -1195,6 +1225,13 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		}
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.ServerIDs) == 0 || len(args.ServerIDs) > 50 {
 			return mcpRPCErrorObj(req.ID, -32602, "server_ids must contain 1..50 server IDs")
+		}
+		if link.Scope == mcpScopeProject {
+			for _, id := range args.ServerIDs {
+				if id != link.ProjectServerID {
+					return mcpToolError(req.ID, "server is outside this project link")
+				}
+			}
 		}
 		ids, err := a.resolveMCPServerIDs(args.ServerIDs)
 		if err != nil {
@@ -1446,7 +1483,13 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		if rerr != nil {
 			return mcpRPCErrorObj(req.ID, -32602, rerr.Error())
 		}
-		listRes, err := a.mcpFileOp(resolvedSrvID, proto.FileOpPayload{Op: "list", Path: args.Path})
+		var listRes *proto.FileOpResultPayload
+		var err error
+		if link.Scope == mcpScopeProject {
+			listRes, err = a.projectFile(link, resolvedSrvID, args.Path, "project_list")
+		} else {
+			listRes, err = a.mcpFileOp(resolvedSrvID, proto.FileOpPayload{Op: "list", Path: args.Path})
+		}
 		if err != nil {
 			return mcpToolError(req.ID, err.Error())
 		}
@@ -1498,7 +1541,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			args.EndLine = args.StartLine + 1500
 		}
 		readOne := func(p string) gin.H {
-			rawBytes, err := a.mcpReadFileAll(args.ServerID, p)
+			rawBytes, err := a.mcpReadLinkFile(link, args.ServerID, p)
 			if err != nil {
 				return gin.H{"ok": false, "path": p, "error": err.Error()}
 			}
@@ -1808,6 +1851,10 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		if args.Lines < 10 || args.Lines > 200 {
 			args.Lines = 40
 		}
+		if a.mcpWindows(resolvedSrvID) {
+			res := a.runMCPCommandForOS(c.Request.Context(), resolvedSrvID, mcpWindowsInspect(strings.TrimSpace(args.Target)), 20, true)
+			return mcpRPCResultObj(req.ID, mcpToolResult(res))
+		}
 		qTgt := shellSingleQuote(strings.TrimSpace(args.Target))
 		cmd := fmt.Sprintf(`T=%s
 if echo "$T" | grep -qE '^[0-9]+$'; then
@@ -1846,6 +1893,10 @@ func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeo
 }
 
 func (a *App) runMCPCommandForOS(ctx context.Context, serverID, command string, timeout int, windows bool) mcpExecResult {
+	return a.runMCPCommandStream(ctx, serverID, command, timeout, windows, nil)
+}
+
+func (a *App) runMCPCommandStream(ctx context.Context, serverID, command string, timeout int, windows bool, onChunk func(string)) mcpExecResult {
 	start := time.Now()
 	result := mcpExecResult{ServerID: serverID, Status: "error", Exit: -1}
 	var server Server
@@ -1924,6 +1975,9 @@ func (a *App) runMCPCommandForOS(ctx context.Context, serverID, command string, 
 			}
 			if payload.Data != "" {
 				output.WriteString(payload.Data)
+				if onChunk != nil {
+					onChunk(payload.Data)
+				}
 			}
 			if !payload.Done {
 				continue
