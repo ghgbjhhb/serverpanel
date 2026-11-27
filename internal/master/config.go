@@ -4,10 +4,12 @@ import "time"
 
 // Config master 配置，环境变量覆盖文件，保持 12-factor。
 type Config struct {
-	ListenAddr   string
-	DataDir      string
-	JWTSecret    string
-	PublicBase   string
+	ListenAddr                             string
+	DataDir                                string
+	TLSAddr, TLSExtraAddr, TLSCert, TLSKey string
+	MigrationAgentBase                     string
+	JWTSecret                              string
+	PublicBase                             string
 	// MCPPublicBase 面板生成 MCP 链接 URL 用的对外前缀（如 https://panel.example.com/panel-mcp），
 	// 空则回退 PublicBase + /api/v1/mcp。当 MCP 经 nginx 映射到标准 443 时应配置此项。
 	MCPPublicBase string
@@ -16,7 +18,7 @@ type Config struct {
 	TrustedProxies []string
 	// CORSOrigins 允许跨域的前端源（如 https://panel.example.com），
 	// 为空则不开启 CORS（默认同源部署不受影响）。
-	CORSOrigins  []string
+	CORSOrigins []string
 	// BuildVersion 构建注入的版本号（git describe），/version 对外暴露。
 	BuildVersion string
 	TokenTTL     time.Duration
@@ -44,19 +46,19 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		ListenAddr:   ":8080",
-		DataDir:      "./data",
-		TokenTTL:     4 * time.Hour,
-		AuditKeep:    90 * 24 * time.Hour,
-		MetricKeep:   7 * 24 * time.Hour,
-		OfflineAfter: 60 * time.Second,
-		PendingMax:   1024,
-		PendingTTL:   10 * time.Minute,
-		PendingReap:  time.Minute,
-		MetricsQueue: 4096,
-		LoginIPLimit: 10,
+		ListenAddr:     ":8080",
+		DataDir:        "./data",
+		TokenTTL:       4 * time.Hour,
+		AuditKeep:      90 * 24 * time.Hour,
+		MetricKeep:     7 * 24 * time.Hour,
+		OfflineAfter:   60 * time.Second,
+		PendingMax:     1024,
+		PendingTTL:     10 * time.Minute,
+		PendingReap:    time.Minute,
+		MetricsQueue:   4096,
+		LoginIPLimit:   10,
 		LoginUserLimit: 20,
-		APILimit:     600,
-		AutoUpgrade:  true,
+		APILimit:       600,
+		AutoUpgrade:    true,
 	}
 }

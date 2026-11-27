@@ -162,6 +162,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				"status": "online",
 			})
 			a.schedulePush(serverID)
+			a.scheduleAgentMigration(serverID, osName)
 			if !versionOlderThan(rp.AgentVer, proto.AgentVersion) {
 				a.resolveAlertSub(serverID, "apply", "upgrade")
 			}

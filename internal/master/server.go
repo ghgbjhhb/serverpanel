@@ -43,13 +43,16 @@ type App struct {
 	// probeCh network probe 异步落库队列
 	probeCh chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
-	upgradeThrottle *upgradeThrottler
-	mcpSessionMu    sync.Mutex
-	mcpSessions     map[string]mcpSession
-	mcpSSEMu        sync.Mutex
-	mcpSSEStreams   map[string]chan []byte
-	mcpTransferMu   sync.Mutex
-	mcpTransfers    map[string]*mcpTransferState
+	upgradeThrottle      *upgradeThrottler
+	mcpSessionMu         sync.Mutex
+	mcpSessions          map[string]mcpSession
+	mcpSSEMu             sync.Mutex
+	mcpSSEStreams        map[string]chan []byte
+	mcpTransferMu        sync.Mutex
+	mcpTransfers         map[string]*mcpTransferState
+	migrationMu          sync.Mutex
+	migrationAgentMu     sync.Mutex
+	migrationAgentActive map[string]bool
 }
 
 type metricsJob struct {
@@ -72,7 +75,7 @@ var networkProbeWriteFail atomicCounter
 
 func NewApp(cfg Config, db *gorm.DB) *App {
 	migrateLegacyRules(db)
-	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState)}
+	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState), migrationAgentActive: make(map[string]bool)}
 	app.limiters = newLimiters(cfg)
 	app.ensureSettings()
 	// InitTraffic 的回填可能扫数万行，不能阻塞到监听器启动之前；
@@ -285,6 +288,8 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/settings", a.handleGetSettings)
 	authed.PUT("/settings", a.handlePutSettings)
 	authed.POST("/settings/smtp-test", a.handleSMTPTest)
+	authed.GET("/settings/migration", a.handleMigrationStatus)
+	authed.POST("/settings/migration", a.handleMigrationStart)
 	authed.GET("/alerts", a.handleListAlerts)
 	authed.POST("/alerts/ack-all", a.handleAckAllAlerts)
 	authed.DELETE("/alerts/resolved", a.handleClearResolvedAlerts)
@@ -340,20 +345,23 @@ func (a *App) Router() *gin.Engine {
 	share.GET("/:token", a.handleShareInfo)
 	share.POST("/:token/exec", a.handleShareExec)
 
-	mcp := api.Group("/mcp", mcpDiagnostics(), mcpCORSMiddleware(), mcpLimitMiddleware())
-	mcp.OPTIONS("/:token", func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	mcp.OPTIONS("/:token/sse", func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	mcp.OPTIONS("/:token/messages", func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	mcp.GET("/:token", a.handleMCPInfo)
-	mcp.POST("/:token", a.handleMCP)
-	mcp.DELETE("/:token", a.handleMCPDelete)
-	mcp.GET("/:token/sse", a.handleMCPLegacySSE)
-	mcp.POST("/:token/messages", a.handleMCPLegacyMessages)
-	// Bearer 凭证直连（无 path token）：连接器选 Bearer 认证时 URL 不携带 token。
-	mcp.OPTIONS("", func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	mcp.GET("", a.handleMCPInfo)
-	mcp.POST("", a.handleMCP)
-	mcp.DELETE("", a.handleMCPDelete)
+	for _, prefix := range []string{"/api/v1/mcp", "/panel-mcp"} {
+		mcp := r.Group(prefix, mcpDiagnostics(), mcpCORSMiddleware(), mcpLimitMiddleware())
+		mcp.OPTIONS("/:token", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		mcp.OPTIONS("/:token/sse", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		mcp.OPTIONS("/:token/messages", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		mcp.GET("/:token", a.handleMCPInfo)
+		mcp.POST("/:token", a.handleMCP)
+		mcp.DELETE("/:token", a.handleMCPDelete)
+		mcp.GET("/:token/sse", a.handleMCPLegacySSE)
+		mcp.POST("/:token/messages", a.handleMCPLegacyMessages)
+		// Bearer 凭证直连（无 path token）：连接器选 Bearer 认证时 URL 不携带 token。
+		mcp.OPTIONS("", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		mcp.GET("", a.handleMCPInfo)
+		mcp.POST("", a.handleMCP)
+		mcp.DELETE("", a.handleMCPDelete)
+
+	}
 
 	// Agent long-conn (token auth) and browser terminal/log WS.
 	r.GET("/ws/agent", a.handleAgentWS)
@@ -443,7 +451,7 @@ func (a *App) corsMiddleware() gin.HandlerFunc {
 		}
 	}
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/mcp/") {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/v1/mcp/") || strings.HasPrefix(c.Request.URL.Path, "/panel-mcp/") {
 			c.Next()
 			return
 		}
@@ -594,7 +602,7 @@ func (a *App) auditMiddleware() gin.HandlerFunc {
 		}
 		// share 公开端跳过：token 明文在 URL path 里，handler 已自行掩码审计；
 		// 这里记会把 token 写进 Target，绝不能记。
-		if strings.HasPrefix(c.FullPath(), "/api/v1/s/") || strings.HasPrefix(c.FullPath(), "/api/v1/mcp/") {
+		if strings.HasPrefix(c.FullPath(), "/api/v1/s/") || strings.HasPrefix(c.FullPath(), "/api/v1/mcp/") || strings.HasPrefix(c.FullPath(), "/panel-mcp/") {
 			return
 		}
 		uid, _ := c.Get("uid")

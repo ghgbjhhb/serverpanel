@@ -55,6 +55,7 @@
 
     <!-- Right Column: Preferences, Channels & FRP -->
     <div class="settings-col">
+      <PanelMigration v-if="!must" />
       <div class="card">
         <h3>界面与偏好</h3>
         <el-form label-width="80px">
@@ -130,6 +131,7 @@ import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { Settings as SettingsIcon } from "lucide-vue-next";
 import { api, copyText, DEFAULT_TIMEZONE, errMsg, getTimezone, type SettingsState } from "../api";
 import PageHead from "../components/PageHead.vue";
+import PanelMigration from "../components/PanelMigration.vue";
 import { useTheme } from "../composables/useTheme";
 import { applyTimezone, COMMON_TIMEZONES } from "../composables/useTimezone";
 const timezones = COMMON_TIMEZONES;

@@ -41,6 +41,16 @@ Windows 节点使用原生 Agent，不需要安装 WSL。Docker 构建的 Master
 - 恢复前自动再备一份 `restore-auto-*.db`，恢复后 Master 自动重启。
 - Docker 部署自带 `restart: unless-stopped`，恢复后自动拉起。
 
+## 面板迁移
+
+在「设置 → 面板迁移」选择同架构、在线且拥有公网 IPv4 的 Linux 节点，默认沿用域名并迁移 SSL。支持 `/opt/server-panel` 下由 systemd 管理的 Master，目标机需未安装 Master，面板所需端口空闲且可公网访问。
+
+- 仅迁移 Server Panel：Master、前端、Agent 下载文件、完整数据目录、历史备份、配置、账号和 Token。保留 `/panel-mcp` 与 `/api/v1/mcp`，不迁移其他业务。
+- 目标预部署通过 HTTPS 验证后，按页面提示将旧、新域名的 A 记录指向目标机。移除指向其他地址的 AAAA 记录。旧域名保留供离线 Agent 重连；证书须覆盖两个域名。
+- 独立 systemd 任务检测 DNS，停止旧 Master，校验并加密传输最终数据库和历史文件，再启动新 Master。新机原生 TLS 监听保留原端口，Agent 自动重连并更新持久化连接配置（标准 Linux/Windows 安装）。最终数据传输期间面板短暂不可用。
+- 勾选 SSL 时迁移当前证书及私钥；匹配的常规 acme.sh DNS-01 / 单域名 HTTP-01 配置可独立迁移续期。自定义续期钩子或不支持的方式会提示手工配置。未勾选时填写目标机已有的证书及私钥路径。
+- 旧服务在交接时停止并禁用自动启动，旧文件完整保留，不自动关机或删除数据。等待 DNS 超过 24 小时取消；提交接管前失败恢复旧服务，提交结果不明确时保持旧服务停止以避免双主。
+
 ## Agent 升级
 
 - 管理页「升级 Agent」从 Master `/dl/agent-linux-<arch>` 拉取。

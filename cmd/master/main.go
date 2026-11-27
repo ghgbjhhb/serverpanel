@@ -4,6 +4,7 @@ package main
 import (
 	"flag"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,18 +22,26 @@ import (
 var version = "v" + master.MasterVersion
 
 func main() {
+	if len(os.Args) == 3 && (os.Args[1] == "migration-send" || os.Args[1] == "migration-receive") {
+		if err := master.RunMigrationWorker(os.Args[1], os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	var (
-		addr     = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
-		dataDir  = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
-		secret   = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
-		pubBase  = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
-		mcpBase  = flag.String("mcp-public-base", os.Getenv("MCP_PUBLIC_BASE"), "public base url for MCP link URLs, e.g. https://panel.example.com/panel-mcp (empty: PUBLIC_BASE + /api/v1/mcp)")
-		trusted  = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
-		cors     = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
-		tlsAddr  = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
-		tlsCert  = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
-		tlsKey   = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
-		noAutoUp = flag.String("auto-upgrade", os.Getenv("AUTO_UPGRADE"), "agent auto upgrade on version drift (1/true default, 0/false to disable)")
+		addr        = flag.String("listen", envOr("LISTEN", ":8080"), "http listen addr")
+		dataDir     = flag.String("data", envOr("DATA_DIR", "./data"), "data dir")
+		secret      = flag.String("secret", os.Getenv("JWT_SECRET"), "jwt secret")
+		pubBase     = flag.String("public-base", os.Getenv("PUBLIC_BASE"), "public base url, e.g. https://panel.example.com:8080 (anti Host-spoof)")
+		mcpBase     = flag.String("mcp-public-base", os.Getenv("MCP_PUBLIC_BASE"), "public base url for MCP link URLs, e.g. https://panel.example.com/panel-mcp (empty: PUBLIC_BASE + /api/v1/mcp)")
+		trusted     = flag.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "comma-separated CIDR/IP trusted for X-Forwarded-* headers, empty trusts none")
+		cors        = flag.String("cors-origins", os.Getenv("CORS_ORIGINS"), "comma-separated origins allowed for CORS, empty disables")
+		tlsExtra    = flag.String("tls-extra-addr", os.Getenv("TLS_EXTRA_ADDR"), "additional HTTPS listen addresses, comma separated")
+		acmeWebroot = flag.String("acme-webroot", os.Getenv("ACME_WEBROOT"), "serve ACME HTTP-01 challenges from this webroot on port 80")
+		tlsAddr     = flag.String("tls-addr", os.Getenv("TLS_ADDR"), "https listen addr, empty disables TLS")
+		tlsCert     = flag.String("tls-cert", os.Getenv("TLS_CERT"), "tls fullchain pem")
+		tlsKey      = flag.String("tls-key", os.Getenv("TLS_KEY"), "tls privkey pem")
+		noAutoUp    = flag.String("auto-upgrade", os.Getenv("AUTO_UPGRADE"), "agent auto upgrade on version drift (1/true default, 0/false to disable)")
 	)
 	flag.Parse()
 	if *secret == "" {
@@ -47,6 +56,8 @@ func main() {
 	cfg.PublicBase = *pubBase
 	cfg.MCPPublicBase = *mcpBase
 	cfg.BuildVersion = version
+	cfg.TLSAddr, cfg.TLSExtraAddr, cfg.TLSCert, cfg.TLSKey = *tlsAddr, *tlsExtra, *tlsCert, *tlsKey
+	cfg.MigrationAgentBase = os.Getenv("MIGRATION_AGENT_BASE")
 	switch v := strings.ToLower(strings.TrimSpace(*noAutoUp)); v {
 	case "0", "false", "no", "off", "disable", "disabled":
 		cfg.AutoUpgrade = false
@@ -135,6 +146,19 @@ func main() {
 					log.Printf("plain listener exited: %v", err)
 				}
 			}()
+		}
+		for _, extra := range strings.Split(*tlsExtra, ",") {
+			if extra = strings.TrimSpace(extra); extra != "" && extra != *tlsAddr {
+				go func(addr string) { log.Fatal(serveTLS(router, addr, *tlsCert, *tlsKey)) }(extra)
+			}
+		}
+		if *acmeWebroot != "" {
+			mux := http.NewServeMux()
+			mux.Handle("/.well-known/acme-challenge/", http.FileServer(http.Dir(*acmeWebroot)))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, strings.TrimRight(*pubBase, "/")+r.URL.RequestURI(), http.StatusPermanentRedirect)
+			})
+			go func() { log.Fatal(http.ListenAndServe(":80", mux)) }()
 		}
 		log.Printf("master TLS listening on %s", *tlsAddr)
 		log.Fatal(serveTLS(router, *tlsAddr, *tlsCert, *tlsKey))
