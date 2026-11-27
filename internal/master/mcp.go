@@ -13,7 +13,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -463,7 +462,7 @@ func mcpToolDefinitions() []gin.H {
 		},
 		{
 			"name":        "execute_command",
-			"description": "Execute one shell command on one or more managed servers. Each target runs in an independent one-shot process (use && to chain commands). Long-running commands (builds, installs, downloads, or timeout >20s) automatically switch to background mode and return job_id unless async=false is explicitly set.",
+			"description": "Execute Bash commands on Linux or PowerShell commands on Windows. Each target runs in an independent one-shot process. Long-running commands (builds, installs, downloads, or timeout >20s) automatically switch to background mode and return job_id unless async=false is explicitly set.",
 			"inputSchema": gin.H{
 				"type": "object", "required": []string{"server_ids", "command"}, "additionalProperties": false,
 				"properties": gin.H{
@@ -915,30 +914,46 @@ func (a *App) resolveMCPServerIDs(refs []string) ([]string, error) {
 		if strings.HasPrefix(strings.ToLower(r), "group:") || strings.HasPrefix(strings.ToLower(r), "tag:") {
 			parts := strings.SplitN(r, ":", 2)
 			value := strings.TrimSpace(parts[1])
-			if value == "" { return nil, fmt.Errorf("empty selector %q", r) }
+			if value == "" {
+				return nil, fmt.Errorf("empty selector %q", r)
+			}
 			var servers []Server
-			if err := a.DB.Select("id", "group_name", "tags").Find(&servers).Error; err != nil { return nil, err }
+			if err := a.DB.Select("id", "group_name", "tags").Find(&servers).Error; err != nil {
+				return nil, err
+			}
 			matched := 0
 			for _, server := range servers {
 				match := strings.EqualFold(parts[0], "group") && (strings.EqualFold(value, "all") || strings.EqualFold(server.Group, value))
 				for _, tag := range server.Tags {
-					if strings.EqualFold(parts[0], "tag") && strings.EqualFold(tag, value) { match = true }
+					if strings.EqualFold(parts[0], "tag") && strings.EqualFold(tag, value) {
+						match = true
+					}
 				}
 				if match {
 					matched++
-					if !seen[server.ID] { out = append(out, server.ID); seen[server.ID] = true }
+					if !seen[server.ID] {
+						out = append(out, server.ID)
+						seen[server.ID] = true
+					}
 				}
 			}
-			if matched == 0 { return nil, fmt.Errorf("no servers match %q", r) }
+			if matched == 0 {
+				return nil, fmt.Errorf("no servers match %q", r)
+			}
 			continue
 		}
 		id, _, err := a.resolveMCPServer(r)
 		if err != nil {
 			return nil, err
 		}
-		if !seen[id] { out = append(out, id); seen[id] = true }
+		if !seen[id] {
+			out = append(out, id)
+			seen[id] = true
+		}
 	}
-	if len(out) > 50 { return nil, errors.New("at most 50 servers may be selected") }
+	if len(out) > 50 {
+		return nil, errors.New("at most 50 servers may be selected")
+	}
 	return out, nil
 }
 
@@ -961,7 +976,7 @@ func (a *App) mcpFileOp(serverID string, p proto.FileOpPayload) (*proto.FileOpRe
 	if p.Mode != 0 {
 		payload["mode"] = p.Mode
 	}
-	trace, err := a.Hub.SendTracePOSIX(serverID, proto.CmdFileOp, payload)
+	trace, err := a.Hub.SendTrace(serverID, proto.CmdFileOp, payload)
 	if errors.Is(err, errUnsupported) {
 		return nil, fmt.Errorf("MCP file operations are unsupported on this agent: %w", err)
 	}
@@ -1209,7 +1224,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		if err := json.Unmarshal(call.Arguments, &args); err != nil || len(args.ServerIDs) == 0 || len(args.ServerIDs) > 50 || strings.TrimSpace(args.Command) == "" || len(args.Command) > mcpMaxScript {
 			return mcpRPCErrorObj(req.ID, -32602, "server_ids must contain 1..50 IDs and command must be 1..524288 bytes")
 		}
-		if args.Cwd != "" && !strings.HasPrefix(args.Cwd, "/") {
+		if args.Cwd != "" && !mcpAbsolutePath(args.Cwd) {
 			return mcpRPCErrorObj(req.ID, -32602, "cwd must be an absolute path")
 		}
 		autoAsync := false
@@ -1230,7 +1245,22 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		if rerr != nil {
 			return mcpRPCErrorObj(req.ID, -32602, rerr.Error())
 		}
-		effectiveCmd := applyMCPCommandCwd(args.Command, args.Cwd)
+		commands := make(map[string]string, len(resolvedIDs))
+		windows := make(map[string]bool, len(resolvedIDs))
+		for _, id := range resolvedIDs {
+			windows[id] = a.mcpWindows(id)
+			if windows[id] {
+				if args.Cwd != "" && !mcpWindowsPath(args.Cwd) {
+					return mcpRPCErrorObj(req.ID, -32602, "Windows cwd must be a drive-rooted path")
+				}
+				commands[id] = mcpWindowsCommandCwd(args.Command, args.Cwd)
+				continue
+			}
+			if args.Cwd != "" && !strings.HasPrefix(args.Cwd, "/") {
+				return mcpRPCErrorObj(req.ID, -32602, "Linux cwd must be absolute")
+			}
+			commands[id] = applyMCPCommandCwd(args.Command, args.Cwd)
+		}
 		if runAsync {
 			jobTimeout := args.Timeout
 			if autoAsync && jobTimeout == 0 {
@@ -1240,13 +1270,19 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			var logs []AuditLog
 			now := time.Now()
 			for _, serverID := range resolvedIDs {
-				jobID, err := a.startMCPJob(c.Request.Context(), serverID, effectiveCmd, jobTimeout, "")
+				var jobID string
+				var err error
+				if windows[serverID] {
+					jobID, err = a.startWindowsMCPJob(serverID, commands[serverID], jobTimeout)
+				} else {
+					jobID, err = a.startMCPJob(c.Request.Context(), serverID, commands[serverID], jobTimeout, "")
+				}
 				if err != nil {
 					jobs = append(jobs, gin.H{"server_id": serverID, "error": err.Error()})
 					continue
 				}
 				jobs = append(jobs, gin.H{"server_id": serverID, "job_id": jobID})
-				logs = append(logs, AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP async execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: "ok", Detail: "sha=" + scriptHash(effectiveCmd), CreatedAt: now})
+				logs = append(logs, AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP async execute", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: "ok", Detail: "sha=" + scriptHash(commands[serverID]), CreatedAt: now})
 			}
 			if len(logs) > 0 {
 				_ = retrySQLiteWrite(func() error { return a.DB.Create(&logs).Error })
@@ -1259,7 +1295,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			return mcpRPCResultObj(req.ID, mcpToolResult(resp))
 		}
 		for _, serverID := range resolvedIDs {
-			if (len(effectiveCmd) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
+			if (len(commands[serverID]) > 64<<10 || args.Timeout > 60) && !a.agentSupports(serverID, "extended_exec") {
 				return mcpRPCErrorObj(req.ID, -32602, "agent upgrade required for long scripts or timeouts")
 			}
 		}
@@ -1270,12 +1306,12 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				results[i] = a.runMCPCommand(c.Request.Context(), serverID, effectiveCmd, args.Timeout)
+				results[i] = a.runMCPCommandForOS(c.Request.Context(), serverID, commands[serverID], args.Timeout, windows[serverID])
 				status := "ok"
 				if results[i].Status != "completed" {
 					status = "fail"
 				}
-				logs[i] = AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP execute_command", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: status, Detail: "sha=" + scriptHash(effectiveCmd) + " len=" + strconv.Itoa(len(effectiveCmd)), CreatedAt: time.Now()}
+				logs[i] = AuditLog{UserID: link.CreatedBy, ServerID: serverID, Action: "MCP execute_command", Target: "/api/v1/mcp/****", IP: c.ClientIP(), Status: status, Detail: "sha=" + scriptHash(commands[serverID]) + " len=" + strconv.Itoa(len(commands[serverID])), CreatedAt: time.Now()}
 			}()
 		}
 		wg.Wait()
@@ -1364,7 +1400,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			ProjectDir string `json:"project_dir"`
 			MaxDepth   int    `json:"max_depth"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.ProjectDir, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.ProjectDir) {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id and absolute project_dir are required")
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
@@ -1388,7 +1424,11 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			"else\n"+
 			"  echo \"(not a git repository)\"\n"+
 			"fi", qDir, args.MaxDepth, qDir, args.MaxDepth, qDir, qDir, qDir, qDir)
-		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
+		windows := a.mcpWindows(args.ServerID)
+		if windows {
+			cmd = mcpWindowsOverview(args.ProjectDir, args.MaxDepth)
+		}
+		res := a.runMCPCommandForOS(c.Request.Context(), args.ServerID, cmd, 20, windows)
 		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	case "list_dir":
@@ -1396,7 +1436,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			ServerID string `json:"server_id"`
 			Path     string `json:"path"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.Path, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.Path) {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id and absolute path are required")
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
@@ -1436,7 +1476,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			paths = []string{args.Path}
 		}
 		for _, p := range paths {
-			if !strings.HasPrefix(p, "/") {
+			if !mcpAbsolutePath(p) {
 				return mcpRPCErrorObj(req.ID, -32602, "paths must be absolute")
 			}
 		}
@@ -1506,7 +1546,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			ReplacementText string      `json:"replacement_text"`
 			Edits           []blockEdit `json:"edits"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.Path, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.Path) {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id and absolute path are required")
 		}
 		var edits []blockEdit
@@ -1589,7 +1629,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			Content  string `json:"content"`
 			Append   bool   `json:"append"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.Path, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.Path) {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id and absolute path are required")
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
@@ -1597,7 +1637,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			return mcpRPCErrorObj(req.ID, -32602, rerr.Error())
 		}
 		args.ServerID = resolvedSrvID
-		parent := path.Dir(args.Path)
+		parent := mcpParent(args.Path)
 		if parent != "/" && parent != "." {
 			_, _ = a.mcpFileOp(args.ServerID, proto.FileOpPayload{Op: "mkdir", Path: parent})
 		}
@@ -1630,7 +1670,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			FileGlob     string `json:"file_glob"`
 			ContextLines int    `json:"context_lines"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.ProjectDir, "/") || strings.TrimSpace(args.Query) == "" {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.ProjectDir) || strings.TrimSpace(args.Query) == "" {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id, absolute project_dir, and non-empty query are required")
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
@@ -1645,7 +1685,11 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			args.ContextLines = 3
 		}
 		cmd := buildMCPSearchCommand(args.ProjectDir, args.Query, args.IsRegex, args.FileGlob, args.ContextLines)
-		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
+		windows := a.mcpWindows(args.ServerID)
+		if windows {
+			cmd = mcpWindowsSearch(args.ProjectDir, args.Query, args.IsRegex, args.FileGlob, args.ContextLines)
+		}
+		res := a.runMCPCommandForOS(c.Request.Context(), args.ServerID, cmd, 20, windows)
 		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
 	case "git_checkpoint":
@@ -1655,7 +1699,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			Action     string `json:"action"`
 			Message    string `json:"message"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !strings.HasPrefix(args.ProjectDir, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.ServerID == "" || !mcpAbsolutePath(args.ProjectDir) {
 			return mcpRPCErrorObj(req.ID, -32602, "server_id, absolute project_dir, and action are required")
 		}
 		resolvedSrvID, _, rerr := a.resolveMCPServer(args.ServerID)
@@ -1664,6 +1708,10 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		}
 		args.ServerID = resolvedSrvID
 		qDir := shellSingleQuote(args.ProjectDir)
+		message := strings.TrimSpace(args.Message)
+		if message == "" {
+			message = "mcp checkpoint " + time.Now().Format("2006-01-02 15:04:05")
+		}
 		var cmd string
 		switch args.Action {
 		case "status":
@@ -1671,17 +1719,17 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		case "diff":
 			cmd = fmt.Sprintf("git -C %s diff | head -n 400", qDir)
 		case "checkpoint":
-			msg := strings.TrimSpace(args.Message)
-			if msg == "" {
-				msg = "mcp checkpoint " + time.Now().Format("2006-01-02 15:04:05")
-			}
-			cmd = fmt.Sprintf("cd %s && git add -A && (git diff --cached --quiet && echo \"Nothing to commit, working tree clean\" || git commit -m %s)", qDir, shellSingleQuote(msg))
+			cmd = fmt.Sprintf("cd %s && git add -A && (git diff --cached --quiet && echo \"Nothing to commit, working tree clean\" || git commit -m %s)", qDir, shellSingleQuote(message))
 		case "rollback":
 			cmd = fmt.Sprintf("cd %s && git reset --hard HEAD && git status -s", qDir)
 		default:
 			return mcpRPCErrorObj(req.ID, -32602, "action must be one of: status, checkpoint, diff, rollback")
 		}
-		res := a.runMCPCommand(c.Request.Context(), args.ServerID, cmd, 20)
+		windows := a.mcpWindows(args.ServerID)
+		if windows {
+			cmd = mcpWindowsGit(args.ProjectDir, args.Action, message)
+		}
+		res := a.runMCPCommandForOS(c.Request.Context(), args.ServerID, cmd, 20, windows)
 		a.DB.Create(&AuditLog{UserID: link.CreatedBy, ServerID: args.ServerID, Action: "MCP git_" + args.Action, Target: args.ProjectDir, IP: c.ClientIP(), Status: "ok", Detail: args.Action, CreatedAt: time.Now()})
 		return mcpRPCResultObj(req.ID, mcpToolResult(res))
 
@@ -1695,7 +1743,7 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 			TransferID string `json:"transfer_id"`
 			Async      *bool  `json:"async"`
 		}
-		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.SrcServer == "" || args.DstServer == "" || !strings.HasPrefix(args.SrcPath, "/") || !strings.HasPrefix(args.DstPath, "/") {
+		if err := json.Unmarshal(call.Arguments, &args); err != nil || args.SrcServer == "" || args.DstServer == "" || !mcpAbsolutePath(args.SrcPath) || !mcpAbsolutePath(args.DstPath) {
 			return mcpRPCErrorObj(req.ID, -32602, "src_server, dst_server, and absolute src_path/dst_path are required")
 		}
 		id, err := newMCPTransferID(args.TransferID)
@@ -1788,6 +1836,10 @@ func wrapMCPCommandEnv(command string) string {
 }
 
 func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeout int) mcpExecResult {
+	return a.runMCPCommandForOS(ctx, serverID, command, timeout, false)
+}
+
+func (a *App) runMCPCommandForOS(ctx context.Context, serverID, command string, timeout int, windows bool) mcpExecResult {
 	start := time.Now()
 	result := mcpExecResult{ServerID: serverID, Status: "error", Exit: -1}
 	var server Server
@@ -1798,9 +1850,9 @@ func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeo
 		return result
 	}
 	result.Name = server.Name
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(server.OS)), "windows") {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(server.OS)), "windows") != windows {
 		result.Status = "unsupported"
-		result.Err = "MCP shell operations require a POSIX agent"
+		result.Err = "MCP shell script does not match agent operating system"
 		return result
 	}
 	if !a.hasCapability(serverID, "exec_stream") {
@@ -1813,7 +1865,14 @@ func (a *App) runMCPCommand(ctx context.Context, serverID, command string, timeo
 	session := "mcp-" + uuid.NewString()[:8]
 	ch, unsub := a.Hub.SubscribeExec(session)
 	defer unsub()
-	if err := a.Hub.SendPOSIX(serverID, proto.CmdExecStream, map[string]any{"session": session, "op": "start", "script": wrapMCPCommandEnv(command), "timeout": timeout}); err != nil {
+	send := a.Hub.SendPOSIX
+	if windows {
+		send = a.Hub.Send
+		command = "$ErrorActionPreference = 'Stop'\n" + command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+	} else {
+		command = wrapMCPCommandEnv(command)
+	}
+	if err := send(serverID, proto.CmdExecStream, map[string]any{"session": session, "op": "start", "script": command, "timeout": timeout}); err != nil {
 		if err == errOffline {
 			result.Status = "offline"
 			result.Err = "agent offline"

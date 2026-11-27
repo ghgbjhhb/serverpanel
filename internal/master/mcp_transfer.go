@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -247,6 +246,9 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 		return strings.EqualFold(t, "master") || strings.EqualFold(t, "local")
 	}
 	sourceLocal, destLocal := isLocal(srcRef), isLocal(dstRef)
+	if (sourceLocal && !filepath.IsAbs(srcPath)) || (destLocal && !filepath.IsAbs(dstPath)) {
+		return gin.H{"ok": false, "error": "Master paths must be absolute on the Master filesystem"}
+	}
 	var sourceID, destID string
 	var err error
 	if !sourceLocal {
@@ -279,6 +281,9 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 		}
 	}
 	if srcIsDir {
+		if (!sourceLocal && a.mcpWindows(sourceID)) || (!destLocal && a.mcpWindows(destID)) {
+			return gin.H{"ok": false, "error": "Windows directory transfers require a file archive; transfer an individual file instead"}
+		}
 		srcTar := fmt.Sprintf("/tmp/.mcp-dir-src-%s.tar.gz", id)
 		if sourceLocal {
 			srcTar = filepath.Join(os.TempDir(), fmt.Sprintf(".mcp-dir-src-%s.tar.gz", id))
@@ -333,6 +338,9 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 	}
 
 	sourceNative := sourceLocal || a.agentSupports(sourceID, "chunked_files")
+	if (!sourceLocal && a.mcpWindows(sourceID) && !sourceNative) || (!destLocal && a.mcpWindows(destID) && !a.agentSupports(destID, "chunked_files")) {
+		return gin.H{"ok": false, "error": "Windows file transfer requires a chunked-files-capable Agent"}
+	}
 	destNative := destLocal || a.agentSupports(destID, "chunked_files")
 
 	var source *os.File
@@ -397,7 +405,7 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 	var offset int64
 
 	if destLocal {
-		if err := os.MkdirAll(path.Dir(dstPath), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
 			return gin.H{"ok": false, "error": err.Error()}
 		}
 		if saved, err := os.ReadFile(meta); err == nil {
