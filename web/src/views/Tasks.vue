@@ -55,7 +55,7 @@ import PageHead from "../components/PageHead.vue";
 interface Task { id:string; kind:string; target:string; state:string; progress:number; exit:number|null; message:string; updated_at:string }
 interface Lifecycle { phase:string; message:string; version?:string; updated_at?:string }
 interface Detail {task:Task; log:string; notice?:string}
-const kinds:Record<string,string>={command:"远程命令",transfer:"文件传输",deploy:"构建部署",deploy_apply:"部署执行"};
+const kinds:Record<string,string>={command:"远程命令",transfer:"文件传输",deploy:"构建部署",deploy_apply:"部署执行",automation:"定时命令",recovery:"服务自恢复"};
 const labels:Record<string,string>={running:"执行中",completed:"完成",failed:"失败",scheduled:"已调度",interrupted:"已中断",preparing:"准备中",waiting_dns:"等待 DNS",transferring:"传输中",activating:"接管中",restarting:"重启中",rolling_back:"回滚中",rolled_back:"已回滚",needs_attention:"需人工检查"};
 const rows=ref<Task[]>([]);
 const lifecycle=ref<(Lifecycle & {name:string})[]>([]);

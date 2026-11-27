@@ -112,6 +112,7 @@ func main() {
 		log.Fatalf("maintenance initialization: %v", err)
 	}
 	app.StartJanitor()
+	app.StartAutomation()
 	ensureAdmin(app)
 
 	// Reject unsupported platform configurations before modules persist them.

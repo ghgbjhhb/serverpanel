@@ -64,6 +64,7 @@ const router = createRouter({
     { path: "/alerts", component: Alerts },
     { path: "/audit", component: Audit },
     { path: "/tasks", component: () => import("./views/Tasks.vue") },
+    { path: "/automation", component: () => import("./views/Automation.vue") },
     { path: "/backups", component: Backups },
     { path: "/maintenance", component: () => import("./views/Maintenance.vue") },
     { path: "/settings", component: Settings },

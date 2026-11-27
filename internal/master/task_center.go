@@ -108,7 +108,7 @@ func (a *App) handleTaskDetail(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "任务不存在"})
 		return
 	}
-	if row.State == "running" || ((row.Kind == "command" || row.Kind == "deploy_apply") && row.LogTail == "" && (row.State == "completed" || row.State == "failed")) {
+	if row.Kind != "automation" && row.Kind != "recovery" && (row.State == "running" || ((row.Kind == "command" || row.Kind == "deploy_apply") && row.LogTail == "" && (row.State == "completed" || row.State == "failed"))) {
 		result := a.checkMCPJob(c.Request.Context(), id, -1, 32<<10)
 		if result["ok"] == false {
 			c.JSON(200, gin.H{"task": row, "log": row.LogTail, "notice": fmt.Sprint(result["error"])})
@@ -125,7 +125,7 @@ func (a *App) handleTaskDetail(c *gin.Context) {
 // An in-process Windows job cannot survive a Master restart. POSIX jobs
 // continue on the Agent; their real state is queried on demand.
 func (a *App) recoverTaskIndex() {
-	a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"})
+	a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%", "automation.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"})
 }
 
 func (a *App) pruneTaskIndex(now time.Time) {

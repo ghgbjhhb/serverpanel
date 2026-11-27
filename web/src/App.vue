@@ -146,6 +146,7 @@ const navs: { label: string; items: NavItem[] }[] = [
   ] },
   { label: "运维", items: [
     { path: "/tasks", label: "任务中心", icon: ScrollText },
+    { path: "/automation", label: "自动化任务", icon: FileTerminal },
     { path: "/audit", label: "操作审计", icon: ScrollText },
     { path: "/backups", label: "数据备份", icon: DatabaseBackup },
     { path: "/maintenance", label: "维护与通知", icon: SettingsIcon }
@@ -163,7 +164,7 @@ const crumbs: Record<string, string> = {
   "/network": "网络 / 转发总览", "/frp": "网络 / 内网穿透", "/sites": "网络 / 我的服务",
   "/status-monitor": "监控 / 服务可用性", "/alerts": "监控 / 告警", "/containers": "监控 / 容器", "/traffic": "监控 / 流量报表",
   "/ops-logs": "监控 / 日志中心",
-  "/tasks": "运维 / 任务中心", "/audit": "运维 / 操作审计", "/backups": "运维 / 数据备份", "/maintenance": "运维 / 维护与通知", "/settings": "设置"
+  "/tasks": "运维 / 任务中心", "/automation": "运维 / 自动化任务", "/audit": "运维 / 操作审计", "/backups": "运维 / 数据备份", "/maintenance": "运维 / 维护与通知", "/settings": "设置"
 };
 const crumb = computed(() => {
   if (route.path.startsWith("/servers/")) return "服务器 / 详情";
