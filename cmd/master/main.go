@@ -22,6 +22,12 @@ import (
 var version = "v" + master.MasterVersion
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "panel-upgrade" {
+		if err := master.RunPanelUpgrade(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && (os.Args[1] == "migration-send" || os.Args[1] == "migration-receive") {
 		if err := master.RunMigrationWorker(os.Args[1], os.Args[2]); err != nil {
 			log.Fatal(err)

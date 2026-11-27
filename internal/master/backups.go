@@ -435,6 +435,12 @@ func (a *App) handleRestoreBackup(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "safe restore startup integration is not initialized"})
 		return
 	}
+	a.migrationMu.Lock()
+	defer a.migrationMu.Unlock()
+	if upgradeBusy() || migrationInProgress(readMigrationStatus(migrationRoot).Phase) {
+		c.JSON(409, gin.H{"error": "已有面板升级或迁移任务"})
+		return
+	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
 	b, ok := a.findBackup(c)

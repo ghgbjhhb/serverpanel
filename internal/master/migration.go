@@ -202,6 +202,10 @@ func (a *App) handleMigrationStart(c *gin.Context) {
 	}
 	a.migrationMu.Lock()
 	defer a.migrationMu.Unlock()
+	if upgradeBusy() {
+		c.JSON(409, gin.H{"error": "已有面板升级任务"})
+		return
+	}
 	status := readMigrationStatus(migrationRoot)
 	switch status.Phase {
 	case "preparing", "waiting_dns", "transferring", "activating", "needs_attention":

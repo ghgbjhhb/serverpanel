@@ -22,7 +22,7 @@ go run ./cmd/agent --master http://MASTER:8080 --token TOKEN --server-id ID
 
 Windows 节点使用原生 Agent，不需要安装 WSL。Docker 构建的 Master 镜像包含 Windows amd64 和 arm64 安装产物；自行部署 Master 时，可在源码目录运行 `make windows-agent`，将生成的 `downloads/` 目录放在 Master 的工作目录中。Master 通过 `/dl/` 提供这些文件。
 
-在面板创建服务器或轮换 Agent 令牌时，选择 Windows 安装命令，并在目标 Windows 主机的管理员 PowerShell 中执行。Windows Agent 的功能以节点注册时报告的能力为准，Linux 专用的功能不会自动在 Windows 上启用。Windows 服务状态可查询，已接入的服务启动、停止和重启请求须在面板确认；事件日志提供 Application、System、Security 通道的 XML 快照，不支持实时跟随。Windows 防火墙管理、Agent 自动升级和回滚尚未接入；基于 POSIX shell 的 MCP 工具也不支持 Windows。
+在面板创建服务器或轮换 Agent 令牌时，选择 Windows 安装命令，并在目标 Windows 主机的管理员 PowerShell 中执行。Windows Agent 的功能以节点注册时报告的能力为准，Linux 专用的功能不会自动在 Windows 上启用。Windows 服务状态可查询，已接入的服务启动、停止和重启请求须在面板确认；事件日志提供 Application、System、Security 通道的 XML 快照，不支持实时跟随。Windows 防火墙管理、Agent 自动升级和回滚尚未接入。MCP 已支持 Windows PowerShell、文件操作、项目浏览、Git 和单文件传输；Linux 专用运维操作仍仅支持 Linux。
 
 ## 生产部署
 
@@ -40,6 +40,14 @@ Windows 节点使用原生 Agent，不需要安装 WSL。Docker 构建的 Master
 - 面板「备份」页新建快照（`VACUUM INTO` 在线快照，并发串行化）。
 - 恢复前自动再备一份 `restore-auto-*.db`，恢复后 Master 自动重启。
 - Docker 部署自带 `restart: unless-stopped`，恢复后自动拉起。
+
+## 面板维护（0.8.18）
+
+- 「设置 → 面板自诊断」检查数据库、磁盘、在线 Agent、指标写入、最近备份、DNS、HTTPS、SSL 和 MCP 网关。MCP 探测仅验证未授权请求被拒绝，不代表所有工具都可执行。
+- 「设置 → 面板升级」支持 `/opt/server-panel` 下的 Linux systemd 安装，上传可信的 tar.gz 发布包（根目录包含 Linux `master` 二进制和 `dist/` 前端目录，不超过 64 MiB），填写高于当前版本的版本号。
+- 构建发布包示例（Linux，需 Go、Node.js）：先执行 `CGO_ENABLED=0 go build -trimpath -o master ./cmd/master` 和 `cd web && npm ci && npm run build`，回到项目根目录执行 `tar -czf panel-release.tar.gz master -C web dist`。
+- 升级校验 SHA256、解包格式、ELF 架构，自动创建并验证数据库快照，独立 systemd 任务替换程序及前端。启动与版本检查失败时恢复旧程序和前端；数据库不会自动回退，升级前快照可按需要恢复。旧文件保存在 `.upgrade/` 下。反代须允许发布包上传。
+- 升级、迁移与数据库恢复互斥；任务进行中不要重复操作。
 
 ## 面板迁移
 

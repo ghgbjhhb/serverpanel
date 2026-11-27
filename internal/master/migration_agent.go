@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -10,8 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
-
-	"github.com/example/server-panel/internal/proto"
 )
 
 type migrationAgentResult struct {
@@ -107,27 +106,9 @@ func (a *App) scheduleAgentMigration(serverID, osName string) {
 			result.Message = "非标准 Linux / Windows Agent"
 			return
 		}
-		trace, err := a.Hub.SendTrace(serverID, proto.CmdExec, map[string]any{"script": migrationAgentScript(a.Cfg.MigrationAgentBase, windows)})
-		if err != nil {
-			result.Message = err.Error()
-			return
-		}
-		defer a.Hub.Forget(trace)
-		raw, ok := a.Hub.Wait(trace, 40*time.Second)
-		if !ok {
-			result.Message = "Agent 未返回切换结果"
-			return
-		}
-		var reply struct {
-			Status string `json:"status"`
-			Output string `json:"output"`
-		}
-		if err := json.Unmarshal(raw, &reply); err != nil {
-			result.Message = "Agent 返回格式错误"
-			return
-		}
-		if reply.Status != "ok" {
-			result.Message = "Agent 配置更新失败: " + truncateRunes(strings.TrimSpace(reply.Output), 512)
+		reply := a.runMCPCommandForOS(context.Background(), serverID, migrationAgentScript(a.Cfg.MigrationAgentBase, windows), 30, windows)
+		if reply.Exit != 0 {
+			result.Message = "Agent 配置更新失败: " + truncateRunes(strings.TrimSpace(reply.Err+" "+reply.Output), 512)
 			return
 		}
 		if strings.Contains(reply.Output, "unchanged") {
