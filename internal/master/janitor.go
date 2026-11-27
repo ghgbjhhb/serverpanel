@@ -25,7 +25,9 @@ func (a *App) janitorOnce() {
 		a.CheckMaintenance(rt.(maintenanceRuntime).certPath)
 	}
 	if a.Cfg.MetricKeep > 0 {
-		a.DB.Where("created_at < ?", now.Add(-a.Cfg.MetricKeep)).Delete(&ServerMetric{})
+		if err := a.pruneMetricHistory(now.Add(-a.Cfg.MetricKeep)); err != nil {
+			logHub("metric retention: " + err.Error())
+		}
 	}
 	if a.Cfg.AuditKeep > 0 {
 		a.DB.Where("created_at < ?", now.Add(-a.Cfg.AuditKeep)).Delete(&AuditLog{})
@@ -56,6 +58,7 @@ func (a *App) janitorOnce() {
 	a.JanitorAutoUpgrade()
 	// 流量限额巡检：月流量达到预警百分比或超额自动触发通道通知
 	a.CheckTrafficLimits()
+	a.CheckAssetRenewals(now)
 	// 去抖计数：已删服务器的键不再有恢复机会，直接清掉（master 键保留）。
 	var ids []string
 	a.DB.Model(&Server{}).Pluck("id", &ids)

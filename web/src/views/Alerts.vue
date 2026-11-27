@@ -94,7 +94,7 @@ let timer = 0;
 const kinds: Record<string, string> = {
   cpu: "CPU", mem: "内存", disk: "磁盘", offline: "离线", master_disk: "主机磁盘",
   tls_cert: "证书", cert: "站点证书", service: "服务", apply: "下发故障",
-  traffic: "流量限额", avalanche_offline: "集群雪崩"
+  traffic: "流量限额", renewal: "VPS 续费", avalanche_offline: "集群雪崩"
 };
 function kindName(k: string) {
   return kinds[k] || k;

@@ -174,6 +174,6 @@ func AllModels() []any {
 	return []any{
 		&User{}, &MFARecoveryCode{}, &Server{}, &AgentToken{}, &ServerMetric{},
 		&AuditLog{}, &Backup{}, &Settings{}, &AlertEvent{}, &AlertStreak{},
-		&ShareLink{}, &MCPLink{}, &NetworkProbeSample{}, &TaskRecord{}, &AgentConnectionRecord{}, &AutomationRule{},
+		&ShareLink{}, &MCPLink{}, &NetworkProbeSample{}, &TaskRecord{}, &AgentConnectionRecord{}, &AutomationRule{}, &VPSAsset{},
 	}
 }

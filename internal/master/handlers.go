@@ -380,19 +380,22 @@ func downsampleMetrics(rows []ServerMetric, max int) []ServerMetric {
 
 // handleQueryMetrics history (range=1h/6h/24h/7d).
 func (a *App) handleQueryMetrics(c *gin.Context) {
-	since := time.Now().Add(-1 * time.Hour)
+	now := time.Now()
+	since := now.Add(-1 * time.Hour)
 	switch c.Query("range") {
 	case "6h":
-		since = time.Now().Add(-6 * time.Hour)
+		since = now.Add(-6 * time.Hour)
 	case "24h":
-		since = time.Now().Add(-24 * time.Hour)
+		since = now.Add(-24 * time.Hour)
 	case "7d":
-		since = time.Now().Add(-7 * 24 * time.Hour)
+		since = now.Add(-7 * 24 * time.Hour)
 	}
-	var rows []ServerMetric
-	a.DB.Where("server_id = ? AND created_at >= ?", c.Param("id"), since).
-		Order("created_at asc").Limit(2000).Find(&rows)
-	c.JSON(200, gin.H{"items": downsampleMetrics(rows, metricsChartPoints)})
+	rows, err := a.queryMetricHistory(c.Param("id"), since, now)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "历史指标查询失败"})
+		return
+	}
+	c.JSON(200, gin.H{"items": rows})
 }
 
 // handleResetToken keeps the legacy route but requires explicit confirmation.

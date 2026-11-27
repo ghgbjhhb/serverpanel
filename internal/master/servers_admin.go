@@ -65,6 +65,9 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		if err := tx.Where("key = ? OR key LIKE ?", id, id+"|%").Delete(&AlertStreak{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Delete(&VPSAsset{}, "server_id = ?", id).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&Server{}, "id = ?", id).Error
 	})
 	if err != nil {
