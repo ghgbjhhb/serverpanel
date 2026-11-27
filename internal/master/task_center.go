@@ -1,0 +1,139 @@
+package master
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm/clause"
+)
+
+// TaskRecord is a durable index of existing execution jobs. The original
+// executor remains responsible for running, checking and cancelling jobs.
+type TaskRecord struct {
+	ID        string    `gorm:"primaryKey;size:96" json:"id"`
+	Kind      string    `gorm:"size:32" json:"kind"`
+	Target    string    `gorm:"size:255" json:"target"`
+	State     string    `gorm:"size:32" json:"state"`
+	Progress  int       `json:"progress"`
+	Exit      *int      `json:"exit"`
+	Message   string    `gorm:"type:text" json:"message"`
+	LogTail   string    `gorm:"type:text" json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `gorm:"index" json:"updated_at"`
+}
+
+func (a *App) recordTask(id, kind, target string) {
+	now := time.Now()
+	row := TaskRecord{ID: id, Kind: kind, Target: truncateRunes(target, 255), State: "running", Progress: -1, CreatedAt: now, UpdatedAt: now}
+	if err := a.DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"state", "progress", "exit", "message", "log_tail", "updated_at"})}).Create(&row).Error; err != nil {
+		logHub("task index: " + err.Error())
+	}
+}
+
+// Keep a bounded tail, not the command body or full remote output. A failed
+// poll is not evidence that a remote process actually failed.
+func (a *App) updateTask(id string, result gin.H) {
+	state, _ := result["state"].(string)
+	if state == "" {
+		return
+	}
+	updates := map[string]any{"state": state, "updated_at": time.Now()}
+	if n, ok := result["percent"].(int); ok {
+		updates["progress"] = n
+	}
+	if exit, ok := result["exit"].(int); ok {
+		updates["exit"] = exit
+		if state == "completed" && exit != 0 {
+			updates["state"] = "failed"
+		}
+	}
+	if output, ok := result["output"].(string); ok && output != "" && result["has_more"] != true {
+		updates["log_tail"] = taskLogTail(output)
+	}
+	if res, ok := result["result"].(gin.H); ok {
+		if message, ok := res["error"].(string); ok {
+			updates["message"] = truncateRunes(message, 512)
+		}
+		if res["state"] == "scheduled" {
+			updates["state"] = "scheduled"
+			updates["message"] = "部署已调度，实际替换结果见部署执行任务"
+		}
+	}
+	if updates["state"] == "completed" || updates["state"] == "scheduled" {
+		updates["progress"] = 100
+	}
+	query := a.DB.Model(&TaskRecord{}).Where("id = ?", id)
+	if state == "running" {
+		query = query.Where("state = ?", "running")
+	}
+	if err := query.Updates(updates).Error; err != nil {
+		logHub("task state: " + err.Error())
+	}
+}
+func taskLogTail(s string) string {
+	r := []rune(s)
+	if len(r) > 8192 {
+		return string(r[len(r)-8192:])
+	}
+	return s
+}
+
+func (a *App) handleTaskList(c *gin.Context) {
+	var rows []TaskRecord
+	if err := a.DB.Order("updated_at DESC").Limit(100).Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	// Independent workers already write status atomically, including during a
+	// Master restart. Surface these directly instead of creating another job.
+	for i := range rows {
+		if rows[i].State != "running" || (rows[i].Kind != "transfer" && rows[i].Kind != "deploy") {
+			continue
+		}
+		result := a.mcpTransferStatus(rows[i].ID[len("transfer."):])
+		if progress, ok := result["percent"].(int); ok {
+			rows[i].Progress = progress
+		}
+	}
+	c.JSON(200, gin.H{"items": rows, "upgrade": readPanelUpgrade(), "migration": readMigrationStatus(migrationRoot)})
+}
+
+func (a *App) handleTaskDetail(c *gin.Context) {
+	id := c.Param("id")
+	var row TaskRecord
+	if err := a.DB.First(&row, "id = ?", id).Error; err != nil {
+		c.JSON(404, gin.H{"error": "任务不存在"})
+		return
+	}
+	if row.State == "running" || ((row.Kind == "command" || row.Kind == "deploy_apply") && row.LogTail == "" && (row.State == "completed" || row.State == "failed")) {
+		result := a.checkMCPJob(c.Request.Context(), id, -1, 32<<10)
+		if result["ok"] == false {
+			c.JSON(200, gin.H{"task": row, "log": row.LogTail, "notice": fmt.Sprint(result["error"])})
+			return
+		}
+		if err := a.DB.First(&row, "id = ?", id).Error; err != nil {
+			c.JSON(500, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"task": row, "log": row.LogTail})
+}
+
+// An in-process Windows job cannot survive a Master restart. POSIX jobs
+// continue on the Agent; their real state is queried on demand.
+func (a *App) recoverTaskIndex() {
+	a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"})
+}
+
+func (a *App) pruneTaskIndex(now time.Time) {
+	a.DB.Where("updated_at < ?", now.Add(-7*24*time.Hour)).Delete(&TaskRecord{})
+}
+
+func (a *App) checkMCPJob(ctx context.Context, id string, offset int64, maxBytes int) gin.H {
+	result := a.readMCPJob(ctx, id, offset, maxBytes)
+	a.updateTask(id, result)
+	return result
+}

@@ -1382,10 +1382,13 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		a.mcpTransferMu.Lock()
 		a.mcpTransfers[id] = state
 		a.mcpTransferMu.Unlock()
+		a.recordTask("transfer."+id, "deploy", targetID)
 		userID, clientIP := link.CreatedBy, c.ClientIP()
 		go func() {
 			result := a.runMCPDeploy(context.Background(), args, id, deployID, state)
 			finishMCPTransfer(state, result)
+			state.persist(id, true)
+			a.updateTask("transfer."+id, state.snapshot(id))
 			status := "fail"
 			if result["ok"] == true {
 				status = "ok"
@@ -1763,10 +1766,13 @@ func (a *App) evalMCPToolCall(c *gin.Context, req mcpRPCRequest, link MCPLink) g
 		}
 		a.mcpTransfers[id] = state
 		a.mcpTransferMu.Unlock()
+		a.recordTask("transfer."+id, "transfer", args.SrcServer+" → "+args.DstServer)
 		userID, clientIP := link.CreatedBy, c.ClientIP()
 		run := func(ctx context.Context) gin.H {
 			res := a.mcpTransfer(ctx, args.SrcServer, args.SrcPath, args.DstServer, args.DstPath, args.Chmod, id, state)
 			finishMCPTransfer(state, res)
+			state.persist(id, true)
+			a.updateTask("transfer."+id, state.snapshot(id))
 			status := "fail"
 			if res["ok"] == true {
 				status = "ok"

@@ -52,7 +52,9 @@ mv "$3.tmp" "$3"`
 	if started.Exit != 0 {
 		return "", fmt.Errorf("start job: %s %s", started.Err, started.Output)
 	}
-	return serverID + "." + id, nil
+	jobID := serverID + "." + id
+	a.recordTask(jobID, "command", serverID)
+	return jobID, nil
 }
 
 // alignUTF8Window trims incomplete leading/trailing multi-byte UTF-8 sequences and returns valid text + adjusted byte offsets.
@@ -78,7 +80,7 @@ func alignUTF8Window(raw string, startOffset int64, hasMore bool) (string, int64
 	return string(b), actualStart, actualStart + int64(len(b))
 }
 
-func (a *App) checkMCPJob(ctx context.Context, jobID string, offset int64, maxBytes int) gin.H {
+func (a *App) readMCPJob(ctx context.Context, jobID string, offset int64, maxBytes int) gin.H {
 	if strings.HasPrefix(jobID, "windows.") {
 		return checkWindowsMCPJob(jobID, offset, maxBytes)
 	}

@@ -6,7 +6,7 @@ import "time"
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.4"
+	AgentVersion    = "0.8.5"
 )
 
 // Agent -> Master message types.
@@ -168,10 +168,21 @@ type Envelope struct {
 
 // RegisterPayload is sent by Agent on first connect.
 type RegisterPayload struct {
-	Token    string   `json:"token"`
-	HostInfo HostInfo `json:"host"`
-	AgentVer string   `json:"agent_ver"`
-	Features []string `json:"features,omitempty"`
+	Token      string            `json:"token"`
+	HostInfo   HostInfo          `json:"host"`
+	AgentVer   string            `json:"agent_ver"`
+	Features   []string          `json:"features,omitempty"`
+	Connection *ConnectionReport `json:"connection,omitempty"`
+}
+
+// ConnectionReport is optional for older Agents on protocol v1.
+type ConnectionReport struct {
+	MasterBase    string     `json:"master_base"`
+	Peer          string     `json:"peer"`
+	DNS           []string   `json:"dns"`
+	Failures      int        `json:"failures"`
+	LastError     string     `json:"last_error,omitempty"`
+	LastFailureAt *time.Time `json:"last_failure_at,omitempty"`
 }
 
 // HostInfo static host facts.

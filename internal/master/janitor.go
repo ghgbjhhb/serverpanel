@@ -51,6 +51,7 @@ func (a *App) janitorOnce() {
 	a.janitorShareLinks()
 	// MCP 传输状态回收：内存 map 已结束条目 + 磁盘断点记录。
 	a.janitorMCPTransfers()
+	a.pruneTaskIndex(now)
 	// Agent 自动升级巡检：在线但旧版本的 Linux Agent 自动推升级包
 	a.JanitorAutoUpgrade()
 	// 流量限额巡检：月流量达到预警百分比或超额自动触发通道通知

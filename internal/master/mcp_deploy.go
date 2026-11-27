@@ -108,5 +108,6 @@ false`,
 	if err != nil {
 		return gin.H{"ok": false, "stage": "schedule", "error": err.Error()}
 	}
+	a.DB.Model(&TaskRecord{}).Where("id = ?", jobID).Update("kind", "deploy_apply")
 	return gin.H{"ok": true, "state": "scheduled", "deploy_job_id": jobID, "backup": backup, "sha256": transferred["sha256"]}
 }

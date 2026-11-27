@@ -78,6 +78,7 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState), migrationAgentActive: make(map[string]bool)}
 	app.limiters = newLimiters(cfg)
 	app.ensureSettings()
+	app.recoverTaskIndex()
 	// InitTraffic 的回填可能扫数万行，不能阻塞到监听器启动之前；
 	// 改后台 goroutine，错误仅记录（由下一次重启/增量刷新继续）。
 	go func() {
@@ -291,6 +292,8 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/settings/migration", a.handleMigrationStatus)
 	authed.POST("/settings/migration", a.handleMigrationStart)
 	authed.GET("/settings/diagnostics", a.handlePanelDiagnostics)
+	authed.GET("/tasks", a.handleTaskList)
+	authed.GET("/tasks/:id", a.handleTaskDetail)
 	authed.GET("/settings/upgrade", a.handlePanelUpgradeStatus)
 	authed.POST("/settings/upgrade", a.handlePanelUpgrade)
 	authed.GET("/alerts", a.handleListAlerts)
@@ -300,6 +303,7 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/servers", a.handleListServers)
 	authed.POST("/servers", a.handleCreateServer)
 	authed.GET("/servers/:id", a.handleGetServer)
+	authed.GET("/servers/:id/connection", a.handleAgentConnection)
 	authed.PATCH("/servers/:id", a.handlePatchServer)
 	authed.DELETE("/servers/:id", a.handleDeleteServer)
 	authed.POST("/servers/:id/restart", a.handleRestartAgent)

@@ -61,6 +61,7 @@
         </div>
       </div>
 
+      <AgentConnection :server-id="sid()" />
       <div class="card" style="margin-top:16px">
         <h3>安全凭据</h3>
         <TokenManager :server-id="sid()" @changed="load" />
@@ -83,6 +84,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, errMsg, type Server } from "../api";
 import TokenManager from "../components/TokenManager.vue";
+import AgentConnection from "../components/AgentConnection.vue";
 import { runExecAndWait } from "../utils/installScripts";
 import { isWindows } from "../utils/nodePlatform";
 const route = useRoute();

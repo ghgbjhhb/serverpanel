@@ -87,12 +87,14 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		return
 	}
 	a.Hub.Attach(serverID, conn)
+	now := time.Now()
+	a.recordAgentConnected(serverID, agentConnectionIP(c, a.Cfg.TrustedProxies), c.Request.Host, now)
+	disconnectReason := "connection ended"
 	defer func() {
+		a.recordAgentDisconnected(serverID, now, disconnectReason)
 		a.agentGone(serverID, conn)
 		conn.Close()
 	}()
-
-	now := time.Now()
 	a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
 		"status": "online", "last_heartbeat": &now,
 	})
@@ -117,6 +119,16 @@ func (a *App) handleAgentWS(c *gin.Context) {
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
+			var closeErr *websocket.CloseError
+			var netErr net.Error
+			switch {
+			case errors.As(err, &closeErr):
+				disconnectReason = fmt.Sprintf("WebSocket close %d", closeErr.Code)
+			case errors.As(err, &netErr) && netErr.Timeout():
+				disconnectReason = "read timeout"
+			default:
+				disconnectReason = "transport disconnected"
+			}
 			return
 		}
 		extend()
@@ -161,6 +173,7 @@ func (a *App) handleAgentWS(c *gin.Context) {
 				"ipv6":   v6,
 				"status": "online",
 			})
+			a.recordAgentReport(serverID, now, rp.Connection)
 			a.schedulePush(serverID)
 			a.scheduleAgentMigration(serverID, osName)
 			if !versionOlderThan(rp.AgentVer, proto.AgentVersion) {

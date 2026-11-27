@@ -34,8 +34,11 @@ func (a *App) startWindowsMCPJob(serverID, script string, timeout int) (string, 
 	if err := os.WriteFile(file, []byte("null"), 0600); err != nil {
 		return "", err
 	}
+	jobID := "windows." + id
+	a.recordTask(jobID, "command", serverID)
 	go func() {
 		result := a.runMCPCommandForOS(context.Background(), serverID, script, timeout, true)
+		a.updateTask(jobID, gin.H{"state": "completed", "exit": result.Exit, "output": result.Output + "\n" + result.Err})
 		data, err := json.Marshal(result)
 		if err != nil {
 			logHub("windows MCP job: " + err.Error())
@@ -49,7 +52,7 @@ func (a *App) startWindowsMCPJob(serverID, script string, timeout int) (string, 
 			logHub("windows MCP job: " + err.Error())
 		}
 	}()
-	return "windows." + id, nil
+	return jobID, nil
 }
 
 func checkWindowsMCPJob(jobID string, offset int64, maxBytes int) gin.H {

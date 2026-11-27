@@ -31,8 +31,9 @@ var dockerSem = make(chan struct{}, 2)
 
 // Agent persistent client: register -> heartbeat/metrics loop -> commands.
 type Agent struct {
-	cfg          Config
-	probeTargets atomic.Pointer[probeTargetSet]
+	cfg                   Config
+	probeTargets          atomic.Pointer[probeTargetSet]
+	lastConnectionFailure proto.ConnectionReport
 }
 
 func New(cfg Config) *Agent {
@@ -56,6 +57,10 @@ func (a *Agent) RunContext(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			now := time.Now()
+			a.lastConnectionFailure.Failures++
+			a.lastConnectionFailure.LastError = connectionErrorKind(err)
+			a.lastConnectionFailure.LastFailureAt = &now
 			wait := backoff/2 + time.Duration(rand.Int63n(int64(backoff)+1))
 			log.Printf("agent: connection error: %v (retry in %s)", err, wait.Round(time.Millisecond))
 			timer := time.NewTimer(wait)
@@ -110,12 +115,13 @@ func (a *Agent) once(ctx context.Context) error {
 	FillIPs(&hi)
 	reg, _ := json.Marshal(proto.Envelope{
 		Version: "1", Type: proto.MsgRegister, ServerID: a.cfg.ServerID,
-		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: agentFeatures()},
+		Payload: proto.RegisterPayload{Token: a.cfg.Token, HostInfo: hi, AgentVer: proto.AgentVersion, Features: agentFeatures(), Connection: a.connectionReport(ctx, conn)},
 	})
 	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err
 	}
 
+	a.lastConnectionFailure = proto.ConnectionReport{}
 	connectedAt := time.Now()
 	var receivedPong atomic.Bool
 	var healthMarked atomic.Bool
