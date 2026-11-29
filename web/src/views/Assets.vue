@@ -5,35 +5,41 @@
   <div class="asset-summary">
     <div class="card"><span class="muted">已登记 / 全部节点</span><h2>{{ assets.length }} / {{ nodes.length }}</h2></div>
     <div class="card"><span class="muted">30 天内到期 / 已过期</span><h2>{{ dueCount }} / {{ expiredCount }}</h2></div>
-    <div v-for="item in costs" :key="item.currency" class="card">
-      <span class="muted">{{ item.currency }} · 折合月费用</span><h2>{{ money(item.month) }}</h2>
-      <span class="muted">折合年费用 {{ money(item.month*12) }}</span>
-    </div>
     <div class="card fx-card">
-      <div class="fx-head" @click="fxCollapsed = !fxCollapsed">
-        <span class="fx-label">参考汇率折算总览（非精确账目）</span>
-        <el-button link size="small" type="primary">{{ fxCollapsed ? '展开 ▾' : '收起 ▴' }}</el-button>
+      <div class="fx-head">
+        <span class="muted">折合月费用 (CNY)</span>
+        <el-popover placement="bottom-end" :width="280" trigger="click">
+          <template #reference>
+            <el-button link size="small" type="primary" class="fx-btn">汇率 1 USD={{ fxRates.USD }}</el-button>
+          </template>
+          <div class="fx-pop">
+            <div class="fx-pop-head">
+              <span>折算汇率（对 CNY）</span>
+              <el-button link size="small" type="primary" @click="resetRates">恢复默认</el-button>
+            </div>
+            <div class="fx-rates">
+              <div v-for="currency in activeFxCurrencies" :key="currency" class="fx-rate">
+                <label>{{ currency }}</label>
+                <el-input-number v-model="fxRates[currency]" :min="0" :max="1000000" :step="0.1" :precision="2" size="small" controls-position="right" @change="saveRates" />
+              </div>
+            </div>
+          </div>
+        </el-popover>
       </div>
-      <template v-if="!fxCollapsed">
-        <h2 class="fx-total">¥ {{ money(fxTotals.month) }}</h2>
-        <span class="fx-sub">参考折合月费 · 折合年费 ¥ {{ money(fxTotals.month*12) }}</span>
-        <div class="fx-rates">
-          <span v-for="currency in fxCurrencies" :key="currency" class="fx-rate">
-            <label>{{ currency }}</label>
-            <el-input-number v-model="fxRates[currency]" :min="0" :max="1000000" :step="0.01" :precision="3" size="small" controls-position="right" @change="saveRates" />
-          </span>
-        </div>
-        <el-button link size="small" type="primary" @click="resetRates">恢复默认汇率</el-button>
-      </template>
+      <h2 class="fx-total">¥ {{ money(fxTotals.month) }}</h2>
+      <div class="fx-meta">
+        <span>年费用 ¥ {{ money(fxTotals.month * 12) }}</span>
+        <span v-if="breakdownText" class="fx-breakdown" :title="breakdownText">· {{ breakdownText }}</span>
+      </div>
     </div>
   </div>
   <div class="card">
-    <p class="muted" style="font-size:13px;margin-top:0">各币种分别汇总，不进行汇率换算（精确账目）。参考汇率折算仅为补充，不作为结算依据。到期日按 UTC 日期计算，续期后自动顺延并更新告警。</p>
+    <p class="muted" style="font-size:13px;margin-top:0">费用已按参考汇率统一折合人民币汇总（默认 1 USD = 6.80 CNY，可点击卡片右上角调整汇率）；到期日按 UTC 日期计算，续期后自动顺延并更新告警。</p>
     <el-input v-model="query" clearable placeholder="搜索节点或供应商" style="width:240px;max-width:100%;margin-bottom:12px" />
     <el-table :data="rows" v-loading="loading" row-key="id">
       <el-table-column label="服务器" min-width="185" show-overflow-tooltip><template #default="{row}">{{ row.name }}</template></el-table-column>
       <el-table-column label="供应商" min-width="130" show-overflow-tooltip><template #default="{row}">{{ row.asset?.provider || '—' }}</template></el-table-column>
-      <el-table-column label="续费价格" min-width="150"><template #default="{row}">{{ row.asset ? money(row.asset.price)+' '+row.asset.currency+' / '+row.asset.cycle_months+'月' : '—' }}</template></el-table-column>
+      <el-table-column label="续费价格" min-width="150"><template #default="{row}"><span :title="rowCnyHint(row.asset)">{{ row.asset ? money(row.asset.price)+' '+row.asset.currency+' / '+row.asset.cycle_months+'月' : '—' }}</span></template></el-table-column>
       <el-table-column label="到期日" width="125"><template #default="{row}">{{ row.asset?.renewal_date || '—' }}</template></el-table-column>
       <el-table-column label="剩余时间" width="110"><template #default="{row}"><el-tag v-if="row.days!==null" size="small" :type="row.days<0?'danger':row.days<=30?'warning':'success'">{{ row.days<0?'逾期 '+(-row.days)+'天':row.days+' 天' }}</el-tag><span v-else>—</span></template></el-table-column>
       <el-table-column label="带宽" width="110"><template #default="{row}">{{ row.asset?.bandwidth_mbps ? row.asset.bandwidth_mbps+' Mbps' : '—' }}</template></el-table-column>
@@ -86,9 +92,9 @@ const costs=computed(()=>{
   for(const asset of assets.value)totals.set(asset.currency,(totals.get(asset.currency)||0)+asset.price/asset.cycle_months);
   return [...totals].map(([currency,month])=>({currency,month})).sort((a,b)=>a.currency.localeCompare(b.currency));
 });
-// 参考汇率只是补充展示；精确账目仍按上方各币种独立汇总。
-const defaultRates:Record<string,number>={CNY:1,USD:7.25,HKD:0.93,EUR:7.85,GBP:9.15,JPY:0.048,SGD:5.35};
-const rateKey="asset_fx_rates_v1";
+// 默认按 1 USD = 6.8 CNY 折合人民币统一汇总，支持在右上角按需微调汇率。
+const defaultRates:Record<string,number>={CNY:1,USD:6.8,HKD:0.9,EUR:7.5,GBP:8.9,JPY:0.047,SGD:5.1,AUD:4.4,CAD:4.9};
+const rateKey="asset_fx_rates_v2";
 function loadRates():Record<string,number>{
   try{
     const saved=JSON.parse(localStorage.getItem(rateKey)||"{}") as Record<string,number>;
@@ -99,10 +105,12 @@ function loadRates():Record<string,number>{
     return rates;
   }catch{return {...defaultRates};}
 }
-const fxCurrencies=["USD","HKD","EUR","GBP","JPY","SGD","CNY"];
+const fxCurrencies=["USD","HKD","EUR","GBP","JPY","SGD","AUD","CAD"];
 const fxRates=ref<Record<string,number>>(loadRates());
-// 多种币种时自动展开；也可随时手动折叠/展开调整。
-const fxCollapsed=ref(new Set(costs.value.map(item=>item.currency)).size<=1);
+const activeFxCurrencies=computed(()=>{
+  const used=costs.value.map(c=>c.currency).filter(c=>c!=="CNY");
+  return used.length?Array.from(new Set([...used,...fxCurrencies])):fxCurrencies;
+});
 function saveRates(){
   try{localStorage.setItem(rateKey,JSON.stringify(fxRates.value));}catch{/* 存储不可用时仅保留本次会话 */ }
 }
@@ -112,6 +120,16 @@ const fxTotals=computed(()=>{
   for(const item of costs.value)month+=item.month*(fxRates.value[item.currency]??1);
   return {month};
 });
+const breakdownText=computed(()=>{
+  if(costs.value.length<=1&&(!costs.value.length||costs.value[0].currency==="CNY"))return "";
+  return costs.value.map(c=>`${c.currency} ${money(c.month)}`).join(" + ");
+});
+function rowCnyHint(asset?:Asset){
+  if(!asset||asset.currency==="CNY")return undefined;
+  const rate=fxRates.value[asset.currency];
+  if(!rate)return undefined;
+  return `折合约 ¥${money((asset.price/asset.cycle_months)*rate)} / 月（按 1 ${asset.currency} = ${rate} CNY）`;
+}
 const rows=computed<AssetRow[]>(()=>{
   const byId=new Map(assets.value.map(asset=>[asset.server_id,asset]));
   const q=query.value.trim().toLowerCase();
@@ -163,7 +181,7 @@ onMounted(load);
 <style scoped>
 .asset-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px;
   margin-bottom: 16px;
   align-items: stretch;
@@ -182,26 +200,42 @@ onMounted(load);
   line-height: 1.2;
 }
 .asset-summary .muted { font-size: 12px; line-height: 1.5; }
-.fx-card { grid-column: span 1; display: flex; flex-direction: column; }
+.fx-card { display: flex; flex-direction: column; }
 .fx-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
 }
-.fx-label {
+.fx-btn { font-size: 12px; padding: 0; }
+.fx-total { color: var(--brand); }
+.fx-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+.fx-breakdown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.fx-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-2);
-  line-height: 1.5;
 }
-.fx-total { color: var(--brand); }
-.fx-sub { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.5; }
-.fx-rates { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
-.fx-rate { display: inline-flex; align-items: center; gap: 4px; }
-.fx-rate label { font-size: 12px; color: var(--ink-3); }
-.fx-rate :deep(.el-input-number) { width: 100px; }
+.fx-rates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.fx-rate { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.fx-rate label { font-size: 12px; color: var(--ink-3); min-width: 32px; }
+.fx-rate :deep(.el-input-number) { width: 86px; }
 /* 操作列均匀留白，按钮不折行 */
 :deep(.el-table .asset-actions .cell) { white-space: nowrap; }
 :deep(.el-table .asset-actions .cell .el-button + .el-button) { margin-left: 10px; }
