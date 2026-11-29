@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -591,4 +592,57 @@ func (m *upgradeManager) rollback(force bool) error {
 	}
 	s.Status = "rolled_back"
 	return m.save(s)
+}
+
+// rollbackReported 记录本进程已上报过的回滚（按升级 NewHash 去重），
+// 避免同一进程内多次 reconnect 重复刷 apply_result。
+var rollbackReported atomic.Value // stores string
+
+// ReportUpgradeStatus 在 Agent 每次成功注册/连上 Master 后调用一次（仅 Linux）。
+// 若上一次升级被 watchdog 回滚且尚未上报，则补发一条 apply_result：
+// "upgrade" / fail / "upgrade rolled back by watchdog"，消除面板长期停留在
+// "upgrade ok" 的假象。上报标记按 NewHash 持久化到 .agent-upgrade/rollback_reported，
+// 重启后也不会重复上报；新的升级产生新 hash 时可再次上报。
+func ReportUpgradeStatus(w *wsConn, serverID string) {
+	if runtime.GOOS != "linux" || w == nil {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, e := filepath.EvalSymlinks(exe); e == nil {
+		exe = resolved
+	}
+	dir := filepath.Join(filepath.Dir(exe), ".agent-upgrade")
+	statePath := filepath.Join(dir, "state.json")
+	markPath := filepath.Join(dir, "rollback_reported")
+
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		return
+	}
+	var s upgradeState
+	if json.Unmarshal(b, &s) != nil || s.Schema != 1 || s.Status != "rolled_back" || !validUpgradeHash(s.NewHash) {
+		return
+	}
+
+	// 进程内去重：本 hash 已上报过则直接返回。
+	if seen, ok := rollbackReported.Load().(string); ok && seen == s.NewHash {
+		return
+	}
+	// 磁盘去重：上次进程已上报过则同步进程内标记并返回。
+	if seen, e := os.ReadFile(markPath); e == nil && strings.TrimSpace(string(seen)) == s.NewHash {
+		rollbackReported.Store(s.NewHash)
+		return
+	}
+
+	// 先落标记再发上报，避免写入成功但上报失败导致的重复刷屏；
+	// 标记写失败（如只读目录）时仍以进程内标记兜底。
+	rollbackReported.Store(s.NewHash)
+	_ = atomicUpgradeFile(markPath, 0600, func(f *os.File) error {
+		_, e := io.WriteString(f, s.NewHash+"\n")
+		return e
+	})
+	replyApply(w, serverID, "upgrade", errors.New("upgrade rolled back by watchdog"))
 }

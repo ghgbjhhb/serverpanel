@@ -23,12 +23,24 @@ var dockerViewMu sync.Mutex
 var dockerIDPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var errDockerOutputLimit = errors.New("docker output limit exceeded")
 
+// errDockerCLIMissing 标识本机根本没有 docker CLI。它与"CLI 在但守护进程
+// 未运行"区分开：后者仅表现为命令执行失败，Installed 仍为 true。
+var errDockerCLIMissing = errors.New("Docker CLI not installed")
+
+// DockerStatus 是 agent 侧对 docker 可执行程序的轻量状态画像。
+type DockerStatus struct {
+	Installed bool   `json:"installed"`
+	Running   bool   `json:"running"`
+	Version   string `json:"version,omitempty"`
+}
+
 // DockerView contains only display fields, never environment, command, mounts or labels.
 type DockerView struct {
 	CollectedAt time.Time         `json:"collected_at"`
 	Containers  []DockerContainer `json:"containers"`
 	Truncated   bool              `json:"truncated"`
 	Warnings    []string          `json:"warnings"`
+	Status      *DockerStatus     `json:"status,omitempty"`
 }
 type DockerContainer struct {
 	ID           string                  `json:"id"`
@@ -76,8 +88,15 @@ func dockerSnapshot(ctx context.Context, run dockerReader) (*DockerView, error) 
 	view := &DockerView{CollectedAt: time.Now().UTC(), Containers: []DockerContainer{}, Warnings: []string{}}
 	raw, err := run(ctx, "ps", "--all", "--no-trunc", "--format", "{{.ID}}")
 	if err != nil {
+		// 区分"没有 docker CLI"与"CLI 在但 daemon 未运行/权限不足"。
+		// 前者是环境缺少可执行文件，快照仍可成功返回，只是 status 标记未安装。
+		if errors.Is(err, errDockerCLIMissing) {
+			view.Status = &DockerStatus{Installed: false, Running: false}
+			return view, nil
+		}
 		return nil, fmt.Errorf("docker ps: %w", err)
 	}
+	view.Status = &DockerStatus{Installed: true, Running: true}
 	ids := strings.Fields(string(raw))
 	seen := map[string]bool{}
 	for _, id := range ids {
@@ -202,7 +221,7 @@ func dockerBoundedCommand(ctx context.Context, cancel context.CancelFunc, cmd *e
 		return nil, fmt.Errorf("docker command timed out or cancelled: %w", ctx.Err())
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		return nil, errors.New("Docker CLI not installed")
+		return nil, fmt.Errorf("%w", errDockerCLIMissing)
 	}
 	if err != nil {
 		return nil, errors.New("Docker command failed; check daemon availability and permissions")

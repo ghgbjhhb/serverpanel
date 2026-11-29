@@ -60,7 +60,7 @@
             <el-button size="small" @click="openTerminalHere" title="在新终端标签中打开当前目录">
               <TerminalSquare :size="14" style="margin-right:4px;" />在终端打开此目录
             </el-button>
-            <el-dropdown trigger="click" @command="onArchiveCommand">
+            <el-dropdown v-if="canArchive" trigger="click" @command="onArchiveCommand">
               <el-button size="small">
                 打包压缩 <ChevronDown :size="12" style="margin-left:4px;" />
               </el-button>
@@ -170,8 +170,8 @@
               <template #default="{ row }">
                 <el-button v-if="!row.dir && isImage(row.name)" link size="small" @click="previewImage(row)">预览</el-button>
                 <el-button v-if="!row.dir" link type="primary" size="small" @click="edit(row)">编辑</el-button>
-                <el-button v-if="!windows && !row.dir && isArchive(row.name)" link type="warning" size="small" :loading="extracting === row.name" @click="extractArchive(row)">解压</el-button>
-                <el-button v-if="!windows && !row.dir && !isArchive(row.name)" link type="warning" size="small" :loading="packingKey === packKey(row)" @click="promptPack(row)">压缩</el-button>
+                <el-button v-if="canExtract(row)" link type="warning" size="small" :loading="extracting === row.name" @click="extractArchive(row)">解压</el-button>
+                <el-button v-if="canPack(row)" link type="warning" size="small" :loading="packingKey === packKey(row)" @click="promptPack(row)">压缩</el-button>
                 <el-button v-if="!windows && !row.dir && isScript(row.name)" link type="success" size="small" :loading="runningScript === row.name" @click="runScript(row)">执行脚本</el-button>
                 <el-button v-if="!row.dir" link size="small" @click="download(join(path, row.name), row.name, sid())">下载</el-button>
                 <el-button link size="small" @click="rename(row)">改名</el-button>
@@ -180,8 +180,10 @@
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="perm">权限/属性</el-dropdown-item>
-                      <el-dropdown-item v-if="!windows && isArchive(row.name)" command="extract">解压到当前目录</el-dropdown-item>
-                      <el-dropdown-item v-if="!windows && !row.dir && !isArchive(row.name)" command="pack">打包压缩…</el-dropdown-item>
+                      <el-dropdown-item v-if="canExtract(row)" command="extract">解压到当前目录</el-dropdown-item>
+                      <el-dropdown-item v-if="canPack(row)" command="pack">打包压缩…</el-dropdown-item>
+                      <el-dropdown-item command="copy">复制到…</el-dropdown-item>
+                      <el-dropdown-item command="move">移动到…</el-dropdown-item>
                       <el-dropdown-item v-if="!windows && !row.dir && isScript(row.name)" command="script">执行脚本</el-dropdown-item>
                       <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
                     </el-dropdown-menu>
@@ -198,7 +200,9 @@
               <span class="bulk-count">已选 <strong>{{ selectedRows.length }}</strong> 项</span>
               <el-button size="small" type="danger" plain :loading="bulkBusy" @click="bulkDelete">批量删除</el-button>
               <el-button size="small" :loading="bulkBusy" @click="openBulkPerm">批量 chmod</el-button>
-              <el-dropdown trigger="click" :disabled="bulkBusy" @command="(c: string) => bulkPack(c)">
+              <el-button size="small" :disabled="bulkBusy" @click="openTransfer('copy')">复制到…</el-button>
+              <el-button size="small" :disabled="bulkBusy" @click="openTransfer('move')">移动到…</el-button>
+              <el-dropdown v-if="canArchive" trigger="click" :disabled="bulkBusy" @command="(c: string) => bulkPack(c)">
                 <el-button size="small">批量打包<ChevronDown :size="11" style="margin-left:3px;" /></el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
@@ -210,6 +214,32 @@
               <el-button link size="small" @click="clearSelection">取消选择</el-button>
             </div>
           </transition>
+
+          <!-- 复制到 / 移动到（原生接口，支持批量逐项执行并汇总） -->
+          <el-dialog v-model="transferOpen" :title="transferMode === 'copy' ? '复制到…' : '移动到…'" width="560px" destroy-on-close>
+            <div class="transfer-meta muted">
+              共 {{ transferTargets.length }} 项：<span class="mono transfer-names">{{ transferNames }}</span>
+            </div>
+            <el-form label-position="top" size="small" @submit.prevent>
+              <el-form-item :label="transferTargets.length === 1 && !transferTargets[0].dir
+                ? (transferMode === 'copy' ? '目标路径（含文件名，可改名）' : '目标路径（含文件名，可改名）')
+                : (transferMode === 'copy' ? '目标目录（各项将被复制到该目录内）' : '目标目录（各项将被移动进该目录）')">
+                <el-input
+                  v-model="transferDst"
+                  class="mono"
+                  :placeholder="windows ? '例如 D:\\backup\\a.txt' : '例如 /tmp/dest'"
+                  @keyup.enter="submitTransfer"
+                />
+              </el-form-item>
+            </el-form>
+            <div class="muted transfer-hint">输入绝对路径；单文件默认填当前目录 + 文件名，批量填目标目录（如 /tmp/dest），目标目录需已存在。</div>
+            <template #footer>
+              <el-button @click="transferOpen = false">取消</el-button>
+              <el-button type="primary" :loading="transferBusy" @click="submitTransfer">
+                {{ transferMode === 'copy' ? '开始复制' : '开始移动' }}
+              </el-button>
+            </template>
+          </el-dialog>
         </div>
 
           <el-dialog
@@ -774,12 +804,23 @@ function isArchive(name: string): boolean {
 }
 function isScript(name: string): boolean { return /\.sh$/i.test(name); }
 function packKey(row: FileEntry): string { return join(path.value, row.name); }
+
+/** 二期：原生打包/解压（file_ops.archive.v1），Linux/Windows 通用；旧 Linux 节点回退 shell。 */
+const archiveCap = computed(() => s.value?.capabilities?.["file_ops.archive.v1"] === true);
+const canArchive = computed(() => archiveCap.value || !windows.value);
+function canExtract(row: FileEntry): boolean { return !row.dir && isArchive(row.name) && canArchive.value; }
+function canPack(row: FileEntry): boolean { return !row.dir && !isArchive(row.name) && canArchive.value; }
+/** 原生接口不存在（旧 Master/Agent）时才回退，避免逻辑失败被重复执行。 */
+function nativeUnavailable(e: unknown): boolean {
+  const status = (e as { response?: { status?: number } })?.response?.status;
+  return status === 404 || status === 405 || status === 501;
+}
 function cmdOk(res: { ok: boolean; output: string }, fail: string) {
   if (!res.ok) throw new Error(res.output || fail);
   return res.output;
 }
 
-/** 解压：目录与文件名均 base64 编码，在远端还原（防 $()/反引号注入）。 */
+/** 解压：优先原生 extract，旧 Linux 节点回退 shell；目录与文件名 base64 编码防注入。 */
 async function extractArchive(row: FileEntry) {
   const serverId = sid();
   const directory = path.value;
@@ -794,6 +835,20 @@ async function extractArchive(row: FileEntry) {
   }
   extracting.value = row.name;
   try {
+    if (archiveCap.value) {
+      try {
+        const res = await api.post(`/servers/${serverId}/files/extract`, { src: join(directory, row.name), dst: directory });
+        if (res.status === 202) throw new Error("Agent 仍在解压，结果未确认");
+        if (res.data?.status !== "ok") throw new Error(res.data?.error || "Agent 未确认解压完成");
+        ElMessage.success(`“${row.name}” 解压完成`);
+        void refresh();
+        return;
+      } catch (e: unknown) {
+        // 原生接口不存在时才降级到 shell；Windows 没有 shell 退路，直接报错。
+        if (windows.value || !nativeUnavailable(e)) throw e;
+      }
+    }
+    if (windows.value) { ElMessage.warning("当前节点不支持解压"); return; }
     const l = row.name.toLowerCase();
     const dir = shellVal(directory);
     const file = shellVal(row.name);
@@ -851,18 +906,122 @@ async function bulkPack(kind: string) {
 async function packSelected(kind: string, targets: FileEntry[]) {
   const serverId = sid();
   const directory = path.value;
-  if (windows.value) { ElMessage.warning("打包压缩仅支持 Linux 节点"); return; }
+  if (!canArchive.value) { ElMessage.warning("当前节点不支持打包压缩"); return; }
   if (!targets.length) return;
   const key = `${kind}:${directory}`;
   packingKey.value = key;
   try {
+    const base = safeArchiveName();
+    if (!base) throw new Error("非法的压缩包名称");
+    const dst = join(directory, `${base}.${kind === "zip" ? "zip" : "tar.gz"}`);
+    if (archiveCap.value) {
+      try {
+        const res = await api.post(`/servers/${serverId}/files/archive`, {
+          srcs: targets.map(r => join(directory, r.name)),
+          dst,
+        });
+        if (res.status === 202) throw new Error("Agent 仍在打包，结果未确认");
+        if (res.data?.status !== "ok") throw new Error(res.data?.error || "Agent 未确认打包完成");
+        ElMessage.success(`已将 ${targets.length} 项打包为 ${dst}`);
+        void refresh();
+        return;
+      } catch (e: unknown) {
+        if (windows.value || !nativeUnavailable(e)) throw e;
+      }
+    }
+    if (windows.value) { ElMessage.warning("当前节点不支持打包压缩"); return; }
     const cmd = archiveCmd(kind, targets.map(r => r.name), directory);
-    const cmdOk = (res: { ok: boolean; output: string }) => { if (!res.ok) throw new Error(res.output || "打包失败"); };
-    if (kind === "zip" || kind === "tar.gz") cmdOk(await runExecAndWait(serverId, cmd));
+    cmdOk(await runExecAndWait(serverId, cmd), "打包失败");
     ElMessage.success(`已将 ${targets.length} 项打包为 ${kind}`);
     void refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "打包失败")); }
   finally { packingKey.value = ""; }
+}
+
+/* ==================== 复制到 / 移动到（原生 file_ops copy/move） ==================== */
+type TransferMode = "copy" | "move";
+const transferOpen = ref(false);
+const transferMode = ref<TransferMode>("copy");
+const transferDst = ref("");
+const transferBusy = ref(false);
+const transferTargets = ref<FileEntry[]>([]);
+const transferNames = computed(() => {
+  const names = transferTargets.value.map(r => r.name);
+  return names.length > 6 ? `${names.slice(0, 6).join("、")} 等` : names.join("、");
+});
+
+function openTransfer(mode: TransferMode, targets?: FileEntry[]) {
+  const list = targets ?? selectedRows.value.slice();
+  if (!list.length) { ElMessage.warning("请先选择要操作的项"); return; }
+  transferMode.value = mode;
+  transferTargets.value = list;
+  // 单文件默认填「当前目录 + 文件名」；批量填目标目录（用户改为如 /tmp/dest）。
+  transferDst.value = list.length === 1 ? join(path.value, list[0].name) : path.value;
+  transferOpen.value = true;
+}
+
+async function submitTransfer() {
+  if (transferBusy.value || !transferTargets.value.length) return;
+  const serverId = sid();
+  const directory = path.value;
+  const normalized = normalizeFilePath(transferDst.value, windows.value);
+  if (!normalized) {
+    ElMessage.warning(windows.value ? "请输入带盘符的绝对路径，例如 D:\\backup" : "请输入以 / 开头的绝对路径，例如 /opt/backup");
+    return;
+  }
+  const mode = transferMode.value;
+  const verb = mode === "copy" ? "复制" : "移动";
+  const targets = transferTargets.value.slice();
+  const single = targets.length === 1;
+  // 单文件：输入即完整目标路径；批量：输入目标目录，逐项拼接文件名。
+  const srcOf = (r: FileEntry) => join(directory, r.name);
+  const dstOf = (r: FileEntry) => single ? normalized : join(normalized, r.name);
+  if (single && normalized === srcOf(targets[0])) {
+    ElMessage.warning("目标路径与源文件相同，请填写其他路径");
+    return;
+  }
+  if (!single && normalized === directory) {
+    ElMessage.warning("目标目录与当前目录相同，请填写其他目录");
+    return;
+  }
+  try {
+    const desc = single ? `将 “${targets[0].name}” ${verb}到 “${normalized}”？` : `将 ${targets.length} 项${verb}到 “${normalized}”？`;
+    await ElMessageBox.confirm(desc, single ? `${verb}文件` : `${verb}到目标目录`, {
+      type: mode === "move" ? "warning" : "info",
+      confirmButtonText: `开始${verb}`, cancelButtonText: "取消",
+    });
+  } catch { return; }
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消操作");
+    return;
+  }
+  transferBusy.value = true;
+  let ok = 0;
+  const failures: string[] = [];
+  try {
+    for (const row of targets) {
+      const src = srcOf(row);
+      const dst = dstOf(row);
+      try {
+        const res = await api.post(`/servers/${serverId}/files/${mode}`, { src, dst });
+        if (res.status === 202 || res.data?.status !== "ok") failures.push(`${row.name}: 结果未确认`);
+        else ok++;
+      } catch (e: unknown) {
+        failures.push(`${row.name}: ${errMsg(e, "失败")}`);
+      }
+      if (sid() !== serverId) break;
+    }
+    if (failures.length) {
+      ElMessageBox.alert(
+        `${verb}完成：${ok} 项成功，${failures.length} 项失败。\n\n${failures.join("\n")}`,
+        `${verb}结果`, { type: "warning", confirmButtonText: "关闭" },
+      );
+    } else {
+      ElMessage.success(`${verb}完成：${ok} 项`);
+    }
+    transferOpen.value = false;
+    if (sid() === serverId) { clearSelection(); void refresh(); }
+  } finally { transferBusy.value = false; }
 }
 
 async function runScript(row: FileEntry) {
@@ -887,6 +1046,8 @@ function onRowCommand(command: string, row: FileEntry) {
   else if (command === "extract") void extractArchive(row);
   else if (command === "pack") void promptPack(row);
   else if (command === "script") void runScript(row);
+  else if (command === "copy") openTransfer("copy", [row]);
+  else if (command === "move") openTransfer("move", [row]);
   else if (command === "delete") void remove(row);
 }
 
@@ -1861,6 +2022,9 @@ watch(sid, () => {
   abortUpload.value = true;
   downloadAbort?.abort();
   window.clearTimeout(downloadHideTimer);
+  transferOpen.value = false;
+  transferBusy.value = false;
+  transferTargets.value = [];
   clearSelection();
 });
 watch(s, server => {
@@ -1920,6 +2084,9 @@ onUnmounted(() => {
 }
 .bulk-count { font-size: 12px; color: var(--ink-2); }
 .bulk-count strong { color: var(--brand); }
+.transfer-meta { font-size: 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.transfer-names { color: var(--ink-2); }
+.transfer-hint { font-size: 11px; margin-top: -6px; }
 .mono :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 /* 代码/日志预览弹窗：统一语义色变量 */
 .file-editor-dialog :deep(.el-dialog__body) { padding-top: 12px; }

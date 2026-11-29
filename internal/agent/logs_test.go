@@ -43,6 +43,75 @@ func TestBuildLogsCmdLinesClamp(t *testing.T) {
 	}
 }
 
+func TestBuildLogsCmdDocker(t *testing.T) {
+	cmd := buildLogsCmdWithRange("docker", "web-api", "", 300, true, "-15m", "2026-11-29 10:00:00")
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"docker", "logs", "--tail", "300", "-f", "--since", "-15m", "--until", "2026-11-29 10:00:00", "web-api"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("docker follow cmd missing %q: %s", want, joined)
+		}
+	}
+}
+
+func TestBuildLogsCmdJournalRange(t *testing.T) {
+	cmd := buildLogsCmdWithRange("journal", "nginx", "", 100, false, "-1h", "today")
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"journalctl", "--since", "-1h", "--until", "today"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("journal range cmd missing %q: %s", want, joined)
+		}
+	}
+}
+
+func TestBuildLogsCmdRejectsInjectedTime(t *testing.T) {
+	cmd := buildLogsCmdWithRange("journal", "", "", 100, false, "-1h; reboot", "today | rm -rf /")
+	joined := strings.Join(cmd.Args, " ")
+	if strings.Contains(joined, "reboot") || strings.Contains(joined, "rm -rf") || strings.Contains(joined, "--since") || strings.Contains(joined, "--until") {
+		t.Fatalf("injected time spec must not reach command: %s", joined)
+	}
+}
+
+func TestValidateLogTimeSpec(t *testing.T) {
+	good := []string{"", "2026-11-29 10:00:00", "2026-11-29T10:00:00Z", "-15m", "-1h", "-24h", "today", "yesterday"}
+	for _, s := range good {
+		if !validateLogTimeSpec(s) {
+			t.Fatalf("valid time %q rejected", s)
+		}
+	}
+	bad := []string{
+		"-15m; reboot", "today && cat /etc/passwd", "`whoami`", "$(id)", "today\n-f",
+		"'today'", "\"today\"", "today | tee /tmp/x", "2026-11-29T10:00:00Z; id", "\\x00",
+	}
+	for _, s := range bad {
+		if validateLogTimeSpec(s) {
+			t.Fatalf("dangerous time %q accepted", s)
+		}
+	}
+}
+
+func TestValidateLogsSourceDocker(t *testing.T) {
+	cases := []struct {
+		service string
+		ok      bool
+	}{
+		{"web-api", true},
+		{"a1b2c3d4e5f6", true},
+		{"", false},
+		{"web;sh", false},
+		{"web|cat", false},
+		{"web$(id)", false},
+		{"web`id`", false},
+		{"web\nsh", false},
+		{strings.Repeat("a", 129), false},
+	}
+	for _, c := range cases {
+		err := ValidateLogsSource("docker", c.service, "")
+		if (err == nil) != c.ok {
+			t.Fatalf("docker service %q: err=%v want ok=%v", c.service, err, c.ok)
+		}
+	}
+}
+
 func TestValidateLogsSource(t *testing.T) {
 	cases := []struct {
 		name, source, service, path string
@@ -61,6 +130,8 @@ func TestValidateLogsSource(t *testing.T) {
 		{"file relative", "file", "", "logs/app.log", false},
 		{"file empty", "file", "", "", false},
 		{"file bad base", "file", "", "/var/log/a|b.log", false},
+		{"docker container", "docker", "web-api", "", true},
+		{"docker empty", "docker", "", "", false},
 		{"unknown source", "bogus", "", "", false},
 	}
 	for _, c := range cases {

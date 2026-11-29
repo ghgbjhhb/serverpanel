@@ -280,6 +280,12 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgFirewallStatus:
 			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgLogSourcesResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgDockerOpResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgServiceControlResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgTerminal:
 			var p struct {
 				Session string `json:"session"`
@@ -449,6 +455,18 @@ func logsPathAllow(p string) bool {
 	return base != "" && logServiceAllow.MatchString(base)
 }
 
+// validLogTimeBound 校验日志时间边界：允许空（未指定），非空时长度<=64 且不含 shell 注入字符。
+func validLogTimeBound(v string) bool {
+	if len(v) > 64 {
+		return false
+	}
+	return !strings.ContainsAny(v, ";|&$\n\r")
+}
+
+// logsNameAllow 与 Agent 侧同构：systemd 单元名 / Docker 容器名 / 日志文件名字符集。
+// docker 日志源复用它校验 service（容器名/ID）非空且合法。
+var logsNameAllow = regexp.MustCompile(`^[A-Za-z0-9_.@:-]{1,128}$`)
+
 // validateLogsStart Master 侧启动参数校验（Agent 侧会再验一次）：
 // 服务名复用 exec 日志快捷通道的 logServiceAllow，文件走 logsPathAllow。
 func validateLogsStart(source, service, path string) error {
@@ -456,6 +474,10 @@ func validateLogsStart(source, service, path string) error {
 	case "journal":
 		if service != "" && !logServiceAllow.MatchString(service) {
 			return errors.New("invalid service name")
+		}
+	case "docker":
+		if service == "" || !logsNameAllow.MatchString(service) {
+			return errors.New("invalid docker container name")
 		}
 	case "file":
 		if !logsPathAllow(path) {
@@ -469,7 +491,7 @@ func validateLogsStart(source, service, path string) error {
 			return errors.New("event log path must be empty")
 		}
 	default:
-		return errors.New("source must be journal, file, or eventlog")
+		return errors.New("source must be journal, file, docker, or eventlog")
 	}
 	return nil
 }
@@ -552,6 +574,8 @@ func (a *App) handleBrowserLogsWS(c *gin.Context) {
 				Path    string `json:"path"`
 				Lines   int    `json:"lines"`
 				Follow  bool   `json:"follow"`
+				Since   string `json:"since"`
+				Until   string `json:"until"`
 			}
 			if json.Unmarshal(msg, &in) != nil {
 				continue
@@ -571,10 +595,30 @@ func (a *App) handleBrowserLogsWS(c *gin.Context) {
 					pushErr("event log follow is not supported")
 					continue
 				}
-				if err := a.Hub.Send(serverID, proto.CmdFetchLogs, map[string]any{
+				// since/until 仅透传给 Agent 侧的 journal --since/--until，
+				// Agent 会再做一次严格白名单校验；此处服务端先拦一道注入字符。
+				badTime := false
+				for label, v := range map[string]string{"since": in.Since, "until": in.Until} {
+					if !validLogTimeBound(v) {
+						pushErr("invalid " + label + " value")
+						badTime = true
+						break
+					}
+				}
+				if badTime {
+					continue
+				}
+				payload := map[string]any{
 					"session": session, "op": "start", "source": in.Source,
 					"service": in.Service, "path": in.Path, "lines": in.Lines, "follow": in.Follow,
-				}); err == errOffline {
+				}
+				if in.Since != "" {
+					payload["since"] = in.Since
+				}
+				if in.Until != "" {
+					payload["until"] = in.Until
+				}
+				if err := a.Hub.Send(serverID, proto.CmdFetchLogs, payload); err == errOffline {
 					pushErr("agent offline")
 				} else if err != nil {
 					pushErr(err.Error())

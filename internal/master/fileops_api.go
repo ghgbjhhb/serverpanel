@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/example/server-panel/internal/proto"
@@ -354,6 +355,83 @@ func (a *App) handleFileHash(c *gin.Context) {
 		return
 	}
 	res, ok := a.fileOpCall(c, proto.FileOpPayload{Op: "hash", Path: in.Path})
+	if !ok {
+		return
+	}
+	fileOpRespond(c, res)
+}
+
+// handleFileCopy 复制文件/目录：src -> dst。
+func (a *App) handleFileCopy(c *gin.Context) {
+	var in struct {
+		Src string `json:"src"`
+		Dst string `json:"dst"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.Src == "" || in.Dst == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "src and dst required"})
+		return
+	}
+	res, ok := a.fileOpCall(c, proto.FileOpPayload{Op: "copy", Path: in.Src, Path2: in.Dst})
+	if !ok {
+		return
+	}
+	fileOpRespond(c, res)
+}
+
+// handleFileMove 移动文件/目录：src -> dst。
+func (a *App) handleFileMove(c *gin.Context) {
+	var in struct {
+		Src string `json:"src"`
+		Dst string `json:"dst"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.Src == "" || in.Dst == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "src and dst required"})
+		return
+	}
+	res, ok := a.fileOpCall(c, proto.FileOpPayload{Op: "move", Path: in.Src, Path2: in.Dst})
+	if !ok {
+		return
+	}
+	fileOpRespond(c, res)
+}
+
+// handleFileArchive 打包：src 单路径或 srcs 多路径（以 \n 拼接后置于 Path）。
+func (a *App) handleFileArchive(c *gin.Context) {
+	var in struct {
+		Src  string   `json:"src"`
+		Srcs []string `json:"srcs"`
+		Dst  string   `json:"dst"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	src := in.Src
+	if len(in.Srcs) > 0 {
+		src = strings.Join(in.Srcs, "\n")
+	}
+	if src == "" || in.Dst == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "src/srcs and dst required"})
+		return
+	}
+	res, ok := a.fileOpCall(c, proto.FileOpPayload{Op: "archive", Path: src, Path2: in.Dst})
+	if !ok {
+		return
+	}
+	fileOpRespond(c, res)
+}
+
+// handleFileExtract 解包：src 归档 -> dst 目录。
+func (a *App) handleFileExtract(c *gin.Context) {
+	var in struct {
+		Src string `json:"src"`
+		Dst string `json:"dst"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.Src == "" || in.Dst == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "src and dst required"})
+		return
+	}
+	res, ok := a.fileOpCall(c, proto.FileOpPayload{Op: "extract", Path: in.Src, Path2: in.Dst})
 	if !ok {
 		return
 	}

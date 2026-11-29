@@ -52,6 +52,17 @@ func (m *Module) DeleteServerData(tx *gorm.DB, serverID string) error {
 	return tx.Where("server_id = ?", serverID).Delete(&Rule{}).Error
 }
 
+// requireFirewallCap 先检查 Windows 防火墙能力，命中即放行；
+// 否则（false 或查询出错）回退到原有的 Linux 能力检查，保持旧单测与旧 Agent 100% 兼容。
+func requireFirewallCap(c *gin.Context, serverID string) bool {
+	if serverID != "" && modules.CheckServerCapability != nil {
+		if allowed, err := modules.CheckServerCapability(serverID, "firewall.windows.v1"); err == nil && allowed {
+			return true
+		}
+	}
+	return modules.RequireServerCapability(c, serverID, "firewall.linux.v1")
+}
+
 func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/servers/:id/firewall")
 	g.GET("/rules", m.list)
@@ -141,7 +152,7 @@ func legacyApplyMessage(raw string) string {
 // 只做白名单命令拼接，动作固定、参数不含用户输入，避免命令注入。
 func (m *Module) systemAction(c *gin.Context) {
 	serverID := c.Param("id")
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	var in struct {
@@ -218,7 +229,7 @@ echo '=== sshd ports ==='; grep -hE '^[[:space:]]*Port[[:space:]]+' /etc/ssh/ssh
 // inspect 优先走 Agent 能力通道；旧 Agent 返回只读兜底脚本。
 func (m *Module) inspect(c *gin.Context) {
 	serverID := c.Param("id")
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	if Inspector == nil {
@@ -246,7 +257,7 @@ func (m *Module) reorder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required"})
 		return
 	}
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	txErr := m.db.Transaction(func(tx *gorm.DB) error {
@@ -273,7 +284,7 @@ func (m *Module) reorder(c *gin.Context) {
 // ufw 切换前先放行 22/tcp，避免运维自锁。
 func (m *Module) policy(c *gin.Context) {
 	serverID := c.Param("id")
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	var in struct {
@@ -360,7 +371,7 @@ func (m *Module) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if !modules.RequireServerCapability(c, in.ServerID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, in.ServerID) {
 		return
 	}
 	if err := m.db.Create(&in).Error; err != nil {
@@ -395,7 +406,7 @@ func (m *Module) update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if !modules.RequireServerCapability(c, r.ServerID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, r.ServerID) {
 		return
 	}
 	if err := m.db.Save(&r).Error; err != nil {
@@ -406,7 +417,7 @@ func (m *Module) update(c *gin.Context) {
 }
 
 func (m *Module) remove(c *gin.Context) {
-	if !modules.RequireServerCapability(c, c.Param("id"), "firewall.linux.v1") {
+	if !requireFirewallCap(c, c.Param("id")) {
 		return
 	}
 	m.db.Where("id = ? AND server_id = ?", c.Param("ruleID"), c.Param("id")).Delete(&Rule{})
@@ -424,7 +435,7 @@ func (m *Module) importRules(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "rules required"})
 		return
 	}
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	var existing []Rule
@@ -490,7 +501,7 @@ func (m *Module) batch(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required"})
 		return
 	}
-	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+	if !requireFirewallCap(c, serverID) {
 		return
 	}
 	q := m.db.Where("server_id = ? AND id IN ?", serverID, in.IDs)
@@ -519,7 +530,7 @@ func (m *Module) batch(c *gin.Context) {
 }
 
 func (m *Module) reload(c *gin.Context) {
-	if !modules.RequireServerCapability(c, c.Param("id"), "firewall.linux.v1") {
+	if !requireFirewallCap(c, c.Param("id")) {
 		return
 	}
 	c.JSON(200, pushResponse(gin.H{"ok": true}, m.push(c.Param("id"))))

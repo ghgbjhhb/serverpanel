@@ -350,6 +350,10 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/upgrade", a.handleUpgradeAgent)
 	authed.POST("/servers/:id/reapply", a.handleReapplyServerConfig)
 	authed.POST("/servers/:id/service-control", a.handleWindowsServiceControl)
+	authed.POST("/servers/:id/services/:name/control", a.handleUnifiedServiceControl)
+	authed.POST("/servers/:id/watchlist/certs/check", a.handleProbeCertsNow)
+	authed.GET("/servers/:id/log-sources", a.handleLogSources)
+	authed.POST("/servers/:id/docker/op", a.handleDockerOp)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.GET("/status-monitor", a.handleStatusMonitor)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
@@ -383,6 +387,10 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/files/stat", a.handleFileStat)
 	authed.POST("/servers/:id/files/hash", a.handleFileHash)
 	authed.POST("/servers/:id/files/replace", a.handleFileReplace)
+	authed.POST("/servers/:id/files/copy", a.handleFileCopy)
+	authed.POST("/servers/:id/files/move", a.handleFileMove)
+	authed.POST("/servers/:id/files/archive", a.handleFileArchive)
+	authed.POST("/servers/:id/files/extract", a.handleFileExtract)
 
 	// 远程链接（share 临时访问，0.6.0+）：终端页"复制远程链接"创建，
 	// 给 AI 助手一条带有效期/次数的命令执行 URL，不暴露任何系统凭证。
@@ -734,6 +742,22 @@ func auditDetail(c *gin.Context) string {
 	switch {
 	case strings.HasSuffix(path, "/exec") && c.Request.Method == "POST":
 		return "exec len=" + itoa(int(c.Request.ContentLength))
+	case strings.HasSuffix(path, "/log-sources"):
+		return "log sources discover"
+	case strings.HasSuffix(path, "/docker/op"):
+		return "docker op: " + c.GetString("docker_op_detail")
+	case strings.HasSuffix(path, "/control") && strings.Contains(path, "/services/"):
+		return "service control: " + c.GetString("service_control_detail")
+	case strings.HasSuffix(path, "/certs/check"):
+		return "probe certs now"
+	case strings.HasSuffix(path, "/files/copy"):
+		return "file copy"
+	case strings.HasSuffix(path, "/files/move"):
+		return "file move"
+	case strings.HasSuffix(path, "/files/archive"):
+		return "file archive"
+	case strings.HasSuffix(path, "/files/extract"):
+		return "file extract"
 	case strings.Contains(path, "/files") && c.Request.Method == "GET":
 		return "file read"
 	case strings.Contains(path, "/files"):

@@ -38,7 +38,16 @@
     </template>
 
     <template v-else>
-      <div v-if="error && dockerProblem !== 'other'" class="docker-guide">
+      <div v-if="dockerStatus" class="docker-status">
+        <el-tag :type="dockerStatus.installed === false ? 'danger' : dockerStatus.running === false ? 'warning' : 'success'" size="small">
+          {{ dockerStatus.installed === false ? "未安装 Docker" : dockerStatus.running === false ? "Docker 未运行" : "Docker 运行中" }}
+        </el-tag>
+        <span v-if="dockerStatus.version" class="muted mono">{{ dockerStatus.version }}</span>
+        <el-tooltip :content="dockerOpCap ? '新 Agent 支持结构化 Docker 操作（docker_op.v1）：更稳更快，直接返回执行结果' : '当前 Agent 未声明 docker_op.v1，操作已自动回退到 exec 通道'" placement="top">
+          <span class="muted font-13">操作通道：{{ dockerOpCap ? "结构化 docker_op" : "exec 回退" }}</span>
+        </el-tooltip>
+      </div>
+      <div v-if="dockerProblem !== 'other'" class="docker-guide">
         <div class="docker-guide-main">
           <strong>{{ dockerProblem === "missing" ? "未检测到 Docker" : "Docker 守护进程未运行" }}</strong>
           <p class="muted">
@@ -127,6 +136,7 @@
                       <el-dropdown-item v-if="row.state === 'running'" command="pause">暂停</el-dropdown-item>
                       <el-dropdown-item v-if="row.state === 'paused'" command="unpause">恢复</el-dropdown-item>
                       <el-dropdown-item command="logs">实时日志</el-dropdown-item>
+                      <el-dropdown-item command="follow">实时跟踪日志</el-dropdown-item>
                       <el-dropdown-item command="inspect">详情 Inspect</el-dropdown-item>
                       <el-dropdown-item command="shell">进入容器 Shell</el-dropdown-item>
                       <el-dropdown-item command="delete" divided>删除（强制清除）</el-dropdown-item>
@@ -275,6 +285,7 @@
       <div class="log-dialog-toolbar">
         <span class="muted">最近 {{ logLines }} 行日志<template v-if="cLogAutoSec"> · 每 {{ cLogAutoSec }}s 自动刷新</template></span>
         <div class="log-tools">
+          <el-button size="small" type="primary" @click="followContainerLogs">实时跟踪日志</el-button>
           <el-select v-model="logLines" size="small" style="width: 100px" @change="fetchContainerLogs(cLogId)">
             <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" />
           </el-select>
@@ -429,9 +440,24 @@ const isEmbedded = computed(() => !!route.params.id);
 interface DockerPort { HostIp: string; HostPort: string }
 interface Stats { ID: string; CPUPerc: string; MemUsage: string; MemPerc: string; NetIO: string; BlockIO: string; PIDs: string }
 interface Container { id: string; name: string; image: string; state: string; health: string; started_at: string; restart_count: number; ports?: Record<string, DockerPort[] | null>; stats?: Stats | null }
-interface Snapshot { collected_at: string; containers: Container[]; truncated: boolean; warnings: string[] }
+interface Snapshot { collected_at: string; containers: Container[]; truncated: boolean; warnings: string[]; status?: DockerStatus }
+interface DockerStatus { installed: boolean; running: boolean; version?: string }
 const { servers, ready: serversReady } = useServers();
 const sid = ref("");
+const dockerOpCap = computed(() => currentServer.value?.capabilities?.["docker_op.v1"] === true);
+interface DockerOpPayload { target?: string; force?: boolean; project_dir?: string; compose_yaml?: string }
+/** 结构化 Docker 操作：新 Agent 直接返回 {status, output, error}，离线/超时按失败处理，由调用方决定是否回退。 */
+async function runDockerOp(action: string, payload?: DockerOpPayload): Promise<{ ok: boolean; output: string }> {
+  if (!sid.value) return { ok: false, output: "未选择服务器" };
+  try {
+    const { data } = await api.post<{ status?: string; output?: string; error?: string }>(
+      `/servers/${encodeURIComponent(sid.value)}/docker/op`,
+      { action, ...payload, confirm: true }
+    );
+    const result = data && typeof data === "object" ? data : {};
+    return { ok: result.status === "ok", output: (result.output || result.error || "").trim() };
+  } catch (e: unknown) { return { ok: false, output: errMsg(e, "结构化 Docker 操作失败") }; }
+}
 const snapshot = ref<Snapshot | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -440,7 +466,16 @@ let controller: AbortController | undefined;
 let snapshotServerId = "";
 const rows = computed(() => snapshot.value?.containers ?? []);
 const warnings = computed(() => snapshot.value?.warnings ?? []);
-const dockerProblem = computed(() => dockerProblemKind(error.value));
+const dockerStatus = computed<DockerStatus | null>(() => snapshot.value?.status ?? null);
+const dockerProblem = computed(() => {
+  const fromErr = dockerProblemKind(error.value);
+  if (error.value || fromErr !== "other") return fromErr;
+  // 快照 status 字段（{installed, running, version}）比错误串更权威地描述现状。
+  const st = dockerStatus.value;
+  if (st && st.installed === false) return "missing";
+  if (st && st.running === false) return "daemon";
+  return "other";
+});
 const instBusy = ref(false);
 const installing = ref(false);
 const logShow = ref(false);
@@ -485,7 +520,8 @@ async function showProgress() {
   finally { logBusy.value = false; }
 }
 
-const curServer = computed(() => servers.value.find(s => s.id === sid.value));
+const currentServer = computed(() => servers.value.find(s => s.id === sid.value));
+const curServer = currentServer;
 // Windows 节点没有 Docker 管理能力：提前拦截，避免下发必然失败的请求。
 const dockerUnsupported = computed(() => isWindows(curServer.value));
 const cBusy = ref("");
@@ -549,6 +585,15 @@ async function viewLogs(row: Container) {
   cLogName.value = row.name; cLogId.value = row.name; cLogText.value = ""; cLogShow.value = true;
   cLogKeyword.value = ""; cLogAutoSec.value = 0; stopLogAutoRefresh();
   await fetchContainerLogs(row.name);
+}
+function followContainerLogs() {
+  if (!sid.value || !cLogName.value) return;
+  stopLogAutoRefresh();
+  cLogShow.value = false;
+  void router.push({
+    path: `/servers/${encodeURIComponent(sid.value)}/logs`,
+    query: { source: "docker", service: cLogName.value },
+  });
 }
 async function fetchContainerLogs(name: string) {
   if (!sid.value || !name) return;

@@ -24,6 +24,10 @@ var commandFeatures = map[string]string{
 	proto.CmdApplyNetworkProbes:    "network_probe.v1",
 	proto.CmdDockerView:            "docker_view.v1",
 	proto.CmdFirewallInspect:       "firewall.inspect.v1",
+	proto.CmdLogSources:            "log_sources.v1",
+	proto.CmdDockerOp:              "docker_op.v1",
+	proto.CmdServiceControl:        "service_control.v1",
+	proto.CmdProbeCerts:            "cert_watch.v1",
 	proto.CmdRestart:               "agent.restart.v1",
 	proto.CmdUpgrade:               "agent.upgrade.v1",
 }
@@ -36,6 +40,8 @@ var exposedFeatures = map[string]string{
 	"network_probe": "network_probe.v1", "cert_watch": "cert_watch.v1",
 	"docker_view": "docker_view.v1", "agent_restart": "agent.restart.v1", "agent_upgrade": "agent.upgrade.v1",
 	"firewall_inspect": "firewall.inspect.v1",
+	"log_sources":      "log_sources.v1", "docker_op": "docker_op.v1", "service_control": "service_control.v1",
+	"file_archive": "file_ops.archive.v1", "logs_docker": "logs.docker.v1",
 }
 
 func (a *App) agentSupports(serverID, feature string) bool {
@@ -130,6 +136,15 @@ func (ac *AgentConn) commandAllowedLocked(msgType string) error {
 	if msgType == proto.CmdFetchLogs && ac.features[capabilitySet] && ac.features["logs.eventlog.snapshot.v1"] {
 		return nil
 	}
+	// 防火墙下发同时兼容 Linux 与 Windows 节点；只要声明了其中一种即可放行。
+	if msgType == proto.CmdApplyFW && ac.features[capabilitySet] &&
+		(ac.features["firewall.linux.v1"] || ac.features["firewall.windows.v1"]) {
+		return nil
+	}
+	// 防火墙实时巡检按独立能力门控（旧 Agent 无该能力时回退只读脚本）。
+	if msgType == proto.CmdFirewallInspect && ac.features[capabilitySet] && ac.features["firewall.inspect.v1"] {
+		return nil
+	}
 	if feature, known := commandFeatures[msgType]; known && ac.features[capabilitySet] && !ac.features[feature] {
 		return fmt.Errorf("%w: requires %s", errUnsupported, feature)
 	}
@@ -156,6 +171,10 @@ func (ac *AgentConn) logCommandAllowedLocked(message []byte) error {
 	case "eventlog":
 		if env.Payload.Follow || !ac.features[capabilitySet] || !ac.features["logs.eventlog.snapshot.v1"] {
 			return fmt.Errorf("%w: requires event log snapshot support", errUnsupported)
+		}
+	case "docker":
+		if ac.features[capabilitySet] && !ac.features["logs.docker.v1"] && !ac.features["docker_view.v1"] {
+			return fmt.Errorf("%w: requires docker log support", errUnsupported)
 		}
 	case "journal", "file":
 		if ac.features[capabilitySet] && !ac.features["logs.systemd.v1"] {

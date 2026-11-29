@@ -12,7 +12,7 @@
   <!-- 顶部实时状态卡 -->
   <div class="card firewall-status" v-loading="statusLoading">
     <div class="status-head">
-      <strong>主机防火墙实时状态</strong>
+      <strong>{{ isWindowsMode ? 'Windows Defender 防火墙实时状态' : '主机防火墙实时状态' }}</strong>
       <div class="status-tools">
         <el-tag v-if="live" :type="live.engine === 'none' ? 'info' : 'primary'" effect="dark" size="small">{{ engineLabel }}</el-tag>
         <el-tag v-if="live" :type="live.active ? 'success' : 'danger'" effect="dark" size="small">{{ live.active ? '● 运行中' : '○ 已停止' }}</el-tag>
@@ -23,16 +23,28 @@
     </div>
     <template v-if="live">
       <div class="status-grid">
-        <div class="stat"><span class="muted">默认入站</span><strong :class="live.default_in === 'deny' || live.default_in === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_in) }}</strong></div>
-        <div class="stat"><span class="muted">默认出站</span><strong :class="live.default_out === 'deny' || live.default_out === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_out) }}</strong></div>
-        <div class="stat"><span class="muted">SSH 保护端口</span><strong>{{ live.ssh_ports?.length ? live.ssh_ports.map(p => `SSH: ${p}`).join('，') : '未探测到' }}</strong></div>
-        <div class="stat"><span class="muted">实时规则数</span><strong>{{ live.rules.length }}</strong></div>
-        <div class="stat stat-time"><span class="muted">上次检测</span><strong>{{ observedLabel }}</strong></div>
+        <template v-if="isWindowsMode">
+          <div class="stat"><span class="muted">配置档</span><strong>{{ windowsProfilesLabel }}</strong></div>
+          <div class="stat"><span class="muted">保护端口</span><strong>RDP 3389 / SSH 22</strong></div>
+          <div class="stat"><span class="muted">已启用规则</span><strong>{{ live.rules.length }}</strong></div>
+          <div class="stat"><span class="muted">入站默认行为</span><strong :class="live.default_in === 'allow' ? 'bad' : 'ok'">{{ policyLabel(live.default_in) }}</strong></div>
+          <div class="stat stat-time"><span class="muted">上次检测</span><strong>{{ observedLabel }}</strong></div>
+        </template>
+        <template v-else>
+          <div class="stat"><span class="muted">默认入站</span><strong :class="live.default_in === 'deny' || live.default_in === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_in) }}</strong></div>
+          <div class="stat"><span class="muted">默认出站</span><strong :class="live.default_out === 'deny' || live.default_out === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_out) }}</strong></div>
+          <div class="stat"><span class="muted">SSH 保护端口</span><strong>{{ live.ssh_ports?.length ? live.ssh_ports.map(p => `SSH: ${p}`).join('，') : '未探测到' }}</strong></div>
+          <div class="stat"><span class="muted">实时规则数</span><strong>{{ live.rules.length }}</strong></div>
+          <div class="stat stat-time"><span class="muted">上次检测</span><strong>{{ observedLabel }}</strong></div>
+        </template>
       </div>
       <div v-if="live.error" class="status-error"><el-alert :title="`巡检提示：${live.error}`" type="warning" :closable="false" show-icon /></div>
       <div v-if="inspectMode === 'fallback'" class="status-error"><el-alert title="旧版 Agent 不支持 inspect 接口，已通过兼容脚本回退探测" type="info" :closable="false" show-icon /></div>
+      <div v-if="isWindowsMode" class="status-error">
+        <el-alert type="info" :closable="false" show-icon title="Windows 节点通过防火墙结构化规则纳管；系统级启停与默认策略请使用 netsh / Windows Defender 防火墙面板操作。" />
+      </div>
       <div class="status-actions">
-        <template v-if="canControl">
+        <template v-if="canControl && !isWindowsMode">
           <el-button v-if="!live.active" type="success" size="small" :loading="systemBusy" @click="systemAction('start')">启用防火墙</el-button>
           <template v-else>
             <el-button type="danger" plain size="small" :loading="systemBusy" @click="systemAction('stop')">停止防火墙</el-button>
@@ -43,6 +55,7 @@
             切换默认入站策略（当前 {{ policyLabel(live.default_in) }} → {{ live.default_in === 'deny' || live.default_in === 'reject' ? '允许' : '拒绝' }}）
           </el-button>
         </template>
+        <el-button v-else-if="isWindowsMode" size="small" disabled>Windows 引擎：仅支持结构化规则增删改与漂移对比</el-button>
         <el-button v-else size="small" disabled>主机不可控（离线或未检测到受支持引擎）</el-button>
       </div>
       <el-collapse class="raw-collapse">
@@ -213,6 +226,7 @@ import PageHead from "../components/PageHead.vue";
 import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
 import { createRequestEpoch } from "../utils/requestEpoch";
+import { isWindows } from "../utils/nodePlatform";
 
 const route = useRoute();
 const { server } = useServer(() => route.params.id as string);
@@ -230,7 +244,19 @@ const inspectMode = ref<"inspect" | "fallback">("inspect");
 const fallbackOutput = ref("");
 const canControl = computed(() => online.value && !!live.value && live.value.engine !== "none");
 
+/** Windows 引擎识别：inspect 上报 engine === "windows" 或节点 OS 为 Windows。 */
+const isWindowsMode = computed(() => live.value?.engine?.toLowerCase() === "windows" || isWindows(server.value));
+/** Windows 巡检若回传配置档（domain/private/public）则展示；无则给出通用提示。 */
+const windowsProfilesLabel = computed(() => {
+  const raw = (live.value?.raw || "").toLowerCase();
+  const hit = ["domain", "private", "public"].filter(p => raw.includes(p));
+  if (!hit.length) return "域 / 专用 / 公用";
+  const names: Record<string, string> = { domain: "域", private: "专用", public: "公用" };
+  return hit.map(p => names[p] || p).join(" / ");
+});
+
 const engineLabel = computed(() => {
+  if (isWindowsMode.value) return "Windows Defender 防火墙";
   const names: Record<string, string> = { ufw: "UFW", firewalld: "Firewalld", nftables: "nftables", iptables: "iptables", none: "未检测到" };
   return names[live.value?.engine || ""] || live.value?.engine || "未知";
 });
@@ -332,6 +358,11 @@ async function refreshStatus() {
       // inspect 不可用（旧 Master/Agent）：走回退脚本，静默降级。
     }
     if (!result) {
+      // Windows 节点不能执行 Linux 回退脚本：旧 Agent 直接提示升级即可。
+      if (isWindows(server.value)) {
+        statusError.value = "旧版 Agent 不支持 Windows 防火墙巡检，请升级 Agent 后重试";
+        return;
+      }
       let script = fallbackScript;
       try {
         const { data } = await api.get<{ supported?: boolean; fallback_script?: string; statusScript?: string }>(`/servers/${serverId}/firewall/inspect`);
@@ -357,6 +388,10 @@ async function refreshStatus() {
 async function systemAction(action: "start" | "stop" | "reload") {
   const engine = live.value?.engine;
   const serverId = sid();
+  if (isWindowsMode.value) {
+    ElMessage.warning("Windows 节点请在系统「Windows Defender 防火墙」或 netsh 中启停防火墙");
+    return;
+  }
   if (!engine || engine === "none" || !canControl.value || systemBusy.value || statusLoading.value) return;
   const label = { start: "启用", stop: "停止", reload: "重载" }[action];
   let msg = `${label}主机防火墙（${engine}）将立即改变网络访问状态，确认继续？`;
@@ -376,6 +411,10 @@ async function systemAction(action: "start" | "stop" | "reload") {
 
 async function toggleDefaultPolicy() {
   if (!live.value || policyBusy.value || !online.value) return;
+  if (isWindowsMode.value) {
+    ElMessage.warning("Windows 节点的默认入站策略请使用 Windows Defender 防火墙高级设置调整");
+    return;
+  }
   const serverId = sid();
   const deny = live.value.default_in !== "deny" && live.value.default_in !== "reject";
   if (deny) {

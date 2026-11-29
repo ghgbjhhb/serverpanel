@@ -120,6 +120,9 @@ func (a *Agent) once(ctx context.Context) error {
 	if err := w.write(websocket.TextMessage, reg); err != nil {
 		return err
 	}
+	// 每次连上 Master 后核查一次上次升级是否被 watchdog 回滚；
+	// 异步执行避免读状态文件/写标阻塞主循环。
+	go ReportUpgradeStatus(w, a.cfg.ServerID)
 
 	a.lastConnectionFailure = proto.ConnectionReport{}
 	connectedAt := time.Now()
@@ -359,6 +362,27 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 				})
 				_ = w.write(websocket.TextMessage, b)
 			}(env.TraceID)
+		case proto.CmdLogSources:
+			// 日志源发现较耗时（扫 systemd / /var/log / docker / 事件通道），异步执行。
+			go func(traceID string) {
+				res := DiscoverLogSources()
+				b, _ := json.Marshal(proto.Envelope{
+					Version: "1", Type: proto.MsgLogSourcesResult, ServerID: a.cfg.ServerID,
+					TraceID: traceID, Payload: res,
+				})
+				_ = w.write(websocket.TextMessage, b)
+			}(env.TraceID)
+		case proto.CmdDockerOp:
+			var p proto.DockerOpPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			go HandleDockerOp(w, a.cfg.ServerID, env.TraceID, p)
+		case proto.CmdServiceControl:
+			var p proto.ServiceControlPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			go HandleUnifiedServiceControl(w, a.cfg.ServerID, env.TraceID, p)
+		case proto.CmdProbeCerts:
+			TriggerCertProbe()
+			replyApply(w, a.cfg.ServerID, "certs", nil)
 		}
 	}
 }

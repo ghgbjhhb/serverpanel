@@ -101,6 +101,14 @@ func runFileOp(p proto.FileOpPayload) proto.FileOpResultPayload {
 		return fileOpChmod(p.Path, p.Mode)
 	case "replace":
 		return fileOpReplace(p.Path, p.Path2)
+	case "copy":
+		return fileOpCopy(p.Path, p.Path2)
+	case "move":
+		return fileOpMove(p.Path, p.Path2)
+	case "archive":
+		return fileOpArchive(p.Path, p.Path2)
+	case "extract":
+		return fileOpExtract(p.Path, p.Path2)
 	default:
 		return fileFail("unknown op")
 	}

@@ -132,7 +132,10 @@
     <div v-if="certRows.length" class="card cert-card">
       <div class="card-title-bar">
         <h3>TLS 证书到期监控 <span class="muted">共 {{ certRows.length }} 个域名</span></h3>
-        <el-button size="small" type="primary" plain @click="goManage('certs')">管理监控清单</el-button>
+        <div class="cert-head-actions">
+          <el-button size="small" :loading="certCheckBusy" @click="triggerCertCheck">立即检测</el-button>
+          <el-button size="small" type="primary" plain @click="goManage('certs')">管理监控清单</el-button>
+        </div>
       </div>
       <div class="cert-grid">
         <div v-for="row in certRows" :key="row.domain" class="cert-item" :class="certLevel(row.days)">
@@ -262,7 +265,12 @@
                 <span class="st" :class="svcStateClass(row.status)">{{ row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="!isWindows(s) || s?.capabilities?.['service_control.windows.v1']" label="操作" width="220" align="right">
+            <el-table-column v-if="unifiedSvcCap" label="自启" width="76">
+              <template #default="{ row }">
+                <span class="muted">{{ svcEnabledText(row.name) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="svcControlEnabled" label="操作" width="220" align="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" :loading="svcBusy === `${row.name}:restart`" @click="controlSvc(row.name, 'restart')">重启</el-button>
                 <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === `${row.name}:start`" @click="controlSvc(row.name, 'start')">启动</el-button>
@@ -271,6 +279,10 @@
                   <el-button link size="small" :loading="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-button>
                   <el-button link size="small" :loading="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-button>
                   <el-button link size="small" @click="viewServiceLogs(row.name)">查看日志</el-button>
+                </template>
+                <template v-else-if="unifiedSvcCap">
+                  <el-button link size="small" :loading="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-button>
+                  <el-button link size="small" :loading="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-button>
                 </template>
               </template>
             </el-table-column>
@@ -503,6 +515,30 @@ function certLevel(days: number) {
   return days < 0 ? "cert-bad" : days <= 7 ? "cert-bad" : days <= 30 ? "cert-warn" : "cert-ok";
 }
 
+/** 二期：立即触发证书重测（Agent 收到后异步探测，数秒内随指标回传）。 */
+const certCheckBusy = ref(false);
+let certRefreshTimer = 0;
+async function triggerCertCheck() {
+  const serverId = route.params.id as string;
+  if (certCheckBusy.value) return;
+  certCheckBusy.value = true;
+  try {
+    const { data } = await api.post(`/servers/${encodeURIComponent(serverId)}/watchlist/certs/check`);
+    if (data?.supported === false) throw new Error("该节点 Agent 不支持证书即时重测");
+    ElMessage.success("已触发证书重测，数秒后自动刷新");
+    window.clearTimeout(certRefreshTimer);
+    certRefreshTimer = window.setTimeout(() => {
+      certRefreshTimer = 0;
+      if (route.params.id !== serverId || s.value?.id !== serverId) return;
+      void reload();
+    }, 5000);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "触发证书重测失败"));
+  } finally {
+    certCheckBusy.value = false;
+  }
+}
+
 const procQuery = ref("");
 const procSort = ref<"cpu" | "mem">("cpu");
 const procRows = computed(() => {
@@ -544,6 +580,32 @@ async function load() {
 
 const svcBusy = ref("");
 const SAFE_SVC_NAME = /^[A-Za-z0-9_@:.\\-]+$/;
+/** 二期统一服务控制（Linux/Windows 通用）：旧 Agent 无此能力时平滑回退。 */
+const unifiedSvcCap = computed(() => s.value?.capabilities?.["service_control.v1"] === true);
+const svcControlEnabled = computed(() => unifiedSvcCap.value || !isWindows(s.value) || s.value?.capabilities?.["service_control.windows.v1"] === true);
+
+/** 统一接口回传的自启状态（本地缓存，随服务器切换清空）。 */
+const svcEnabled = ref<Record<string, string>>({});
+
+/** 自启状态展示：仅展示统一接口最近一次回执，未知显示 —。 */
+function svcEnabledText(name: string): string {
+  const v = svcEnabled.value[name];
+  if (!v) return "—";
+  return ({ enabled: "已启用", disabled: "已禁用", static: "静态" } as Record<string, string>)[v] || v;
+}
+
+/** 读取统一接口回执的 { state, enabled } 并即时反馈；无法读取时返回 false。 */
+function applyUnifiedState(name: string, data: { state?: string; enabled?: string } | undefined): boolean {
+  const state = (data?.state || "").toLowerCase();
+  const enabled = (data?.enabled || "").toLowerCase();
+  if (enabled) svcEnabled.value = { ...svcEnabled.value, [name]: enabled };
+  const metrics = s.value?.last_metrics;
+  if (metrics && state) {
+    metrics.services = { ...(metrics.services || {}), [name]: state };
+  }
+  return !!(state || enabled);
+}
+
 async function controlSvc(name: string, act: "start" | "stop" | "restart" | "enable" | "disable") {
   const serverId = route.params.id as string;
   const actNames = { start: "启动", stop: "停止", restart: "重启", enable: "设为自启", disable: "取消自启" };
@@ -567,6 +629,32 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart" | "ena
   }
   svcBusy.value = `${name}:${act}`;
   try {
+    // 二期：统一服务控制接口优先（Linux systemd / Windows SCM 同一契约）。
+    if (unifiedSvcCap.value) {
+      try {
+        const { data } = await api.post(
+          `/servers/${encodeURIComponent(serverId)}/services/${encodeURIComponent(name)}/control`,
+          { action: act, confirm: true },
+        );
+        if (data?.status && data.status !== "ok") throw new Error(data?.error || "服务操作未获确认");
+        if (route.params.id !== serverId || s.value?.id !== serverId) return;
+        if (applyUnifiedState(name, data)) {
+          const state = (data?.state || "").toString();
+          const enabled = (data?.enabled || "").toString();
+          ElMessage.success(`服务 ${name} 已执行${actNames[act]}${state ? `，当前状态 ${state}` : ""}${enabled ? `，自启 ${enabled}` : ""}`);
+        } else {
+          ElMessage.success(`服务 ${name} 已执行${actNames[act]}，正在校验状态`);
+        }
+        // 启停/重启按旧节奏校验状态；自启变更不改变运行态，直接轻量刷新即可。
+        if (act === "enable" || act === "disable") void reload();
+        else scheduleVerify(serverId, { [name]: act === "stop" ? "inactive" : "active" });
+        return;
+      } catch (e: unknown) {
+        const state = (e as { response?: { status?: number } })?.response?.status;
+        // 接口不存在/未实现时才回退旧分支；其余（鉴权、校验失败等）直接报错。
+        if (state !== 404 && state !== 405 && state !== 501) throw e;
+      }
+    }
     if (isWindows(s.value)) {
       if (act === "enable" || act === "disable") {
         ElMessage.warning("Windows 节点的自启管理请前往「管理服务」页面");
@@ -914,6 +1002,10 @@ watch(theme, () => {
 // the first mount and could keep displaying the previous server's history.
 watch(() => s.value?.id, async (id) => {
   clearVerifyTimers();
+  window.clearTimeout(certRefreshTimer);
+  certRefreshTimer = 0;
+  certCheckBusy.value = false;
+  svcEnabled.value = {};
   trendError.value = false;
   const request = hourlyEpoch.issue();
   hourlyAbort?.abort();
@@ -941,6 +1033,8 @@ onUnmounted(() => {
   hourlyEpoch.invalidate();
   hourlyAbort?.abort();
   clearVerifyTimers();
+  window.clearTimeout(certRefreshTimer);
+  certRefreshTimer = 0;
 });
 </script>
 
@@ -1155,6 +1249,7 @@ onUnmounted(() => {
 .cert-hint { font-size: 11px; color: var(--ink-3); }
 .cert-bad .cert-hint { color: var(--bad); }
 .cert-card .muted { font-size: 11px; font-weight: 400; margin-left: 6px; }
+.cert-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* The hourly traffic chart is cumulative bytes per UTC hour (not B/s). */
 .hourly-card { padding: 23px 25px 17px; border-radius: 16px; }

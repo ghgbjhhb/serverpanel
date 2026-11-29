@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +75,9 @@ func runFw(name string, args ...string) error {
 func ApplyFirewall(rules []FirewallRule) error {
 	fwApplyMu.Lock()
 	defer fwApplyMu.Unlock()
+	if runtime.GOOS == "windows" {
+		return applyWindowsFirewall(rules)
+	}
 	be := detectFW()
 	if be == "" {
 		return errNoFW
@@ -880,6 +884,9 @@ func parseIptablesSave(out string) (engine string, rules []proto.FirewallLiveRul
 
 // InspectFirewall 按激活优先级探测引擎并采集本机防火墙实时快照（只读）。
 func InspectFirewall() proto.FirewallInspectResult {
+	if runtime.GOOS == "windows" {
+		return inspectWindowsFirewall()
+	}
 	result := proto.FirewallInspectResult{
 		ObservedAt: time.Now().UTC().Format(time.RFC3339),
 		SSHPorts:   detectSSHPorts(),

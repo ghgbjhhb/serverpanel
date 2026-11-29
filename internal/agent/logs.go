@@ -62,24 +62,49 @@ func ValidateLogsSource(source, service, path string) error {
 		if base == "" || !logsNameAllow.MatchString(base) {
 			return errors.New("invalid log file name")
 		}
+	case "docker":
+		// docker logs <container>：容器名/ID 走与 systemd 单元名相同的严格白名单。
+		if service == "" || !logsNameAllow.MatchString(service) {
+			return errors.New("invalid docker container name or id")
+		}
 	case "eventlog":
 		_, err := validateWindowsEventQuery(WindowsEventQuery{Channel: service})
 		return err
 	default:
-		return errors.New("source must be journal, file, or eventlog")
+		return errors.New("source must be journal, file, docker, or eventlog")
 	}
 	return nil
+}
+
+// logTimeLiteralAllow 只放行安全的时间字面量，绝不接受 shell 元字符。
+// 合法形态示例：2026-11-29 10:00:00 / 2026-11-29T10:00:00Z / -15m / today。
+var logTimeLiteralAllow = regexp.MustCompile(`^(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})?)?|-\d+[smhd]|today|yesterday)$`)
+
+// validateLogTimeSpec 校验 journal/docker 的 --since / --until 参数。
+// 空串表示不附加时间过滤；非空必须完全匹配上面的安全字面量白名单。
+func validateLogTimeSpec(s string) bool {
+	if s == "" {
+		return true
+	}
+	return logTimeLiteralAllow.MatchString(s)
 }
 
 // buildLogsCmd 产出采集命令（纯函数，可单测）；follow 用 journalctl -f / tail -F，
 // stdbuf 行缓冲让实时跟随不被 stdio 块缓冲拖慢（缺失则退化为原命令）。
 func buildLogsCmd(source, service, path string, lines int, follow bool) *exec.Cmd {
+	return buildLogsCmdWithRange(source, service, path, lines, follow, "", "")
+}
+
+// buildLogsCmdWithRange 与 buildLogsCmd 同构，额外接受经过 validateLogTimeSpec
+// 校验的 since/until 时间字面量（journal/docker --since/--until）。
+func buildLogsCmdWithRange(source, service, path string, lines int, follow bool, since, until string) *exec.Cmd {
 	if lines <= 0 {
 		lines = 200
 	}
 	var name string
 	var args []string
-	if source == "journal" {
+	switch source {
+	case "journal":
 		name, args = "journalctl", []string{"-n", fmt.Sprint(lines), "--no-pager"}
 		if service != "" {
 			args = append(args, "-u", service)
@@ -87,13 +112,38 @@ func buildLogsCmd(source, service, path string, lines int, follow bool) *exec.Cm
 		if follow {
 			args = append(args, "-f")
 		}
-	} else {
+	case "docker":
+		name, args = "docker", []string{"logs", "--tail", fmt.Sprint(lines)}
+		if follow {
+			args = append(args, "-f")
+		}
+		// 时间参数必须严格白名单校验通过才附加；拒绝后再兜底，防注入。
+		if validateLogTimeSpec(since) && since != "" {
+			args = append(args, "--since", since)
+		}
+		if validateLogTimeSpec(until) && until != "" {
+			args = append(args, "--until", until)
+		}
+		args = append(args, service)
+	default: // file 及旧调用路径
 		name, args = "tail", []string{"-n", fmt.Sprint(lines)}
 		if follow {
 			// -F：轮转后自动跟新文件，比 -f 更适合常驻。
 			args = append(args, "-F")
 		}
 		args = append(args, path)
+	}
+	if source == "journal" {
+		// journalctl --until 与 -f 不兼容（会立即退出），follow 时忽略 until。
+		if follow {
+			until = ""
+		}
+		if validateLogTimeSpec(since) && since != "" {
+			args = append(args, "--since", since)
+		}
+		if validateLogTimeSpec(until) && until != "" {
+			args = append(args, "--until", until)
+		}
 	}
 	if stdbuf, err := exec.LookPath("stdbuf"); err == nil {
 		return exec.Command(stdbuf, append([]string{"-oL", name}, args...)...)
@@ -168,6 +218,10 @@ func startLogStream(w *wsConn, serverID string, p proto.FetchLogsPayload) {
 		stop(err.Error())
 		return
 	}
+	if !validateLogTimeSpec(p.Since) || !validateLogTimeSpec(p.Until) {
+		stop("invalid since/until time spec")
+		return
+	}
 	if p.Source == "eventlog" {
 		snapshot, err := QueryWindowsEvents(ctx, WindowsEventQuery{Channel: p.Service, Lines: p.Lines, Follow: p.Follow})
 		if err != nil {
@@ -198,7 +252,7 @@ func startLogStream(w *wsConn, serverID string, p proto.FetchLogsPayload) {
 		}
 	}
 
-	cmd := buildLogsCmd(p.Source, p.Service, p.Path, p.Lines, p.Follow)
+	cmd := buildLogsCmdWithRange(p.Source, p.Service, p.Path, p.Lines, p.Follow, p.Since, p.Until)
 	setExecPgid(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -265,8 +319,9 @@ func startLogStream(w *wsConn, serverID string, p proto.FetchLogsPayload) {
 	if ctx.Err() != nil {
 		return
 	}
-	// 命令即失败且毫无输出：把原因带回浏览器（如 journalctl 无该单元/无权限）。
-	if waitErr != nil && total == 0 {
+	// 命令非零退出：即使前面已转发过部分数据，也要再发一条带 err 的 done 帧，
+	// 让用户知道日志流并不完整（如 docker 容器不存在、journalctl 权限不足）。
+	if waitErr != nil {
 		stop("log command failed: " + waitErr.Error())
 	}
 }

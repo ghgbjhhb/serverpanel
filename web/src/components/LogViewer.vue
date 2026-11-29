@@ -7,18 +7,35 @@
       <el-radio-group v-if="!windows" v-model="source" size="small" @change="onParamChange">
         <el-radio-button label="journal">系统日志</el-radio-button>
         <el-radio-button label="file">日志文件</el-radio-button>
+        <el-radio-button label="docker">Docker 容器</el-radio-button>
       </el-radio-group>
       <el-select v-if="windows" v-model="eventChannel" size="small" class="w200" @change="onParamChange" aria-label="事件日志通道">
-        <el-option v-for="channel in eventChannels" :key="channel" :label="channel" :value="channel" />
+        <el-option v-for="channel in channelOptions" :key="channel" :label="channel" :value="channel" />
       </el-select>
       <el-select v-else-if="source === 'journal'" v-model="service" size="small" filterable clearable
         allow-create default-first-option placeholder="全部服务" class="w200" @change="onParamChange">
-        <el-option v-for="s in servicePresets" :key="s" :label="s" :value="s" />
+        <el-option v-for="s in serviceOptions" :key="s" :label="s" :value="s" />
       </el-select>
-      <el-select v-else v-model="path" size="small" filterable clearable
+      <el-select v-else-if="source === 'file'" v-model="path" size="small" filterable clearable
         allow-create default-first-option placeholder="/var/log/ 下的文件" class="w260" @change="onParamChange">
-        <el-option v-for="p in filePresets" :key="p" :label="p" :value="p" />
+        <el-option v-for="p in fileOptions" :key="p" :label="p" :value="p" />
       </el-select>
+      <el-select v-else v-model="dockerContainer" size="small" filterable clearable
+        allow-create default-first-option placeholder="选择或输入容器名" class="w200" @change="onParamChange">
+        <el-option v-for="c in containerOptions" :key="c" :label="c" :value="c" />
+      </el-select>
+      <el-select v-if="!windows && source !== 'file'" v-model="since" size="small" class="w130"
+        aria-label="时间范围" @change="onParamChange">
+        <el-option label="全部时间" value="all" />
+        <el-option label="最近 15 分钟" value="-15m" />
+        <el-option label="最近 1 小时" value="-1h" />
+        <el-option label="最近 6 小时" value="-6h" />
+        <el-option label="今天" value="today" />
+      </el-select>
+      <span v-if="sourceCount" class="src-count muted" :title="`自动发现 ${sourceCount} 项日志源`">发现 {{ sourceCount }}</span>
+      <el-tooltip content="重新自动发现本机日志源（服务 / 文件 / 容器 / 通道）" placement="top">
+        <el-button size="small" :loading="srcLoading" @click="fetchLogSources(true)">刷新列表</el-button>
+      </el-tooltip>
       <el-select v-model="linesN" size="small" class="w110" @change="onParamChange">
         <el-option v-for="n in [200, 500, 1000, 2000, 5000]" :key="n" :label="windows ? `最近 ${n} 条事件` : `尾 ${n} 行`" :value="n" />
       </el-select>
@@ -137,23 +154,32 @@ import { api, errMsg, wsLogsURL } from "../api";
 import type { Server } from "../types";
 import { isWindows, supportsEventLog } from "../utils/nodePlatform";
 import { eventChannels, logStartRequest, type EventChannel } from "../utils/logRequest";
+import { ElMessage } from "element-plus";
 import { escapeHTML } from "../utils/escapeHTML";
 
 const props = defineProps<{ server: Server }>();
 
 const route = useRoute();
 const initialService = typeof route.query.service === "string" ? route.query.service : "";
+const initialSource = typeof route.query.source === "string" ? route.query.source : "";
+const initialPath = typeof route.query.path === "string" ? route.query.path : "";
+const initialDocker = initialSource === "docker" ? initialService : "";
 
 const RENDER_LIMIT = 5000;
 const MAX_RETRY = 5;
 const RETRY_DELAYS = [1500, 3000, 6000, 10000, 15000];
 
-const source = ref<"journal" | "file">("journal");
+const source = ref<"journal" | "file" | "docker">(
+  initialSource === "docker" ? "docker" : initialSource === "file" ? "file" : "journal"
+);
 const eventChannel = ref<EventChannel>("Application");
-const service = ref(initialService);
-const path = ref("");
+const service = ref(initialSource === "docker" ? "" : initialService);
+const path = ref(initialPath);
+const dockerContainer = ref(initialDocker);
+
 const linesN = ref(500);
 const follow = ref(true);
+const since = ref<"all" | "-15m" | "-1h" | "-6h" | "today">("all");
 function setFollow(value: string | number | boolean) { follow.value = !!value; }
 const levelFilter = ref<string>("all");
 const keyword = ref("");
@@ -188,7 +214,7 @@ let retryTimer = 0;
 let autoTimer = 0;
 let manualStop = false;
 let businessError = false;
-let activeParams: ReturnType<typeof logStartRequest> | null = null;
+let activeParams: Record<string, unknown> | null = null;
 let activeSnapshot = false;
 
 const servicePresets = ["nginx", "docker", "sshd", "realm", "frpc", "frps", "systemd", "cron", "kernel"];
@@ -198,13 +224,74 @@ const filePresets = [
   "/var/log/realm.log", "/var/log/redis/redis-server.log", "/var/log/mysql/error.log"
 ];
 
+// —— 日志源动态发现（GET /servers/:id/log-sources）——
+// 新 Agent 返回 services/files/containers/channels；旧 Agent 返回 supported:false
+// 或 404/报错时静默回退静态预设，下拉选项保持一期行为不变。
+interface LogSources {
+  supported?: boolean;
+  services?: string[];
+  files?: string[];
+  containers?: string[];
+  channels?: string[];
+}
+const discovered = ref<LogSources | null>(null);
+const srcLoading = ref(false);
+function uniqMerge(primary: string[] | undefined, preset: string[]): string[] {
+  const out = [...(primary || [])];
+  for (const p of preset) if (!out.includes(p)) out.push(p);
+  return out;
+}
+const serviceOptions = computed(() =>
+  discovered.value?.services?.length ? uniqMerge(discovered.value.services, servicePresets) : servicePresets
+);
+const fileOptions = computed(() =>
+  discovered.value?.files?.length ? uniqMerge(discovered.value.files, filePresets) : filePresets
+);
+const containerOptions = computed(() => discovered.value?.containers ?? []);
+const channelOptions = computed(() =>
+  discovered.value?.channels?.length ? uniqMerge(discovered.value.channels, [...eventChannels]) : [...eventChannels]
+);
+const sourceCount = computed(() => {
+  const d = discovered.value;
+  if (!d) return 0;
+  if (!windows.value) return (d.services?.length || 0) + (d.files?.length || 0) + (d.containers?.length || 0);
+  return d.channels?.length || 0;
+});
+
+let srcGeneration = 0;
+async function fetchLogSources(manual = false) {
+  const serverId = props.server.id;
+  const gen = ++srcGeneration;
+  srcLoading.value = true;
+  try {
+    const { data } = await api.get<LogSources>(`/servers/${encodeURIComponent(serverId)}/log-sources`, { timeout: 15000 });
+    if (gen !== srcGeneration) return;
+    if (!data || data.supported === false) {
+      discovered.value = null;
+      if (manual) ElMessage.info("当前 Agent 版本不支持自动发现日志源，继续使用内置预设");
+      return;
+    }
+    discovered.value = data;
+    if (manual) ElMessage.success(`已刷新日志源（${sourceCount.value} 项）`);
+  } catch {
+    // 旧 Agent / 超时：静默回退静态预设，不打扰用户。
+    if (gen !== srcGeneration) return;
+    discovered.value = null;
+    if (manual) ElMessage.info("日志源发现不可用，已回退内置预设");
+  } finally {
+    if (gen === srcGeneration) srcLoading.value = false;
+  }
+}
+
 const windows = computed(() => isWindows(props.server));
 const eventLogCap = computed(() => supportsEventLog(props.server));
 const streamMode = computed(() => windows.value ? eventLogCap.value : !!props.server.capabilities?.log_stream);
-const canStart = computed(() =>
-  props.server.status === "online" && (windows.value ? eventLogCap.value :
-  (source.value === "journal" || !!path.value.trim()))
-);
+const canStart = computed(() => {
+  if (props.server.status !== "online") return false;
+  if (windows.value) return eventLogCap.value;
+  if (source.value === "docker") return !!dockerContainer.value.trim() && streamMode.value;
+  return source.value === "journal" || !!path.value.trim();
+});
 const streamNotice = computed(() => {
   if (!streamMode.value || windows.value) return "";
   if (follow.value) return "跟随中，10 分钟或 50MB 后自动停";
@@ -621,6 +708,28 @@ async function openSocket(gen: number) {
   }, 10000);
 }
 
+// 组装 WS start 载荷：docker 源走 {source:"docker", service:容器名}；
+// journal/docker 附带 since（file 与 eventlog 不支持时间范围，显式不发）。
+function buildStartParams(followNow: boolean) {
+  if (!windows.value && source.value === "docker") {
+    const req: Record<string, unknown> = {
+      op: "start", source: "docker", service: dockerContainer.value.trim(),
+      path: "", lines: linesN.value, follow: followNow,
+    };
+    if (since.value !== "all") req.since = since.value;
+    return req;
+  }
+  const base = logStartRequest({
+    eventSnapshot: windows.value, eventChannel: eventChannel.value,
+    source: source.value === "file" ? "file" : "journal",
+    service: service.value, path: path.value, lines: linesN.value, follow: followNow,
+  });
+  if (!windows.value && source.value === "journal" && since.value !== "all") {
+    return { ...base, since: since.value };
+  }
+  return base;
+}
+
 async function start() {
   if (!canStart.value) return;
   manualStop = false;
@@ -629,10 +738,7 @@ async function start() {
   retryInfo.value = "";
   window.clearTimeout(retryTimer);
   activeSnapshot = windows.value;
-  activeParams = logStartRequest({
-    eventSnapshot: activeSnapshot, eventChannel: eventChannel.value, source: source.value,
-    service: service.value, path: path.value, lines: linesN.value, follow: follow.value,
-  });
+  activeParams = buildStartParams(follow.value);
   const gen = ++generation;
   closeWS();
   resetOutput();
@@ -654,10 +760,7 @@ function continueFollow() {
   retryInfo.value = "";
   window.clearTimeout(retryTimer);
   activeSnapshot = false;
-  activeParams = logStartRequest({
-    eventSnapshot: false, eventChannel: eventChannel.value, source: source.value,
-    service: service.value, path: path.value, lines: linesN.value, follow: true,
-  });
+  activeParams = buildStartParams(true);
   const gen = ++generation;
   closeWS();
   carry = "";
@@ -730,6 +833,7 @@ const sourceLabel = computed(() => {
     const base = path.value.trim().split("/").pop() || "log";
     return `file-${base}`;
   }
+  if (source.value === "docker") return `docker-${dockerContainer.value.trim() || "all"}`;
   return `journal-${service.value.trim() || "all"}`;
 });
 function download() {
@@ -791,10 +895,19 @@ watch(() => props.server.id, () => {
   resetOutput();
   eventChannel.value = "Application";
   service.value = "";
+  path.value = "";
+  dockerContainer.value = "";
+  since.value = "all";
+  discovered.value = null;
+  srcGeneration++;
   reconnectAttempts.value = 0;
   retryInfo.value = "";
   status.value = "idle";
+  // 切机后重新发现日志源（旧 Agent 静默回退静态预设）。
+  void fetchLogSources();
 });
+// 首次挂载即发现日志源；route.query 指定的初始来源保留不动。
+void fetchLogSources();
 onUnmounted(() => {
   generation++;
   window.clearTimeout(connTimer);
@@ -810,6 +923,8 @@ onUnmounted(() => {
 .logcard { padding: 12px 14px 8px; }
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .w200 { width: 200px; } .w260 { width: 260px; } .w110 { width: 110px; } .w180 { width: 180px; }
+.w130 { width: 130px; }
+.src-count { font-size: 12px; white-space: nowrap; }
 .grow { flex: 1; }
 .viewport {
   height: 56vh; overflow: auto; background: var(--term-bg); color: var(--term-fg);

@@ -54,6 +54,21 @@ func SetCertDomains(domains []string) {
 	}
 }
 
+// TriggerCertProbe 立即作废旧缓存并在探测清单非空时触发一次异步重测。
+// 返回是否真的启动了探测（清单为空或已有探测在跑时返回 false）。
+// CmdProbeCerts 调它来让用户手动"立即检测"生效，而不必等 5 分钟 TTL。
+func TriggerCertProbe() bool {
+	certsMu.Lock()
+	certCacheAt = time.Time{}
+	hasDomains := len(certDomains) > 0
+	certsMu.Unlock()
+	if hasDomains && certProbing.CompareAndSwap(false, true) {
+		go probeCerts()
+		return true
+	}
+	return false
+}
+
 // validCertTarget 域名或 域名:端口（端口 1-65535）。
 func validCertTarget(d string) bool {
 	host := d

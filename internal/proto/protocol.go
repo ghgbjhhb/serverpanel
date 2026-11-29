@@ -19,7 +19,7 @@ type FirewallRule struct {
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.7"
+	AgentVersion    = "0.8.8"
 )
 
 // Agent -> Master message types.
@@ -43,6 +43,12 @@ const (
 	MsgWindowsServiceResult = "windows_service_result"
 	// MsgFirewallStatus 是 CmdFirewallInspect 的回执，携带本机防火墙实时快照。
 	MsgFirewallStatus = "firewall.status"
+	// MsgLogSourcesResult 是 CmdLogSources 的回执，返回本机可用日志源列表。
+	MsgLogSourcesResult = "log_sources_result"
+	// MsgDockerOpResult 是 CmdDockerOp 的结构化执行回执。
+	MsgDockerOpResult = "docker_op_result"
+	// MsgServiceControlResult 是 CmdServiceControl（统一 Linux/Windows 服务控制）的回执。
+	MsgServiceControlResult = "service_control_result"
 )
 
 // Master -> Agent command types.
@@ -75,6 +81,14 @@ const (
 	CmdExecStream = "exec_stream"
 	// CmdFirewallInspect 请求 Agent 上报本机防火墙实时状态（只读）。
 	CmdFirewallInspect = "firewall.inspect"
+	// CmdLogSources 请求 Agent 自动发现本机 systemd 服务、/var/log 文件、Docker 容器或 Windows 事件通道。
+	CmdLogSources = "log_sources"
+	// CmdDockerOp 执行白名单内的结构化 Docker / Compose 操作（不经 shell）。
+	CmdDockerOp = "docker_op"
+	// CmdServiceControl 统一服务控制（Linux systemd start/stop/restart/enable/disable 或 Windows SCM）。
+	CmdServiceControl = "service_control"
+	// CmdProbeCerts 请求 Agent 立即重测监控清单中的 TLS 证书到期时间。
+	CmdProbeCerts = "probe_certs"
 )
 
 // WindowsServiceControlPayload is a confirmed Windows SCM operation.
@@ -131,11 +145,13 @@ type FileOpResultPayload struct {
 type FetchLogsPayload struct {
 	Session string `json:"session"`
 	Op      string `json:"op"`               // start | stop
-	Source  string `json:"source,omitempty"` // journal | file
+	Source  string `json:"source,omitempty"` // journal | file | eventlog | docker
 	Service string `json:"service,omitempty"`
 	Path    string `json:"path,omitempty"`
 	Lines   int    `json:"lines,omitempty"`
 	Follow  bool   `json:"follow,omitempty"`
+	Since   string `json:"since,omitempty"` // journal --since（经严格白名单校验）
+	Until   string `json:"until,omitempty"` // journal --until（经严格白名单校验）
 }
 
 // LogChunkPayload Agent -> Master 的一块日志；Done=true 表示本会话结束，
@@ -314,6 +330,45 @@ type FirewallInspectResult struct {
 	Raw        string             `json:"raw,omitempty"` // 截断至最多 16KB 的原始输出，供高级查看
 	Error      string             `json:"error,omitempty"`
 	ObservedAt string             `json:"observed_at"` // RFC3339
+}
+
+// LogSourcesResult 是 Agent 自动发现的日志源清单（只读）。
+type LogSourcesResult struct {
+	Services   []string `json:"services,omitempty"`
+	Files      []string `json:"files,omitempty"`
+	Containers []string `json:"containers,omitempty"`
+	Channels   []string `json:"channels,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// DockerOpPayload 是白名单内的结构化容器/镜像/网络/卷/Compose 操作请求。
+type DockerOpPayload struct {
+	Action      string `json:"action"`                 // start|stop|restart|pause|unpause|rm|image_pull|image_rm|image_prune|net_rm|vol_rm|compose_up|compose_down|compose_restart|compose_pull
+	Target      string `json:"target,omitempty"`       // 容器 ID/名称、镜像名、网络/卷名或 compose 项目路径
+	Force       bool   `json:"force,omitempty"`        // rm -f 等强制开关
+	ProjectDir  string `json:"project_dir,omitempty"`  // compose 项目目录（绝对路径）
+	ComposeYAML string `json:"compose_yaml,omitempty"` // 可选：写入 docker-compose.yml 后执行
+}
+
+// DockerOpResult 是 CmdDockerOp 的执行回执。
+type DockerOpResult struct {
+	Status string `json:"status"` // ok | fail
+	Output string `json:"output,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// ServiceControlPayload 是统一服务控制请求（Linux systemd / Windows SCM）。
+type ServiceControlPayload struct {
+	Name   string `json:"name"`
+	Action string `json:"action"` // start|stop|restart|enable|disable|pause|continue
+}
+
+// ServiceControlResult 是统一服务控制回执。
+type ServiceControlResult struct {
+	Status  string `json:"status"`            // ok | fail
+	State   string `json:"state,omitempty"`   // active|inactive|failed|paused|pending|unknown
+	Enabled string `json:"enabled,omitempty"` // enabled|disabled|static|unknown
+	Error   string `json:"error,omitempty"`
 }
 
 // DefaultCarrierProbeTargets returns the IPv4 targets for Shanghai published by
