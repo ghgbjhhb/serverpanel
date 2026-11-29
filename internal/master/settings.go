@@ -44,7 +44,11 @@ func (a *App) ensureSettings() {
 	if n > 0 {
 		return
 	}
-	a.DB.Create(&Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Create(&Settings{CPUWarn: 90, MemWarn: 90, DiskWarn: 90, OfflineSec: 60, Timezone: DefaultTimezone}).Error
+	}); err != nil {
+		logHub("ensure settings: " + err.Error())
+	}
 }
 
 // DefaultTimezone 全局显示时区默认值：上海（北京时间）。
@@ -234,7 +238,7 @@ func (a *App) handlePutSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := a.DB.Save(&cur).Error; err != nil {
+	if err := retrySQLiteWrite(func() error { return a.DB.Save(&cur).Error }); err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
 	}

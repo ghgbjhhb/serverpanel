@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -104,6 +105,48 @@ func (a *App) maintenanceConfig() (MaintenanceConfig, error) {
 	return s, err
 }
 
+// maintenanceCfgCacheTTL 通知/巡检路径的配置读缓存窗口。极短（2s）：绕过
+// handler 直接改库（测试或运维脚本）最多延迟 2s 可见，且写路径立即失效。
+const maintenanceCfgCacheTTL = 2 * time.Second
+
+// maintenanceCfgCache 基于 atomic.Pointer 的单条读缓存：命中时零 DB 开销，
+// 失效用 Store(nil)，读失败（BUSY/损坏）绝不缓存错误前的旧值。
+type maintenanceCfgCache struct {
+	mu  sync.Mutex
+	ptr atomic.Pointer[MaintenanceConfig]
+	at  time.Time
+}
+
+var maintenanceCfgCaches sync.Map // *App -> *maintenanceCfgCache
+
+// maintenanceConfigCached 短 TTL 读缓存，仅供对时效不敏感的调用方
+// （janitor 健康检查、离站重试）复用。通知路径 webhook() 每次走
+// maintenanceConfig() 实时读：测试直接改 DB 后立即触发通知必须立刻生效。
+func (a *App) maintenanceConfigCached() (MaintenanceConfig, error) {
+	p, _ := maintenanceCfgCaches.LoadOrStore(a, &maintenanceCfgCache{})
+	c := p.(*maintenanceCfgCache)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := c.ptr.Load(); s != nil && time.Since(c.at) < maintenanceCfgCacheTTL {
+		return *s, nil
+	}
+	s, err := a.maintenanceConfig()
+	if err != nil {
+		return s, err
+	}
+	c.ptr.Store(&s)
+	c.at = time.Now()
+	return s, nil
+}
+
+// invalidateMaintenanceCfgCache 写路径（PUT /maintenance、自动快照落库、
+// 离站结果落库）之后调用，立即清空缓存。
+func (a *App) invalidateMaintenanceCfgCache() {
+	if p, ok := maintenanceCfgCaches.Load(a); ok {
+		p.(*maintenanceCfgCache).ptr.Store(nil)
+	}
+}
+
 // RegisterMaintenanceRoutes must receive the authenticated /api/v1 group.
 func (a *App) RegisterMaintenanceRoutes(rg *gin.RouterGroup) {
 	rg.GET("/maintenance", a.handleGetMaintenance)
@@ -150,13 +193,13 @@ func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
 
 	sent := 0
 	if (channel == "all" || channel == "webhook") && cfg.WebhookEnabled && cfg.WebhookURL != "" {
-		a.sendMaintenanceNotification(testEv, "webhook", cfg.WebhookURL, body)
+		a.sendMaintenanceNotification(testEv, "webhook", cfg.WebhookURL, body, cfg)
 		sent++
 	}
 	if (channel == "all" || channel == "telegram") && cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
 		text := fmt.Sprintf("[%s] %s / %s\n%s\n%s", testEv.Status, testEv.ServerID, testEv.Kind, testEv.Message, now.Format(time.RFC3339))
 		payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
-		a.sendMaintenanceNotification(testEv, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload)
+		a.sendMaintenanceNotification(testEv, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload, cfg)
 		sent++
 	}
 	if (channel == "all" || channel == "bark") && cfg.BarkEnabled && cfg.BarkURL != "" {
@@ -165,7 +208,7 @@ func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
 			"body":  fmt.Sprintf("%s (%s)", testEv.Message, now.Format("15:04:05")),
 			"group": "server-panel",
 		})
-		a.sendMaintenanceNotification(testEv, "bark", cfg.BarkURL, barkPayload)
+		a.sendMaintenanceNotification(testEv, "bark", cfg.BarkURL, barkPayload, cfg)
 		sent++
 	}
 	if (channel == "all" || channel == "feishu") && cfg.FeishuEnabled && cfg.FeishuURL != "" {
@@ -173,7 +216,7 @@ func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
 			"msg_type": "text",
 			"content":  map[string]any{"text": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
 		})
-		a.sendMaintenanceNotification(testEv, "feishu", cfg.FeishuURL, feishuPayload)
+		a.sendMaintenanceNotification(testEv, "feishu", cfg.FeishuURL, feishuPayload, cfg)
 		sent++
 	}
 	if (channel == "all" || channel == "wecom") && cfg.WecomEnabled && cfg.WecomURL != "" {
@@ -181,7 +224,7 @@ func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
 			"msgtype": "text",
 			"text":    map[string]any{"content": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
 		})
-		a.sendMaintenanceNotification(testEv, "wecom", cfg.WecomURL, wecomPayload)
+		a.sendMaintenanceNotification(testEv, "wecom", cfg.WecomURL, wecomPayload, cfg)
 		sent++
 	}
 	if sent == 0 {
@@ -339,10 +382,15 @@ func (a *App) handlePutMaintenance(c *gin.Context) {
 		return
 	}
 	// Suppress SQL logging: failed queries must not print credentials.
-	if err := a.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Save(&s).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).Save(&s).Error
+	}); err != nil {
+		logHub("maintenance settings save failed: " + err.Error())
 		c.JSON(500, gin.H{"error": "save failed"})
 		return
 	}
+	// 写路径立即失效短 TTL 读缓存，后续通知/巡检立刻看到新配置。
+	a.invalidateMaintenanceCfgCache()
 	c.JSON(200, a.maintenanceView(s))
 }
 
@@ -388,15 +436,19 @@ func (a *App) maintenanceStatus(path string) MaintenanceStatus {
 	return s
 }
 
+// autoBackupRunning 自动快照防重入标志：janitor 每 10 分钟触发一次异步备份，
+// 大库 VACUUM INTO 可能持续数分钟，防止上一轮未完成时再次排队。
+var autoBackupRunning atomic.Bool
+
 // CheckMaintenance performs local, read-only health checks and the opt-in daily snapshot.
 // No certificate issuance, renewal, private-key reading, or network probing is performed.
+// 自动快照异步触发：VACUUM INTO 可能耗时数分钟，不能拖住 janitor 的
+// 清理、流量巡检与自动升级；串行化由 backupMu + autoBackupRunning 保证。
 func (a *App) CheckMaintenance(tlsCertPath string) {
-	cfg, err := a.maintenanceConfig()
+	// 健康检查路径：短 TTL 缓存足够（写路径立即失效），避免每个巡检周期重复查库。
+	cfg, err := a.maintenanceConfigCached()
 	if err != nil {
 		return
-	}
-	if err := a.autoBackupOnce(time.Now()); err != nil {
-		logHub("maintenance snapshot failed")
 	}
 	// Remote uploads can take up to ten minutes. They must not delay the
 	// janitor's health checks, pruning, and offline detection. TryLock inside
@@ -417,6 +469,16 @@ func (a *App) CheckMaintenance(tlsCertPath string) {
 			a.resolveAlert("master", "tls_cert")
 		}
 	}
+	// 轻量检查完成后再调度自动备份：失败只记日志，等下一个周期重试。
+	if !autoBackupRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer autoBackupRunning.Store(false)
+		if err := a.autoBackupOnce(time.Now()); err != nil {
+			logHub("maintenance snapshot failed: " + err.Error())
+		}
+	}()
 }
 
 // hasAutoBackupForDay checks both the metadata ownership and the on-disk
@@ -503,11 +565,14 @@ func (a *App) autoBackupOnce(now time.Time) error {
 		maintenanceSettingsMu.Unlock()
 		return err
 	}
-	if err := a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Update("last_backup_day", day).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Model(&MaintenanceConfig{}).Where("id = 1").Update("last_backup_day", day).Error
+	}); err != nil {
 		backupMu.Unlock()
 		maintenanceSettingsMu.Unlock()
 		return err
 	}
+	a.invalidateMaintenanceCfgCache()
 	if err := a.pruneAutoBackupsLocked(cfg.BackupKeep); err != nil {
 		backupMu.Unlock()
 		maintenanceSettingsMu.Unlock()
@@ -587,6 +652,7 @@ func (a *App) retryLatestOffsite(now time.Time, upload func(string, string) bool
 	}); err != nil {
 		return fmt.Errorf("persist offsite result: %w", err)
 	}
+	a.invalidateMaintenanceCfgCache()
 	if !ok {
 		return errors.New("offsite backup transfer failed")
 	}

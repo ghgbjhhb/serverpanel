@@ -95,9 +95,15 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		a.agentGone(serverID, conn)
 		conn.Close()
 	}()
-	a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
-		"status": "online", "last_heartbeat": &now,
-	})
+	// 上线状态是高并发热点：重连风暴下多个 Agent 同时写同一库，
+	// 单条 UPDATE 也可能撞 SQLITE_BUSY，静默失败会让面板长期显示离线。
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
+			"status": "online", "last_heartbeat": &now,
+		}).Error
+	}); err != nil {
+		logHub("agent online status: " + err.Error())
+	}
 
 	conn.SetReadLimit(8 << 20)
 	extend := func() {
@@ -161,18 +167,22 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			osName := truncateRunes(rp.HostInfo.OS+" "+rp.HostInfo.Platform, 128)
 			arch := truncateRunes(rp.HostInfo.Arch, 32)
 			featuresJSON, _ := json.Marshal(rp.Features)
-			a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
-				"agent_features": string(featuresJSON),
-				"hostname":       hostname,
-				"os":             osName,
-				"arch":           arch,
-				"agent_version":  truncateRunes(rp.AgentVer, 64),
-				"cpu_model":      cpuModel, "cpu_cores": rp.HostInfo.CPUCores,
-				"mem_total": rp.HostInfo.MemTotal, "boot_time": rp.HostInfo.BootTime,
-				"ipv4":   v4,
-				"ipv6":   v6,
-				"status": "online",
-			})
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
+					"agent_features": string(featuresJSON),
+					"hostname":       hostname,
+					"os":             osName,
+					"arch":           arch,
+					"agent_version":  truncateRunes(rp.AgentVer, 64),
+					"cpu_model":      cpuModel, "cpu_cores": rp.HostInfo.CPUCores,
+					"mem_total": rp.HostInfo.MemTotal, "boot_time": rp.HostInfo.BootTime,
+					"ipv4":   v4,
+					"ipv6":   v6,
+					"status": "online",
+				}).Error
+			}); err != nil {
+				logHub("agent register status: " + err.Error())
+			}
 			a.recordAgentReport(serverID, now, rp.Connection)
 			a.schedulePush(serverID)
 			a.scheduleAgentMigration(serverID, osName)
@@ -217,14 +227,22 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if len(msg) > 250 {
 				msg = msg[:250]
 			}
-			a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg)
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg).Error
+			}); err != nil {
+				logHub("agent apply result: " + err.Error())
+			}
 
 			// 运维故障闭环：升级/防火墙/转发/监控等指令执行失败，必须正式进入告警引擎
 			if strings.EqualFold(p.Status, "fail") || strings.EqualFold(p.Status, "error") {
 				// 容错：如果已是最新二进制，属于幂等就绪状态，不报下发故障并自动消警
 				if p.Kind == "upgrade" && strings.Contains(strings.ToLower(p.Message), "already running requested binary") {
 					a.resolveAlertSub(serverID, "apply", "upgrade")
-					a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", "upgrade ok (already current)")
+					if err := retrySQLiteWrite(func() error {
+						return a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", "upgrade ok (already current)").Error
+					}); err != nil {
+						logHub("agent apply result: " + err.Error())
+					}
 				} else {
 					alertMsg := fmt.Sprintf("下发失败(%s): %s", p.Kind, p.Message)
 					if len(alertMsg) > 250 {
@@ -381,7 +399,11 @@ func (a *App) agentGone(serverID string, c *websocket.Conn) {
 	if _, ok := a.Hub.Get(serverID); ok {
 		return
 	}
-	a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{"status": "offline"})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{"status": "offline"}).Error
+	}); err != nil {
+		logHub("agent offline status: " + err.Error())
+	}
 	offline := a.Cfg.OfflineAfter
 	if offline <= 0 {
 		offline = 60 * time.Second

@@ -349,6 +349,8 @@ import {
   Radio, RotateCw, Search, Server, Sun, WifiOff
 } from "lucide-vue-next";
 import type { ProbeSummary, PublicServerItem, PublicStatusData } from "../types";
+import { useTheme } from "../composables/useTheme";
+import { fmtBps, fmtBytes, fmtUptime } from "../utils/format";
 
 const data = ref<PublicStatusData | null>(null);
 const loading = ref(false);
@@ -356,19 +358,9 @@ const searchQuery = ref("");
 const currentRegion = ref("all");
 const viewType = ref<"card" | "matrix">("card");
 const countdown = ref(15);
-const theme = ref<"light" | "dark">(
-  (localStorage.getItem("theme") as "light" | "dark") ||
-  (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-);
+const { theme, applyTheme, toggleTheme } = useTheme();
 
 let timer: number | null = null;
-let pollTimer: number | null = null;
-
-function toggleTheme() {
-  theme.value = theme.value === "dark" ? "light" : "dark";
-  localStorage.setItem("theme", theme.value);
-  document.documentElement.setAttribute("data-theme", theme.value);
-}
 
 async function fetchData(manual = false) {
   if (loading.value) return;
@@ -472,42 +464,7 @@ function barColor(val: number): string {
   return "ok";
 }
 
-// 格式化函数
-function fmtBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
-  let b = bytes;
-  let idx = 0;
-  while (b >= 1024 && idx < units.length - 1) {
-    b /= 1024;
-    idx++;
-  }
-  return `${b.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
-function fmtBps(bps: number): string {
-  if (!bps || bps <= 0) return "0 B/s";
-  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
-  let b = bps;
-  let idx = 0;
-  while (b >= 1024 && idx < units.length - 1) {
-    b /= 1024;
-    idx++;
-  }
-  return `${b.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
-function fmtUptime(bootTimeSec?: number): string {
-  if (!bootTimeSec || bootTimeSec <= 0) return "—";
-  const now = Math.floor(Date.now() / 1000);
-  const up = Math.max(0, now - bootTimeSec);
-  const days = Math.floor(up / 86400);
-  const hours = Math.floor((up % 86400) / 3600);
-  if (days > 0) return `${days}天 ${hours}小时`;
-  const mins = Math.floor((up % 3600) / 60);
-  return `${hours}小时 ${mins}分`;
-}
-
+// 探针工具函数
 function formatAgo(iso?: string): string {
   if (!iso) return "未知";
   const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -518,7 +475,7 @@ function formatAgo(iso?: string): string {
 }
 
 onMounted(() => {
-  document.documentElement.setAttribute("data-theme", theme.value);
+  applyTheme();
   fetchData();
   // 倒计时每秒更新
   timer = window.setInterval(() => {
@@ -533,7 +490,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (timer) clearInterval(timer);
-  if (pollTimer) clearInterval(pollTimer);
 });
 </script>
 

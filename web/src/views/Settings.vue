@@ -79,15 +79,7 @@
 
       <div class="card">
         <h3>通知渠道</h3>
-        <el-form label-width="80px" :model="s">
-          <el-form-item label="Webhook">
-            <div style="display:flex;gap:8px;width:100%">
-              <el-input v-model="s.webhook_url" placeholder="POST JSON 报警回调 URL" style="flex:1" />
-              <el-button type="primary" :loading="setBusy" @click="saveSection('webhook')">保存</el-button>
-            </div>
-          </el-form-item>
-        </el-form>
-
+        <p class="muted" style="margin:0 0 12px">告警通知（Webhook / Telegram / Bark / 飞书 / 企业微信）请在「运维 → 系统维护」中统一配置。</p>
         <h4 style="margin:16px 0 12px;font-size:14px;font-weight:600">邮件通知 (SMTP)</h4>
         <el-form label-width="80px" :model="s">
           <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
@@ -252,11 +244,9 @@ async function load() {
     ElMessage.error(errMsg(e, "加载失败"));
   }
 }
-function saveSection(sec: "webhook" | "smtp" | "frp" | "timezone" | "probe") {
+function saveSection(sec: "smtp" | "frp" | "timezone" | "probe") {
   let patch: Partial<SettingsState>;
-  if (sec === "webhook") {
-    patch = { webhook_url: s.value.webhook_url };
-  } else if (sec === "smtp") {
+  if (sec === "smtp") {
     patch = { smtp_host: s.value.smtp_host, smtp_port: s.value.smtp_port, smtp_user: s.value.smtp_user, smtp_pass: s.value.smtp_pass, smtp_from: s.value.smtp_from, notify_mail: s.value.notify_mail, login_notify: s.value.login_notify };
   } else if (sec === "frp") {
     patch = { frps_addr: s.value.frps_addr, frps_token: s.value.frps_token };

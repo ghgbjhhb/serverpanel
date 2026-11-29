@@ -1,12 +1,10 @@
 package master
 
 import (
+	"slices"
 	"strings"
 
-	"github.com/example/server-panel/internal/modules/firewall"
-	"github.com/example/server-panel/internal/modules/frp"
-	"github.com/example/server-panel/internal/modules/realm"
-	"github.com/example/server-panel/internal/modules/watchlist"
+	"github.com/example/server-panel/internal/modules"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -31,44 +29,78 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
 	}
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("server_id = ?", id).Delete(&AgentToken{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&ServerMetric{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&TrafficDay{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&TrafficCheckpoint{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&firewall.Rule{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&realm.Rule{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&realm.ManagedServer{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&frp.Proxy{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&watchlist.Item{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("server_id = ?", id).Delete(&AlertEvent{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("key = ? OR key LIKE ?", id, id+"|%").Delete(&AlertStreak{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Delete(&VPSAsset{}, "server_id = ?", id).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&Server{}, "id = ?", id).Error
+	// 整个事务交给 retrySQLiteWrite：SQLite 单写者，删除涉及十余张表，
+	// 与 janitor/指标落库并发时可能撞 SQLITE_BUSY，重试必须重开事务。
+	err := retrySQLiteWrite(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("server_id = ?", id).Delete(&AgentToken{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&ServerMetric{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&TrafficDay{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&TrafficCheckpoint{}).Error; err != nil {
+				return err
+			}
+			// 模块自有数据交给各模块清理（ServerCleaner），Master 不再直接
+			// 依赖任何具体模块；未实现该接口的模块不参与。
+			for _, m := range modules.All() {
+				cleaner, ok := m.(modules.ServerCleaner)
+				if !ok {
+					continue
+				}
+				if err := cleaner.DeleteServerData(tx, id); err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&AlertEvent{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("key = ? OR key LIKE ?", id, id+"|%").Delete(&AlertStreak{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&NetworkProbeSample{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&AgentConnectionRecord{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("server_id = ?", id).Delete(&ShareLink{}).Error; err != nil {
+				return err
+			}
+			// 自动化规则用 JSON 序列化存目标列表，无法用 SQL 精确剔除：
+			// 逐条比对，去掉悬空 server ID，清空后同时停用，避免每轮任务反复失败。
+			var rules []AutomationRule
+			if err := tx.Select("ID", "ServerIDs", "Enabled").Find(&rules).Error; err != nil {
+				return err
+			}
+			for i := range rules {
+				if !slices.Contains(rules[i].ServerIDs, id) {
+					continue
+				}
+				kept := make([]string, 0, len(rules[i].ServerIDs))
+				for _, sid := range rules[i].ServerIDs {
+					if sid != id {
+						kept = append(kept, sid)
+					}
+				}
+				update := AutomationRule{ServerIDs: kept, Enabled: rules[i].Enabled}
+				if len(kept) == 0 {
+					update.Enabled = false
+				}
+				if err := tx.Model(&AutomationRule{}).Where("id = ?", rules[i].ID).
+					Select("ServerIDs", "Enabled").Updates(&update).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Delete(&VPSAsset{}, "server_id = ?", id).Error; err != nil {
+				return err
+			}
+			return tx.Delete(&Server{}, "id = ?", id).Error
+		})
 	})
 	if err != nil {
 		c.JSON(500, gin.H{"error": "delete failed; rolled back"})

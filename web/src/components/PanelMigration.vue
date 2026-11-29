@@ -49,6 +49,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, errMsg } from "../api";
 import type { Server } from "../types";
+import { useServers } from "../composables/useServers";
 
 interface MigrationStatus {
   phase: string;
@@ -68,7 +69,7 @@ interface MigrationInfo {
 }
 
 const info = ref<MigrationInfo>();
-const nodes = ref<Server[]>([]);
+const { servers: nodes, refresh: refreshServers } = useServers();
 const form = ref({ target_id: "", domain: "", copy_ssl: true, cert_file: "", key_file: "" });
 const busy = ref(false);
 const refreshing = ref(false);
@@ -97,9 +98,8 @@ async function refresh(initial = false) {
   if (refreshing.value) return;
   refreshing.value = true;
   try {
-    const [migration, servers] = await Promise.all([api.get<MigrationInfo>("/settings/migration"), api.get<{ items: Server[] }>("/servers")]);
+    const [migration] = await Promise.all([api.get<MigrationInfo>("/settings/migration"), refreshServers()]);
     info.value = migration.data;
-    nodes.value = servers.data.items;
     if (initial) {
       form.value.domain = info.value.public_base || location.origin;
       form.value.copy_ssl = info.value.has_ssl;
@@ -125,7 +125,9 @@ async function start() {
 let timer: ReturnType<typeof setInterval>;
 onMounted(async () => {
   await refresh(true);
-  timer = setInterval(() => { if (running.value || status.value.phase === "completed") void refresh(); }, 4000);
+  timer = setInterval(() => {
+    if (!document.hidden && (running.value || (status.value.phase === "completed" && confirmed.value < nodes.value.length))) void refresh();
+  }, 4000);
 });
 onBeforeUnmount(() => clearInterval(timer));
 </script>

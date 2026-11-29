@@ -5,6 +5,7 @@ package realm
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -38,11 +39,24 @@ func (ManagedServer) TableName() string { return "realm_managed_servers" }
 type Module struct{ db *gorm.DB }
 
 func New(db *gorm.DB) modules.Module {
-	_ = db.AutoMigrate(&Rule{}, &ManagedServer{})
+	if err := db.AutoMigrate(&Rule{}, &ManagedServer{}); err != nil {
+		log.Printf("realm: automigrate failed: %v", err)
+	}
 	return &Module{db: db}
 }
 
 func (m *Module) Name() string { return "realm" }
+
+// PushServer 实现 modules.ServerSyncer：Agent 重连后重推规则快照。
+func (m *Module) PushServer(serverID string) error { return PushAll(m.db, serverID) }
+
+// DeleteServerData 实现 modules.ServerCleaner：在删除机器的事务内清理规则与纳管标记。
+func (m *Module) DeleteServerData(tx *gorm.DB, serverID string) error {
+	if err := tx.Where("server_id = ?", serverID).Delete(&Rule{}).Error; err != nil {
+		return err
+	}
+	return tx.Where("server_id = ?", serverID).Delete(&ManagedServer{}).Error
+}
 
 func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/servers/:id/realm")
@@ -57,7 +71,10 @@ var Sender func(serverID string, rules []Rule) error
 
 func (m *Module) list(c *gin.Context) {
 	var rules []Rule
-	m.db.Where("server_id = ?", c.Param("id")).Find(&rules)
+	if err := m.db.Where("server_id = ?", c.Param("id")).Find(&rules).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
 	c.JSON(200, gin.H{"items": rules})
 }
 
@@ -127,28 +144,34 @@ func (m *Module) remove(c *gin.Context) {
 
 func (m *Module) push(serverID string) {
 	if err := m.db.FirstOrCreate(&ManagedServer{ServerID: serverID}).Error; err != nil {
+		log.Printf("realm: mark managed server %s failed: %v", serverID, err)
 		return
 	}
-	PushAll(m.db, serverID)
+	if err := PushAll(m.db, serverID); err != nil {
+		log.Printf("realm: push to %s failed: %v", serverID, err)
+	}
 }
 
 // PushAll sends enabled realm rules to the Agent.
-func PushAll(db *gorm.DB, serverID string) {
+func PushAll(db *gorm.DB, serverID string) error {
 	if Sender == nil || db == nil {
-		return
+		return nil
 	}
 	var rules []Rule
 	if err := db.Where("server_id = ?", serverID).Find(&rules).Error; err != nil {
-		return
+		return fmt.Errorf("load realm rules: %w", err)
 	}
 	if len(rules) == 0 {
 		var n int64
-		if db.Model(&ManagedServer{}).Where("server_id = ?", serverID).Count(&n).Error != nil || n == 0 {
-			return
+		if err := db.Model(&ManagedServer{}).Where("server_id = ?", serverID).Count(&n).Error; err != nil {
+			return fmt.Errorf("count managed server: %w", err)
+		}
+		if n == 0 {
+			return nil
 		}
 	} else {
-		if db.FirstOrCreate(&ManagedServer{ServerID: serverID}).Error != nil {
-			return
+		if err := db.FirstOrCreate(&ManagedServer{ServerID: serverID}).Error; err != nil {
+			return fmt.Errorf("mark managed server: %w", err)
 		}
 	}
 	enabled := make([]Rule, 0, len(rules))
@@ -157,7 +180,11 @@ func PushAll(db *gorm.DB, serverID string) {
 			enabled = append(enabled, r)
 		}
 	}
-	_ = Sender(serverID, enabled)
+	if err := Sender(serverID, enabled); err != nil {
+		log.Printf("realm: push to %s failed: %v", serverID, err)
+		return err
+	}
+	return nil
 }
 
 // RenderTOML 生成 realm.toml（Agent 侧落盘前会做 realm -c check）。

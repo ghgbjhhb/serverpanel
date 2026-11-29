@@ -1,4 +1,4 @@
-data/
+/data/
 web/node_modules/
 web/dist/
 # unplugin 自动生成（构建时重建，不入库）。
@@ -9,24 +9,42 @@ web/src/auto-imports.d.ts
 # 本地调试与发版产物：含真实 token/DB 与大二进制，永不入库。
 demo-*.exe
 demo-*.txt
-# 线上服务器账密（us2baimao.txt 等），永不入库
+# 线上服务器账密（us2baimao.txt 等），永不入库。
 us*.txt
-demo-data/
-release/
+/demo-data/
+/release/
 *.exe~
 
 # 本地代码索引库与运行时二进制目录。
 .codegraph/
-downloads/
+.serena/
+.claude/
+.qoder-credits/
+__pycache__/
+/downloads/
 
-# ����������Կ��������־���������
+# 本机部署密钥与运行日志，永不入库。
 JWT_SECRET.txt
 PUBLIC_BASE.txt
 master.log
 master.err.log
 
 *.exe
+*.bak
+*.orig
+agent-linux-*
+master-linux-*
 
-
-# 本机临时远程执行辅助脚本（可能包含授权 URL，不入库）。
+# 本地运维与临时分析脚本/产物，不入库。
+catproxies_*
+catalog.json
+response*.json
+generated-*.png
+manage_remote.py
+panel_ops.py
 exec_remote.py
+get_user_info.py
+query_source_via_new_master.py
+crawl_all_carriers.py
+deploy_nginx.py
+scripts/migration_tools/

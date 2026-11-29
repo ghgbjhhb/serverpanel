@@ -12,6 +12,79 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// subFanout 一路会话流的通用扇出：订阅者带 256 缓冲，满后丢弃最新帧，
+// 慢浏览器不会拖死中继；自带锁，与 Hub 的 agents 锁完全解耦。
+type subFanout struct {
+	mu   sync.RWMutex
+	subs map[string]map[chan []byte]struct{}
+}
+
+func newSubFanout() subFanout {
+	return subFanout{subs: map[string]map[chan []byte]struct{}{}}
+}
+
+// subscribe 返回只读订阅通道及取消函数（取消时关闭通道）。
+func (f *subFanout) subscribe(session string) (<-chan []byte, func()) {
+	ch := make(chan []byte, 256)
+	f.mu.Lock()
+	if f.subs == nil {
+		f.subs = map[string]map[chan []byte]struct{}{}
+	}
+	m, ok := f.subs[session]
+	if !ok {
+		m = map[chan []byte]struct{}{}
+		f.subs[session] = m
+	}
+	m[ch] = struct{}{}
+	f.mu.Unlock()
+	return ch, func() {
+		f.mu.Lock()
+		if m, ok := f.subs[session]; ok {
+			delete(m, ch)
+			close(ch)
+			if len(m) == 0 {
+				delete(f.subs, session)
+			}
+		}
+		f.mu.Unlock()
+	}
+}
+
+func (f *subFanout) count(session string) int {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return len(f.subs[session])
+}
+
+// publish 非阻塞扇出到指定会话的全部订阅者。
+func (f *subFanout) publish(session string, data []byte) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for ch := range f.subs[session] {
+		select {
+		case ch <- data:
+		default:
+		}
+	}
+}
+
+// notifyPrefix 广播给会话 ID 以 prefix 开头的全部订阅者。
+func (f *subFanout) notifyPrefix(prefix string, data []byte) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for sess, m := range f.subs {
+		if !strings.HasPrefix(sess, prefix) {
+			continue
+		}
+		for ch := range m {
+			select {
+			case ch <- data:
+			default:
+			}
+		}
+	}
+}
+
 // AgentConn one online Agent connection.
 type AgentConn struct {
 	ServerID         string
@@ -25,14 +98,14 @@ type AgentConn struct {
 
 // Hub online Agent registry + downlink delivery + terminal/logs fanout + exec rendezvous.
 type Hub struct {
-	mu       sync.RWMutex
-	agents   map[string]*AgentConn
-	termSubs map[string]map[chan []byte]struct{}
-	logsSubs map[string]map[chan []byte]struct{}
-	execSubs map[string]map[chan []byte]struct{}
-	pendMu   sync.Mutex
-	pending  map[string]*pendingReq
-	lastReap time.Time
+	mu            sync.RWMutex
+	agents        map[string]*AgentConn
+	termFanout    subFanout
+	logsFanout    subFanout
+	execFanout    subFanout
+	pendMu        sync.Mutex
+	pending       map[string]*pendingReq
+	lastReap      time.Time
 	liveMu   sync.RWMutex
 	live     map[string]json.RawMessage
 	// cfgMu 保护下发配额（App 装配后写入，并发读）。
@@ -48,12 +121,12 @@ func logHub(s string) { log.Printf("hub: %s", s) }
 
 func NewHub() *Hub {
 	return &Hub{
-		agents:   map[string]*AgentConn{},
-		termSubs: map[string]map[chan []byte]struct{}{},
-		logsSubs: map[string]map[chan []byte]struct{}{},
-		execSubs: map[string]map[chan []byte]struct{}{},
-		pending:  map[string]*pendingReq{},
-		live:     map[string]json.RawMessage{},
+		agents:     map[string]*AgentConn{},
+		termFanout: newSubFanout(),
+		logsFanout: newSubFanout(),
+		execFanout: newSubFanout(),
+		pending:    map[string]*pendingReq{},
+		live:       map[string]json.RawMessage{},
 	}
 }
 
@@ -321,151 +394,52 @@ func (h *Hub) Wait(traceID string, timeout time.Duration) (json.RawMessage, bool
 
 // SubscribeTerminal subscribes to terminal output; returns cancel func.
 func (h *Hub) SubscribeTerminal(session string) (<-chan []byte, func()) {
-	// 256 缓冲：PTY 高频输出（如 cat 大文件）时 64 太容易丢帧；
-	// 满后仍丢弃最新（PublishTerminal 非阻塞），保证慢浏览器不拖死中继。
-	ch := make(chan []byte, 256)
-	h.mu.Lock()
-	m, ok := h.termSubs[session]
-	if !ok {
-		m = map[chan []byte]struct{}{}
-		h.termSubs[session] = m
-	}
-	m[ch] = struct{}{}
-	h.mu.Unlock()
-	return ch, func() {
-		h.mu.Lock()
-		if m, ok := h.termSubs[session]; ok {
-			delete(m, ch)
-			close(ch)
-			if len(m) == 0 {
-				delete(h.termSubs, session)
-			}
-		}
-		h.mu.Unlock()
-	}
+	return h.termFanout.subscribe(session)
 }
 
 // TerminalSubCount 返回会话当前订阅者数（0 = 最后一人已走，可关 PTY）。
 func (h *Hub) TerminalSubCount(session string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.termSubs[session])
+	return h.termFanout.count(session)
 }
 
 // PublishTerminal fans Agent output out to browser subscribers.
 func (h *Hub) PublishTerminal(session string, data []byte) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for ch := range h.termSubs[session] {
-		select {
-		case ch <- data:
-		default:
-		}
-	}
+	h.termFanout.publish(session, data)
 }
 
 // SubscribeLogs 订阅一路日志流（与终端同构的 fanout）。
-// 256 缓冲：日志洪峰时 64 太容易丢块；满后丢弃最新，慢浏览器不拖死中继。
 func (h *Hub) SubscribeLogs(session string) (<-chan []byte, func()) {
-	ch := make(chan []byte, 256)
-	h.mu.Lock()
-	m, ok := h.logsSubs[session]
-	if !ok {
-		m = map[chan []byte]struct{}{}
-		h.logsSubs[session] = m
-	}
-	m[ch] = struct{}{}
-	h.mu.Unlock()
-	return ch, func() {
-		h.mu.Lock()
-		if m, ok := h.logsSubs[session]; ok {
-			delete(m, ch)
-			close(ch)
-			if len(m) == 0 {
-				delete(h.logsSubs, session)
-			}
-		}
-		h.mu.Unlock()
-	}
+	return h.logsFanout.subscribe(session)
 }
 
 // PublishLogs fans Agent log chunks out to browser subscribers.
 func (h *Hub) PublishLogs(session string, data []byte) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for ch := range h.logsSubs[session] {
-		select {
-		case ch <- data:
-		default:
-		}
-	}
+	h.logsFanout.publish(session, data)
 }
 
 // LogSubCount 返回日志会话订阅者数（0 = 可向 Agent 发 stop）。
 func (h *Hub) LogSubCount(session string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.logsSubs[session])
+	return h.logsFanout.count(session)
 }
 
 // SubscribeExec 订阅一路流式命令输出（与日志同构的 fanout，供 share 链接 SSE 用）。
 func (h *Hub) SubscribeExec(session string) (<-chan []byte, func()) {
-	ch := make(chan []byte, 256)
-	h.mu.Lock()
-	m, ok := h.execSubs[session]
-	if !ok {
-		m = map[chan []byte]struct{}{}
-		h.execSubs[session] = m
-	}
-	m[ch] = struct{}{}
-	h.mu.Unlock()
-	return ch, func() {
-		h.mu.Lock()
-		if m, ok := h.execSubs[session]; ok {
-			delete(m, ch)
-			close(ch)
-			if len(m) == 0 {
-				delete(h.execSubs, session)
-			}
-		}
-		h.mu.Unlock()
-	}
+	return h.execFanout.subscribe(session)
 }
 
 // ExecSubCount 返回流式命令会话订阅者数。
 func (h *Hub) ExecSubCount(session string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return len(h.execSubs[session])
+	return h.execFanout.count(session)
 }
 
 // PublishExec fans Agent exec chunks out to SSE subscribers.
 func (h *Hub) PublishExec(session string, data []byte) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for ch := range h.execSubs[session] {
-		select {
-		case ch <- data:
-		default:
-		}
-	}
+	h.execFanout.publish(session, data)
 }
 
 // NotifyLogsOffline Agent 掉线时向该机全部日志订阅者广播结束帧，
 // 浏览器据此停掉"跟随中"的状态，而不是无限等下一块。
 func (h *Hub) NotifyLogsOffline(serverID string) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
 	msg, _ := json.Marshal(proto.LogChunkPayload{Done: true, Err: "agent offline"})
-	for sess, m := range h.logsSubs {
-		if !strings.HasPrefix(sess, serverID+"-") {
-			continue
-		}
-		for ch := range m {
-			select {
-			case ch <- msg:
-			default:
-			}
-		}
-	}
+	h.logsFanout.notifyPrefix(serverID+"-", msg)
 }

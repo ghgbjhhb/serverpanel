@@ -239,6 +239,8 @@ import { createShareLink, listShareLinks, revokeShareLink } from "../api";
 import type { ShareLink, ShareLinkCreated } from "../api";
 import type { Server } from "../types";
 import { isWindows, supportsTerminal } from "../utils/nodePlatform";
+import { createRequestEpoch } from "../utils/requestEpoch";
+import { useServers } from "../composables/useServers";
 import PageHead from "../components/PageHead.vue";
 import "@xterm/xterm/css/xterm.css";
 defineOptions({ name: "ServerTerminal" });
@@ -290,7 +292,7 @@ async function remove(s: Snip) {
 }
 const box = ref<HTMLDivElement>();
 const route = useRoute();
-const serverList = ref<Server[]>([]);
+const { servers: serverList, refresh: refreshServers } = useServers();
 const activeServerId = ref(localStorage.getItem("last_term_server") || "");
 const isGlobalView = computed(() => !route.params.id);
 const currentServerId = computed(() => (route.params.id as string) || activeServerId.value);
@@ -339,7 +341,7 @@ function onServerChange(newId: string) {
 }
 
 function retry() {
-  openSeq++;
+  openEpoch.invalidate();
   pendingInput = "";
   blocked.value = false;
   opened = false;
@@ -356,7 +358,7 @@ let term: Terminal | null = null;
 let ws: WebSocket | null = null;
 let fit: FitAddon | null = null;
 let opened = false;
-let openSeq = 0;
+const openEpoch = createRequestEpoch();
 let connectedServerId = "";
 let dataDisp: { dispose(): void } | null = null;
 
@@ -391,6 +393,19 @@ function sendResize() {
   }
 }
 function onResize() { sendResize(); }
+let windowListenersAttached = false;
+function attachWindowListeners() {
+  if (windowListenersAttached) return;
+  window.addEventListener("resize", onResize);
+  window.addEventListener("keydown", onKeyDown);
+  windowListenersAttached = true;
+}
+function detachWindowListeners() {
+  if (!windowListenersAttached) return;
+  window.removeEventListener("resize", onResize);
+  window.removeEventListener("keydown", onKeyDown);
+  windowListenersAttached = false;
+}
 // closeConn 仅用于页面卸载/重连：关闭 WS（服务端据此回收 PTY），并让 connSeq+1
 // 使挂起的 ticket 请求作废；输入监听不释放（全生命周期单例，见 onData 注释）。
 function closeConn() {
@@ -437,23 +452,21 @@ function waitOpen(ms: number, requestSeq: number, target: string): Promise<boole
   });
 }
 async function open() {
-  const request = ++openSeq;
+  const request = openEpoch.issue();
   if (isGlobalView.value && !serverList.value.length) {
-    try {
-      const { data } = await api.get<{ items: Server[] }>("/servers");
-      if (request !== openSeq) return;
-      serverList.value = data.items || [];
-      if (!activeServerId.value || !serverList.value.some(s => s.id === activeServerId.value)) {
-        const first = serverList.value.find(s => s.status === "online");
-        if (first) {
-          activeServerId.value = first.id;
-          localStorage.setItem("last_term_server", first.id);
-        }
-      }
-    } catch { /* ignore */ }
+    await refreshServers();
+    if (!openEpoch.isCurrent(request)) return;
+  }
+  if (isGlobalView.value && serverList.value.length &&
+      (!activeServerId.value || !serverList.value.some(s => s.id === activeServerId.value))) {
+    const first = serverList.value.find(s => s.status === "online");
+    if (first) {
+      activeServerId.value = first.id;
+      localStorage.setItem("last_term_server", first.id);
+    }
   }
 
-  if (request !== openSeq) return;
+  if (!openEpoch.isCurrent(request)) return;
   const sid = currentServerId.value;
   if (!sid) {
     blocked.value = true;
@@ -464,16 +477,16 @@ async function open() {
   opened = true;
   try {
     const { data } = await api.get(`/servers/${sid}`);
-    if (request !== openSeq || currentServerId.value !== sid) return;
+    if (!openEpoch.isCurrent(request) || currentServerId.value !== sid) return;
     serverInfo.value = data;
     if (data.status !== "online" || !supportsTerminal(data)) { blocked.value = true; return; }
     shareCap.value = !!data.capabilities?.exec_stream;
   } catch {
-    if (request === openSeq && currentServerId.value === sid) blocked.value = true;
+    if (openEpoch.isCurrent(request) && currentServerId.value === sid) blocked.value = true;
     return;
   }
   await nextTick();
-  if (request !== openSeq || currentServerId.value !== sid) return;
+  if (!openEpoch.isCurrent(request) || currentServerId.value !== sid) return;
   if (!term) {
     term = new Terminal({ cursorBlink: true, fontSize: fontSize.value });
     fit = new FitAddon();
@@ -495,8 +508,7 @@ async function open() {
     });
   }
   connect();
-  window.addEventListener("resize", onResize);
-  window.addEventListener("keydown", onKeyDown);
+  attachWindowListeners();
   // 侧栏折叠/抽屉打开只改变容器宽度、不触发 window.resize：用 RO 监听
   // 终端外壳尺寸，避免 PTY 列数与服务端不一致（输出换行错位）。
   if (typeof ResizeObserver !== "undefined" && box.value && !ro) {
@@ -762,9 +774,17 @@ function getShareStatusType(row: ShareLink): "" | "success" | "warning" | "info"
   if (row.max_uses > 0 && row.used_count >= row.max_uses) return "warning";
   return "success";
 }
+watch(serverList, (list) => {
+  if (!isGlobalView.value || (activeServerId.value && list.some(s => s.id === activeServerId.value))) return;
+  const first = list.find(s => s.status === "online");
+  if (first) {
+    activeServerId.value = first.id;
+    localStorage.setItem("last_term_server", first.id);
+  }
+});
 watch(currentServerId, (newId, oldId) => {
   if (newId === oldId) return;
-  openSeq++;
+  openEpoch.invalidate();
   pendingInput = ""; // Never replay old machine's keystrokes on another host.
   closeConn();
   opened = false;
@@ -779,6 +799,7 @@ watch(currentServerId, (newId, oldId) => {
 });
 onMounted(open);
 onActivated(() => {
+  if (opened) attachWindowListeners();
   // WS 已死（网络抖动/Master 重启）才重连；正常切 tab 保留远端 shell 与 xterm 缓冲，
   // 不再 closeConn —— 之前切走会杀掉远端进程（cd 状态、跑了一半的命令全丢），
   // 重来的是一个全新空 shell，而注释却说"重连恢复"，体验断层。
@@ -790,13 +811,13 @@ onActivated(() => {
   term?.focus();
 });
 onDeactivated(() => {
+  detachWindowListeners();
   // keep-alive 切走仅隐藏：不关 WS、不销毁 xterm，会话持续。页面卸载才 onUnmounted 清理。
 });
 onUnmounted(() => {
-  openSeq++;
+  openEpoch.invalidate();
   pendingInput = "";
-  window.removeEventListener("resize", onResize);
-  window.removeEventListener("keydown", onKeyDown);
+  detachWindowListeners();
   ro?.disconnect();
   ro = null;
   closeConn();

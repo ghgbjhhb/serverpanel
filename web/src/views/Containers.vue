@@ -18,9 +18,7 @@
         <el-radio-button value="list">容器列表</el-radio-button>
         <el-radio-button value="store">应用商店</el-radio-button>
       </el-radio-group>
-      <el-select v-model="sid" placeholder="选择服务器" filterable aria-label="服务器" style="width:220px" @change="onServerChange">
-        <el-option v-for="s in servers" :key="s.id" :label="`${s.name || s.hostname || s.id}（${s.status === 'online' ? '在线' : '离线'}）`" :value="s.id" :disabled="s.status !== 'online'" />
-      </el-select>
+      <ServerPicker v-model="sid" placeholder="选择服务器" width="220px" :filter="s => s.status === 'online'" @change="onServerChange" />
       <el-button v-if="activeTab === 'list'" type="primary" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
     </template>
   </PageHead>
@@ -62,7 +60,7 @@
           <template #default="{ row }">
             <span v-if="portItems(row).length" class="ports-wrap">
               <template v-for="(p, pi) in portItems(row)" :key="pi">
-                <a v-if="p.url" :href="p.url" target="_blank" class="port-link" :title="`打开 ${p.url}`">{{ p.text }}</a>
+                <a v-if="p.url" :href="p.url" target="_blank" rel="noopener noreferrer" class="port-link" :title="`打开 ${p.url}`">{{ p.text }}</a>
                 <span v-else class="port-text">{{ p.text }}</span>
               </template>
             </span>
@@ -111,6 +109,7 @@
   <div v-show="activeTab === 'store'">
     <DockerStore
       :server-id="sid"
+      :containers="rows"
       hide-head
       @update:server-id="onStoreServerChange"
       @go-to-containers="activeTab = 'list'; onTabChange('list')"
@@ -122,9 +121,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, errMsg, type Server } from "../api";
+import { api, errMsg } from "../api";
 import PageHead from "../components/PageHead.vue";
+import ServerPicker from "../components/ServerPicker.vue";
 import DockerStore from "./DockerStore.vue";
+import { useServers } from "../composables/useServers";
+import { createRequestEpoch } from "../utils/requestEpoch";
 import { DOCKER_INSTALL_SCRIPT, DOCKER_LOG, DOCKER_START_SCRIPT, dockerProblemKind, runExecAndWait, tailInstallLog } from "../utils/installScripts";
 
 const route = useRoute();
@@ -157,13 +159,12 @@ interface DockerPort { HostIp: string; HostPort: string }
 interface Stats { ID: string; CPUPerc: string; MemUsage: string; MemPerc: string; NetIO: string; BlockIO: string; PIDs: string }
 interface Container { id: string; name: string; image: string; state: string; health: string; started_at: string; restart_count: number; ports?: Record<string, DockerPort[] | null>; stats?: Stats | null }
 interface Snapshot { collected_at: string; containers: Container[]; truncated: boolean; warnings: string[] }
-const servers = ref<Server[]>([]);
+const { servers, ready: serversReady } = useServers();
 const sid = ref("");
 const snapshot = ref<Snapshot | null>(null);
 const loading = ref(false);
 const error = ref("");
-let generation = 0;
-const listController = new AbortController();
+const requestEpoch = createRequestEpoch();
 let controller: AbortController | undefined;
 const rows = computed(() => snapshot.value?.containers ?? []);
 const warnings = computed(() => snapshot.value?.warnings ?? []);
@@ -335,7 +336,7 @@ function stateType(state: string): "success" | "danger" | "warning" | "info" {
 }
 function utc(value?: string): string { return value && !value.startsWith("0001-") ? new Date(value).toISOString().replace("T", " ").slice(0, 19) : "—"; }
 async function refresh() {
-  const seq = ++generation;
+  const request = requestEpoch.issue();
   controller?.abort(); controller = new AbortController();
   error.value = ""; snapshot.value = null;
   if (!sid.value) return;
@@ -344,24 +345,23 @@ async function refresh() {
     // Dedicated read-only endpoint; a 202 means the agent is still collecting.
     const res = await api.get<Snapshot>(`/servers/${encodeURIComponent(sid.value)}/docker`, { signal: controller.signal, timeout: 20000, validateStatus: s => (s >= 200 && s < 300) || s === 202 });
     if (res.status === 202) { error.value = "Agent 正在采集，请稍后刷新"; return; }
-    if (seq === generation) snapshot.value = res.data;
-  } catch (e) { if (seq === generation && !controller.signal.aborted) error.value = errMsg(e, "容器快照获取失败"); }
-  finally { if (seq === generation) loading.value = false; }
+    if (requestEpoch.isCurrent(request)) snapshot.value = res.data;
+  } catch (e) { if (requestEpoch.isCurrent(request) && !controller.signal.aborted) error.value = errMsg(e, "容器快照获取失败"); }
+  finally { if (requestEpoch.isCurrent(request)) loading.value = false; }
 }
-onMounted(async () => {
+onMounted(() => {
   if (route.params.id && typeof route.params.id === "string") {
     sid.value = route.params.id;
     void refresh();
   }
-  try {
-    const { data } = await api.get<{ items: Server[] }>("/servers", { signal: listController.signal, timeout: 15000 });
-    servers.value = data.items || [];
-    if (!sid.value) {
-      const first = servers.value.find(s => s.status === "online");
-      if (first) { sid.value = first.id; void refresh(); }
-    }
-  } catch (e) { if (!listController.signal.aborted) error.value = errMsg(e, "服务器列表加载失败"); }
 });
+
+// 共享服务器列表就绪后，未指定服务器时选中首台在线机器（仅发一次快照请求）。
+watch([servers, serversReady], ([list, ready]) => {
+  if (!ready || sid.value || !list.length) return;
+  const first = list.find(s => s.status === "online");
+  if (first) { sid.value = first.id; void refresh(); }
+}, { immediate: true });
 
 watch(() => route.params.id, (newId) => {
   if (newId && typeof newId === "string" && newId !== sid.value) {
@@ -370,7 +370,7 @@ watch(() => route.params.id, (newId) => {
   }
 });
 
-onUnmounted(() => { generation++; controller?.abort(); listController.abort(); });
+onUnmounted(() => { requestEpoch.invalidate(); controller?.abort(); });
 </script>
 <style scoped>
 .embedded-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }

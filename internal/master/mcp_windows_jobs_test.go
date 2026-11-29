@@ -10,12 +10,10 @@ import (
 )
 
 func TestWindowsJobIncrementalOutput(t *testing.T) {
-	if err := os.MkdirAll(windowsJobDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
 	id := uuid.NewString()
-	status := filepath.Join(windowsJobDir, id+".json")
-	logPath := filepath.Join(windowsJobDir, id+".log")
+	status := filepath.Join(dir, id+".json")
+	logPath := filepath.Join(dir, id+".log")
 	t.Cleanup(func() { _ = os.Remove(status); _ = os.Remove(logPath) })
 	if err := os.WriteFile(status, []byte("null"), 0600); err != nil {
 		t.Fatal(err)
@@ -23,7 +21,7 @@ func TestWindowsJobIncrementalOutput(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("first\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res := checkWindowsMCPJob("windows."+id, 0, 1024)
+	res := checkWindowsMCPJob(dir, "windows."+id, 0, 1024)
 	if res["state"] != "running" || res["output"] != "first\n" {
 		t.Fatalf("running log missing: %v", res)
 	}
@@ -31,7 +29,7 @@ func TestWindowsJobIncrementalOutput(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("first\nsecond\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res = checkWindowsMCPJob("windows."+id, offset, 1024)
+	res = checkWindowsMCPJob(dir, "windows."+id, offset, 1024)
 	if res["output"] != "second\n" || res["state"] != "running" {
 		t.Fatalf("incremental log missing: %v", res)
 	}
@@ -42,7 +40,7 @@ func TestWindowsJobIncrementalOutput(t *testing.T) {
 	if err := os.WriteFile(status, result, 0600); err != nil {
 		t.Fatal(err)
 	}
-	res = checkWindowsMCPJob("windows."+id, 0, 1024)
+	res = checkWindowsMCPJob(dir, "windows."+id, 0, 1024)
 	if res["state"] != "completed" || res["exit"] != 0 || res["output"] != "first\nsecond\n" {
 		t.Fatalf("completed log missing: %v", res)
 	}

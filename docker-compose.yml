@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile.master
       args:
         VERSION: "${VERSION:-dev}"
+    working_dir: /
     ports:
       - "8080:8080"
     environment:
@@ -12,9 +13,17 @@ services:
       # PUBLIC_BASE 显式公网基址：防 Host 头投毒拼出恶意升级 URL。
       # 单机直连可空；经反代/公网访问时请填，如 https://panel.example.com:8080
       PUBLIC_BASE: "${PUBLIC_BASE:-}"
+      # MCP 链接公网基址；为空时使用 PUBLIC_BASE + /api/v1/mcp。
+      MCP_PUBLIC_BASE: "${MCP_PUBLIC_BASE:-}"
       # 可信反代与 CORS：默认均空（不采信代理头、不开跨域），分离部署按需填。
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      # HTTPS 可选配置：TLS_ADDR 为空时关闭 TLS；证书路径须在容器内可读。
+      TLS_ADDR: "${TLS_ADDR:-}"
+      TLS_CERT: "${TLS_CERT:-}"
+      TLS_KEY: "${TLS_KEY:-}"
+      # Agent 版本漂移时自动升级（默认启用；设为 0/false 可关闭）。
+      AUTO_UPGRADE: "${AUTO_UPGRADE:-}"
     volumes:
       - ./data:/data
       # TLS 证书（可选）：挂载后加 --tls-addr :8443 --tls-cert/--tls-key 启用 HTTPS。

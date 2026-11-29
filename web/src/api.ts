@@ -3,8 +3,19 @@ import type { LiveMetrics, Server } from "./types";
 
 export const api = axios.create({ baseURL: "/api/v1" });
 
+// 隐私模式/禁用存储时 localStorage 访问可能抛异常，统一安全包装。
+function safeGetItem(key: string): string {
+  try { return localStorage.getItem(key) || ""; } catch { return ""; }
+}
+function safeSetItem(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch { /* ignore */ }
+}
+function safeRemoveItem(key: string): void {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+
 export function getToken(): string {
-  return localStorage.getItem("token") || "";
+  return safeGetItem("token");
 }
 
 // wsBase 终端 WS 基址：与页面同源，避免手拼 host 漂移。
@@ -93,15 +104,13 @@ api.interceptors.response.use(
     // 滑动续期：后端在 token 过半衰期时顺手换新，前端写回 localStorage。
     // 无操作则无新 token，4 小时后自然过期（前端 15s 轮询算活跃）。
     const fresh = r.headers?.["x-refresh-token"];
-    if (typeof fresh === "string" && fresh) {
-      try { localStorage.setItem("token", fresh); } catch { /* ignore */ }
-    }
+    if (typeof fresh === "string" && fresh) safeSetItem("token", fresh);
     return r;
   },
   (e) => {
     if (e.response?.status === 401 && location.pathname !== "/login") {
-      localStorage.removeItem("token");
-      sessionStorage.setItem("auth_expired", "1");
+      safeRemoveItem("token");
+      try { sessionStorage.setItem("auth_expired", "1"); } catch { /* ignore */ }
       location.href = "/login";
     } else if (!e.response) {
       // 离线/超时不断网：交由各页 try/catch 展示空状态，不全局跳转。

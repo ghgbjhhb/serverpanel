@@ -22,6 +22,11 @@ const TrafficBasis = "raw_all_interfaces_not_billing"
 const TrafficAttribution = "interval_end_day_UTC"
 const trafficCoverageGap = 5 * time.Minute
 
+// trafficBackfillBatch is the page size for restart backfill. Each page is
+// consumed in one transaction, so the fsync cost drops by ~500x and the live
+// metricsLoop can interleave between pages instead of starving on trafficMu.
+const trafficBackfillBatch = 500
+
 var trafficMu sync.Mutex // Serializes transactions in this single-master application.
 
 // Decimal strings avoid SQLite signed-int overflow and JS integer precision loss.
@@ -55,6 +60,11 @@ type TrafficCheckpoint struct {
 // with julianday() for correctness, but first seek a conservative two-day
 // window using the existing (server_id, created_at) index so restarts avoid
 // full-table scans. Any server with no checkpoint is backfilled from scratch.
+//
+// Each page is consumed inside a single transaction (one fsync per 500 rows).
+// trafficMu is only held for that page, so metricsLoop can insert live samples
+// between pages; those samples are then picked up by the next page's query and
+// de-duplicated by the checkpoint comparison in recordTrafficTx.
 func (a *App) InitTraffic() error {
 	if err := a.DB.AutoMigrate(&TrafficDay{}, &TrafficCheckpoint{}); err != nil {
 		return err
@@ -74,7 +84,7 @@ func (a *App) InitTraffic() error {
 		var lastID uint
 		for {
 			var rows []ServerMetric
-			q := a.DB.Where("server_id = ?", sid).Order("created_at ASC, id ASC").Limit(500)
+			q := a.DB.Where("server_id = ?", sid).Order("created_at ASC, id ASC").Limit(trafficBackfillBatch)
 			if hasCheckpoint {
 				// Dates are stored in local or UTC offsets. A full 48-hour
 				// safety margin never excludes samples newer than checkpoint.
@@ -90,15 +100,72 @@ func (a *App) InitTraffic() error {
 			if len(rows) == 0 {
 				break
 			}
-			for _, m := range rows {
-				if err := a.RecordTraffic(m.ServerID, m.NetworkRx, m.NetworkTx, m.CreatedAt); err != nil {
-					return fmt.Errorf("traffic backfill: %w", err)
-				}
+			if err := a.recordTrafficBatch(rows); err != nil {
+				return fmt.Errorf("traffic backfill: %w", err)
 			}
 			cursor, lastID = rows[len(rows)-1].CreatedAt, rows[len(rows)-1].ID
 		}
 	}
 	return nil
+}
+
+// recordTrafficBatch consumes one page of samples under a single mutex
+// acquisition, retry wrapper and transaction. Rows are ordered by
+// (created_at, id) by the caller; out-of-order or duplicate rows are dropped by
+// recordTrafficTx exactly as the single-sample path does.
+func (a *App) recordTrafficBatch(rows []ServerMetric) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	// Validate the whole page before touching the database so a bad row cannot
+	// roll back the rows already aggregated in this transaction.
+	for i := range rows {
+		m := &rows[i]
+		if m.ServerID == "" || len(m.ServerID) > 36 || m.CreatedAt.IsZero() ||
+			m.CreatedAt.Year() < 1970 || m.CreatedAt.Year() > 9999 {
+			return errors.New("invalid traffic sample")
+		}
+	}
+	dayCache := make(map[string]*TrafficDay)
+	prevCache := make(map[string]*trafficPrev)
+	trafficMu.Lock()
+	defer trafficMu.Unlock()
+	return retrySQLiteWrite(func() error {
+		// A retry after rollback must not reuse partially accumulated state.
+		clear(dayCache)
+		clear(prevCache)
+		return a.DB.Transaction(func(db *gorm.DB) error {
+			for i := range rows {
+				m := &rows[i]
+				entry := prevCache[m.ServerID]
+				if entry == nil {
+					entry = &trafficPrev{}
+					if err := db.Where("server_id = ?", m.ServerID).Take(&entry.cp).Error; err != nil {
+						if !errors.Is(err, gorm.ErrRecordNotFound) {
+							return err
+						}
+						entry.cp = TrafficCheckpoint{}
+					} else {
+						entry.has = true
+					}
+					prevCache[m.ServerID] = entry
+				}
+				if err := recordTrafficTx(db, &entry.cp, entry.has, dayCache, m.ServerID, m.NetworkRx, m.NetworkTx, m.CreatedAt); err != nil {
+					return err
+				}
+				// A nil error with no prior checkpoint can only mean the sample was
+				// applied (a duplicate requires hasPrev), so the checkpoint now exists.
+				entry.has = true
+			}
+			return nil
+		})
+	})
+}
+
+// trafficPrev is the per-server checkpoint state memoized for one batch.
+type trafficPrev struct {
+	cp  TrafficCheckpoint
+	has bool
 }
 
 // RecordTraffic consumes the same received-at sample stored in server_metrics.
@@ -119,63 +186,97 @@ func (a *App) RecordTraffic(serverID string, rx, tx uint64, at time.Time) error 
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			if hasPrev && !at.After(prev.At) {
-				return nil
-			} // duplicate/out-of-order sample
-			day := TrafficDay{ServerID: serverID, Day: at.Format("2006-01-02"), RX: "0", TX: "0", FirstSample: at}
-			err = db.Where("server_id = ? AND day = ?", serverID, day.Day).Take(&day).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-			day.Samples++
-			day.LastSample = at
-			if hasPrev {
-				prx, err := strconv.ParseUint(prev.RX, 10, 64)
-				if err != nil {
-					return err
-				}
-				ptx, err := strconv.ParseUint(prev.TX, 10, 64)
-				if err != nil {
-					return err
-				}
-				var drx, dtx uint64
-				reset := rx < prx || tx < ptx
-				if rx >= prx {
-					drx = rx - prx
-				}
-				if tx >= ptx {
-					dtx = tx - ptx
-				}
-				if reset {
-					day.Resets++
-				}
-				if day.RX, err = trafficAdd(day.RX, strconv.FormatUint(drx, 10)); err != nil {
-					return err
-				}
-				if day.TX, err = trafficAdd(day.TX, strconv.FormatUint(dtx, 10)); err != nil {
-					return err
-				}
-				gap := at.Sub(prev.At)
-				boundary := prev.At.UTC().Format("2006-01-02") != day.Day
-				if boundary {
-					day.BoundaryIntervals++
-				}
-				if gap > trafficCoverageGap {
-					day.Gaps++
-				}
-				// Conservative coverage: only short, same-day, non-reset intervals.
-				// A large cumulative delta is retained, but does not imply continuous sampling.
-				if !reset && !boundary && gap <= trafficCoverageGap {
-					day.ObservedSeconds += gap.Seconds()
-				}
-			}
-			if err := db.Save(&day).Error; err != nil {
-				return err
-			}
-			next := TrafficCheckpoint{ServerID: serverID, RX: strconv.FormatUint(rx, 10), TX: strconv.FormatUint(tx, 10), At: at}
-			return db.Save(&next).Error
+			// A single sample needs no day memoization; nil keeps the exact
+			// original read-then-write behaviour on every retry attempt.
+			return recordTrafficTx(db, &prev, hasPrev, nil, serverID, rx, tx, at)
 		})
 	})
+}
+
+// recordTrafficTx applies one sample inside an existing transaction. Both
+// RecordTraffic and the batched backfill use it, so the day/checkpoint formulas
+// exist exactly once. prev may be nil when hasPrev is false.
+//
+// dayCache memoizes TrafficDay rows for the lifetime of one transaction; the
+// caller must clear it if the transaction is rolled back and retried.
+func recordTrafficTx(db *gorm.DB, prev *TrafficCheckpoint, hasPrev bool, dayCache map[string]*TrafficDay, serverID string, rx, tx uint64, at time.Time) error {
+	at = at.UTC()
+	if hasPrev && prev != nil && !at.After(prev.At) {
+		return nil // duplicate/out-of-order sample
+	}
+	dayKey := at.Format("2006-01-02")
+	day := TrafficDay{ServerID: serverID, Day: dayKey, RX: "0", TX: "0", FirstSample: at}
+	var cached *TrafficDay
+	if dayCache != nil {
+		cached = dayCache[serverID+"\x00"+dayKey]
+	}
+	if cached != nil {
+		// This transaction already read or created the row and holds the SQLite
+		// write lock, so the in-memory copy is authoritative.
+		day = *cached
+	} else {
+		err := db.Where("server_id = ? AND day = ?", serverID, dayKey).Take(&day).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	day.Samples++
+	day.LastSample = at
+	if hasPrev && prev != nil {
+		prx, err := strconv.ParseUint(prev.RX, 10, 64)
+		if err != nil {
+			return err
+		}
+		ptx, err := strconv.ParseUint(prev.TX, 10, 64)
+		if err != nil {
+			return err
+		}
+		var drx, dtx uint64
+		reset := rx < prx || tx < ptx
+		if rx >= prx {
+			drx = rx - prx
+		}
+		if tx >= ptx {
+			dtx = tx - ptx
+		}
+		if reset {
+			day.Resets++
+		}
+		if day.RX, err = trafficAdd(day.RX, strconv.FormatUint(drx, 10)); err != nil {
+			return err
+		}
+		if day.TX, err = trafficAdd(day.TX, strconv.FormatUint(dtx, 10)); err != nil {
+			return err
+		}
+		gap := at.Sub(prev.At)
+		boundary := prev.At.UTC().Format("2006-01-02") != day.Day
+		if boundary {
+			day.BoundaryIntervals++
+		}
+		if gap > trafficCoverageGap {
+			day.Gaps++
+		}
+		// Conservative coverage: only short, same-day, non-reset intervals.
+		// A large cumulative delta is retained, but does not imply continuous sampling.
+		if !reset && !boundary && gap <= trafficCoverageGap {
+			day.ObservedSeconds += gap.Seconds()
+		}
+	}
+	if err := db.Save(&day).Error; err != nil {
+		return err
+	}
+	if dayCache != nil {
+		snapshot := day
+		dayCache[serverID+"\x00"+dayKey] = &snapshot
+	}
+	if prev != nil {
+		prev.ServerID = serverID
+		prev.RX = strconv.FormatUint(rx, 10)
+		prev.TX = strconv.FormatUint(tx, 10)
+		prev.At = at
+	}
+	next := TrafficCheckpoint{ServerID: serverID, RX: strconv.FormatUint(rx, 10), TX: strconv.FormatUint(tx, 10), At: at}
+	return db.Save(&next).Error
 }
 
 func trafficAdd(a, b string) (string, error) {

@@ -2,6 +2,7 @@ package frp
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,12 +32,33 @@ type Proxy struct {
 
 type Module struct{ db *gorm.DB }
 
+// displayTokenMask 返回给前端的 frpc TOML 中 token 的占位符，避免泄漏服务端密钥。
+const displayTokenMask = "<FRPS_TOKEN>"
+
 func New(db *gorm.DB) modules.Module {
-	_ = db.AutoMigrate(&Proxy{})
+	if err := db.AutoMigrate(&Proxy{}); err != nil {
+		log.Printf("frp: automigrate failed: %v", err)
+	}
 	return &Module{db: db}
 }
 
 func (m *Module) Name() string { return "frp" }
+
+// PushServer 实现 modules.ServerSyncer：仅在面板配置了 frps 地址时重推。
+// 未配置时推出去的只是 127.0.0.1:7000 默认段，没装 frpc 的机器会凭空产生
+// "下发失败"红标，故此处与原 Master 同步逻辑保持一致直接跳过。
+func (m *Module) PushServer(serverID string) error {
+	addr, token := settingsAddr()
+	if addr == "" {
+		return nil
+	}
+	return PushAll(m.db, serverID, addr, token)
+}
+
+// DeleteServerData 实现 modules.ServerCleaner：在删除机器的事务内清理隧道映射。
+func (m *Module) DeleteServerData(tx *gorm.DB, serverID string) error {
+	return tx.Where("server_id = ?", serverID).Delete(&Proxy{}).Error
+}
 
 func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/frp")
@@ -62,7 +84,10 @@ func (m *Module) list(c *gin.Context) {
 	if sid := c.Query("server_id"); sid != "" {
 		q = q.Where("server_id = ?", sid)
 	}
-	q.Find(&rows)
+	if err := q.Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
 	c.JSON(200, gin.H{"items": rows})
 }
 
@@ -72,6 +97,12 @@ func (m *Module) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "local_port required"})
 		return
 	}
+	// server_id 必填：禁止未绑定机器的幽灵隧道绕过能力校验。
+	if strings.TrimSpace(in.ServerID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "server_id required"})
+		return
+	}
+	in.ServerID = strings.TrimSpace(in.ServerID)
 	// ID/Status 由服务端生成；ServerID 必须已存在（防跨机幽灵隧道）。
 	in.ID = 0
 	in.Status = "unknown"
@@ -97,7 +128,9 @@ func (m *Module) create(c *gin.Context) {
 		return
 	}
 	if in.ServerID != "" {
-		m.pushServer(in.ServerID)
+		if err := m.pushServer(in.ServerID); err != nil {
+			log.Printf("frp: push after create to %s failed: %v", in.ServerID, err)
+		}
 	}
 	c.JSON(200, in)
 }
@@ -133,7 +166,9 @@ func (m *Module) update(c *gin.Context) {
 		return
 	}
 	if oldSID != "" {
-		m.pushServer(oldSID)
+		if err := m.pushServer(oldSID); err != nil {
+			log.Printf("frp: push after update to %s failed: %v", oldSID, err)
+		}
 	}
 	c.JSON(200, p)
 }
@@ -149,7 +184,9 @@ func (m *Module) remove(c *gin.Context) {
 	}
 	m.db.Delete(&p)
 	if p.ServerID != "" {
-		m.pushServer(p.ServerID)
+		if err := m.pushServer(p.ServerID); err != nil {
+			log.Printf("frp: push after delete to %s failed: %v", p.ServerID, err)
+		}
 	}
 	c.JSON(200, gin.H{"ok": true})
 }
@@ -158,6 +195,9 @@ func (m *Module) check(c *gin.Context) {
 	var p Proxy
 	if err := m.db.First(&p, c.Param("id")).Error; err != nil {
 		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	if !modules.RequireServerCapability(c, p.ServerID, "frp.linux.v1") {
 		return
 	}
 	if p.PublicURL == "" {
@@ -185,16 +225,27 @@ func (m *Module) check(c *gin.Context) {
 }
 
 func (m *Module) pushOne(c *gin.Context) {
-	if !modules.RequireServerCapability(c, c.Param("serverID"), "frp.linux.v1") {
+	sid := c.Param("serverID")
+	if !modules.RequireServerCapability(c, sid, "frp.linux.v1") {
 		return
 	}
-	m.pushServer(c.Param("serverID"))
+	if err := m.pushServer(sid); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "push failed: " + err.Error()})
+		return
+	}
 	c.JSON(200, gin.H{"ok": true})
 }
 
 func (m *Module) toml(c *gin.Context) {
 	sid := c.Query("server_id")
+	if sid != "" && !modules.RequireServerCapability(c, sid, "frp.linux.v1") {
+		return
+	}
 	addr, token := settingsAddr()
+	// 前端预览只展示脱敏占位符，绝不把真实 frps token 回吐给浏览器。
+	if token != "" {
+		token = displayTokenMask
+	}
 	c.JSON(200, gin.H{"toml": m.renderFor(sid, addr, token), "server_id": sid})
 }
 
@@ -203,10 +254,14 @@ func (m *Module) installCmd(c *gin.Context) {
 	if q := c.Query("server"); q != "" {
 		addr = q
 	}
-	if q := c.Query("token"); q != "" {
-		token = q
+	// 不再允许 ?token= 覆盖真实服务端配置（原行为会把面板 token 暴露在 URL/日志中）。
+	if token != "" {
+		token = displayTokenMask
 	}
 	sid := c.Query("server_id")
+	if sid != "" && !modules.RequireServerCapability(c, sid, "frp.linux.v1") {
+		return
+	}
 	toml := m.renderFor(sid, addr, token)
 	c.JSON(200, gin.H{
 		"frpc_toml": toml,
@@ -214,9 +269,9 @@ func (m *Module) installCmd(c *gin.Context) {
 	})
 }
 
-func (m *Module) pushServer(serverID string) {
+func (m *Module) pushServer(serverID string) error {
 	addr, token := settingsAddr()
-	PushAll(m.db, serverID, addr, token)
+	return PushAll(m.db, serverID, addr, token)
 }
 
 func settingsAddr() (addr, token string) {
@@ -232,20 +287,28 @@ func (m *Module) renderFor(serverID, addr, token string) string {
 	if serverID != "" {
 		q = q.Where("server_id = ?", serverID)
 	}
-	q.Find(&rows)
+	if err := q.Find(&rows).Error; err != nil {
+		log.Printf("frp: load config for %q failed: %v", serverID, err)
+	}
 	return RenderTOML(addr, token, rows)
 }
 
 // PushAll renders frpc.toml for one Agent and sends it.
 // 空规则也下发（render 出仅含 server 段的 TOML），与 realm 的 ManagedServer
 // 停服语义对齐：清空全部映射时 Agent 不再残留旧隧道。
-func PushAll(db *gorm.DB, serverID, addr, token string) {
+func PushAll(db *gorm.DB, serverID, addr, token string) error {
 	if Sender == nil || db == nil || serverID == "" {
-		return
+		return nil
 	}
 	var rows []Proxy
-	db.Where("server_id = ?", serverID).Find(&rows)
-	_ = Sender(serverID, RenderTOML(addr, token, rows))
+	if err := db.Where("server_id = ?", serverID).Find(&rows).Error; err != nil {
+		return fmt.Errorf("load frp proxies: %w", err)
+	}
+	if err := Sender(serverID, RenderTOML(addr, token, rows)); err != nil {
+		log.Printf("frp: push to %s failed: %v", serverID, err)
+		return err
+	}
+	return nil
 }
 
 // RenderTOML builds frpc v2 TOML.

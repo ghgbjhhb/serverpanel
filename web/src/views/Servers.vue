@@ -78,8 +78,8 @@
       <el-table-column label="IP" min-width="150">
         <template #default="{ row }">
           <span class="nowrap ip-row">
-            {{ row.ipv4 || '—' }}
-            <el-button v-if="row.ipv4" link size="small" class="copybtn" title="复制 IP" @click.stop="copyIp(row.ipv4)">⎘</el-button>
+            {{ serverAddress(row) || '—' }}
+            <el-button v-if="serverAddress(row)" link size="small" class="copybtn" title="复制 IP" @click.stop="copyIp(serverAddress(row))">⎘</el-button>
           </span>
         </template>
       </el-table-column>
@@ -223,14 +223,13 @@
     </el-table>
   </el-dialog>
 
-  <!-- 行内重命名弹窗 -->
-  <el-dialog v-model="renShow" title="重命名" width="400px">
-    <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
-    <template #footer>
-      <el-button @click="renShow = false">取消</el-button>
-      <el-button type="primary" :loading="renBusy" @click="confirmRename">保存</el-button>
-    </template>
-  </el-dialog>
+  <!-- 行内重命名弹窗（与 Dashboard 共用同一组件） -->
+  <ServerRenameDialog
+    v-model:visible="renShow"
+    :server-id="renId"
+    :initial-name="renName"
+    @saved="onRenamed"
+  />
 
   <!-- 批量命令并发执行弹窗 (Fleet Batch Exec) -->
   <el-dialog
@@ -274,8 +273,8 @@
               <el-button link type="primary" size="small" @click="openSaveBookmarkDialog">
                 ⭐ 存为常用脚本
               </el-button>
-              <el-button v-if="customScripts.length" link size="small" @click="manageBookmarksShow = true">
-                管理自定义 ({{ customScripts.length }})
+              <el-button v-if="savedScripts.length" link size="small" @click="manageBookmarksShow = true">
+                管理自定义 ({{ savedScripts.length }})
               </el-button>
             </div>
           </div>
@@ -287,28 +286,16 @@
           style="width: 100%"
           @change="onBatchExecPresetChange"
         >
-          <el-option-group v-if="customScripts.length" label="⭐ 我的自定义常用脚本">
+          <el-option-group v-if="savedScripts.length" label="⭐ 我的自定义常用脚本">
             <el-option
-              v-for="cs in customScripts"
+              v-for="cs in savedScripts"
               :key="cs.id"
               :label="`⭐ ${cs.name}`"
               :value="cs.script"
             />
           </el-option-group>
-          <el-option-group label="📊 系统体检与资源分析">
-            <el-option label="常用综合体检 (系统内核 / 运行时间 / 磁盘分区 / 内存余量)" value="uname -a && echo '--- UPTIME ---' && uptime && echo '--- DISK ---' && df -h / && echo '--- MEMORY ---' && free -m" />
-            <el-option label="系统负载与高 CPU 消耗进程 Top 6" value="uptime && echo '--- TOP PROCESSES ---' && ps aux --sort=-%cpu | head -n 7" />
-            <el-option label="TCP BBR 拥塞控制与队列规则检查" value="sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc" />
-          </el-option-group>
-          <el-option-group label="🐳 Docker 容器运维">
-            <el-option label="Docker 容器运行清单与端口映射" value="docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'" />
-            <el-option label="清理未使用的 Docker 镜像、容器与构建缓存" value="docker system prune -f" />
-          </el-option-group>
-          <el-option-group label="🌐 网络诊断与出口测速">
-            <el-option label="三网公网出口 IPv4 探测与测速" value="curl -s4m 5 https://api.ipify.org && echo '' && curl -s4m 5 -o /dev/null -w '测速耗时: %{time_total}s 速度: %{speed_download}B/s\n' https://speed.hetzner.de/100MB.bin" />
-          </el-option-group>
-          <el-option-group label="🧹 垃圾清理与维护">
-            <el-option label="清理 apt/yum 软件包缓存与 3 天前日志" value="apt-get clean 2>/dev/null || yum clean all 2>/dev/null; journalctl --vacuum-time=3d 2>/dev/null; echo 'Cleanup done.'" />
+          <el-option-group v-for="g in PRESET_SCRIPT_GROUPS" :key="g.label" :label="g.label">
+            <el-option v-for="p in g.scripts" :key="p.name" :label="p.name" :value="p.script" />
           </el-option-group>
         </el-select>
       </el-form-item>
@@ -445,7 +432,7 @@
           >
             <span class="st-dot-tiny" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
             {{ s.name || s.hostname || s.id }}
-            <span class="srv-tag-ip muted mono">{{ s.ipv4 || '' }}</span>
+            <span class="srv-tag-ip muted mono">{{ serverAddress(s) }}</span>
           </el-tag>
         </div>
         <el-alert
@@ -620,10 +607,10 @@
 
   <!-- 管理自定义常用脚本弹窗 -->
   <el-dialog v-model="manageBookmarksShow" title="管理自定义常用脚本库" width="560px">
-    <div v-if="!customScripts.length" class="muted" style="text-align: center; padding: 24px 0;">
+    <div v-if="!savedScripts.length" class="muted" style="text-align: center; padding: 24px 0;">
       暂无自定义常用脚本，可在执行器中输入脚本后点击「⭐ 存为常用脚本」
     </div>
-    <el-table v-else :data="customScripts" size="small" max-height="350px">
+    <el-table v-else :data="savedScripts" size="small" max-height="350px">
       <el-table-column prop="name" label="脚本名称" min-width="140">
         <template #default="{ row }">
           <span style="font-weight: 600;">⭐ {{ row.name }}</span>
@@ -635,9 +622,9 @@
         </template>
       </el-table-column>
       <el-table-column label="操作" width="120" align="center">
-        <template #default="{ row, $index }">
+        <template #default="{ row }">
           <el-button link type="primary" size="small" @click="useCustomScript(row)">套用</el-button>
-          <el-button link type="danger" size="small" @click="deleteCustomScript($index)">删除</el-button>
+          <el-button link type="danger" size="small" @click="deleteCustomScript(row.id)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -661,10 +648,13 @@ import {
 } from "../api";
 import Meter from "../components/Meter.vue";
 import PageHead from "../components/PageHead.vue";
+import ServerRenameDialog from "../components/ServerRenameDialog.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServers } from "../composables/useServers";
 import { resolveSelectedServers, retainSelectedIds } from "../utils/serverSelection";
 import { isWindows, supportsTerminal } from "../utils/nodePlatform";
+import { serverAddress } from "../utils/serverAddress";
+import { PRESET_SCRIPT_GROUPS, useSavedScripts, type SavedScript } from "../utils/savedScripts";
 
 const router = useRouter();
 const { servers, refresh, failed } = useServers();
@@ -777,34 +767,9 @@ interface BatchExecNodeResult {
   expanded: boolean;
 }
 
-// 自定义常用脚本
-interface CustomScript {
-  id: string;
-  name: string;
-  script: string;
-}
-
-const customScripts = ref<CustomScript[]>([]);
+// 自定义常用脚本（读写 / 默认预置 / 增删均下沉到 utils/savedScripts）
+const { items: savedScripts, load: loadSavedScripts, add: addSavedScript, remove: removeSavedScript } = useSavedScripts();
 const manageBookmarksShow = ref(false);
-
-function loadCustomScripts() {
-  try {
-    const raw = localStorage.getItem("server_panel_custom_scripts");
-    if (raw) {
-      customScripts.value = JSON.parse(raw);
-    }
-  } catch (e) {
-    console.error("Failed to parse custom scripts", e);
-  }
-}
-
-function saveCustomScripts() {
-  try {
-    localStorage.setItem("server_panel_custom_scripts", JSON.stringify(customScripts.value));
-  } catch (e) {
-    console.error("Failed to save custom scripts", e);
-  }
-}
 
 async function openSaveBookmarkDialog() {
   const currentScript = batchExecScript.value.trim();
@@ -826,13 +791,7 @@ async function openSaveBookmarkDialog() {
     );
     const name = value.trim();
     if (!name) return;
-    const item: CustomScript = {
-      id: Date.now().toString(),
-      name,
-      script: currentScript,
-    };
-    customScripts.value.unshift(item);
-    saveCustomScripts();
+    const item = addSavedScript(name, currentScript);
     batchExecPreset.value = item.script;
     ElMessage.success(`已保存常用脚本「${name}」`);
   } catch {
@@ -840,18 +799,15 @@ async function openSaveBookmarkDialog() {
   }
 }
 
-function useCustomScript(row: CustomScript) {
+function useCustomScript(row: SavedScript) {
   batchExecPreset.value = row.script;
   batchExecScript.value = row.script;
   manageBookmarksShow.value = false;
   ElMessage.success(`已载入脚本「${row.name}」`);
 }
 
-function deleteCustomScript(index: number) {
-  const item = customScripts.value[index];
-  if (!item) return;
-  customScripts.value.splice(index, 1);
-  saveCustomScripts();
+function deleteCustomScript(id: string) {
+  if (!removeSavedScript(id)) return;
   ElMessage.success("已删除该常用脚本");
 }
 
@@ -921,7 +877,7 @@ async function runFleetBatchExec() {
     return {
       serverId: s.id,
       serverName: s.name || s.hostname || s.id,
-      serverIp: s.ipv4 || s.hostname || "",
+      serverIp: serverAddress(s) || s.hostname || "",
       status: isOnline ? "pending" : "offline",
       output: isOnline ? "" : "服务器当前离线，已自动跳过执行",
       expanded: true
@@ -1136,7 +1092,7 @@ async function generateBatchShare() {
         list.push({
           serverId: s.id,
           serverName: s.name || s.hostname || s.id,
-          serverIp: s.ipv4 || s.hostname || "",
+          serverIp: serverAddress(s) || s.hostname || "",
           status: s.status,
           exec_url: res.exec_url,
           info_url: res.info_url,
@@ -1412,11 +1368,10 @@ const nameHint = computed(() => {
   return `server-${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 });
 
-// 行内重命名
+// 行内重命名：弹窗与保存逻辑交由共享组件，这里只负责选中目标与刷新列表。
 const renShow = ref(false);
 const renId = ref("");
 const renName = ref("");
-const renBusy = ref(false);
 function cpuOf(s: Server) { return s.last_metrics?.cpu_usage ?? 0; }
 
 // 本地秒级时钟：ago() 是纯函数，只在依赖变化时重算；读 now 形成响应式依赖，
@@ -1438,7 +1393,7 @@ const shown = computed(() => {
     if (filt.value && s.status !== filt.value) return false;
     if (g && !(s.group || "").toLowerCase().includes(g)) return false;
     if (qq) {
-      const blob = `${s.name} ${s.ipv4} ${s.hostname} ${s.os}`.toLowerCase();
+      const blob = `${s.name} ${s.ipv4 || ''} ${s.ipv6 || ''} ${s.hostname} ${s.os}`.toLowerCase();
       if (!blob.includes(qq)) return false;
     }
     return true;
@@ -1459,7 +1414,8 @@ watch(pageSize, () => { currentPage.value = 1; });
 
 async function load() {
   loading.value = true;
-  try { await refresh(); }
+  // 手动刷新（添加/删除/改名/批量操作后）不受页面隐藏暂停影响，保证结果立即可见。
+  try { await refresh(true); }
   finally { loading.value = false; }
 }
 
@@ -1478,7 +1434,7 @@ async function confirmAdd() {
     newId.value = data.server?.id || "";
     showAdd.value = false;
     show.value = true;
-    load();
+    void load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "添加失败"));
   } finally {
@@ -1511,19 +1467,8 @@ function startRename(row: Server) {
   renShow.value = true;
 }
 
-async function confirmRename() {
-  const name = renName.value.trim();
-  if (!name) { ElMessage.warning("名称不能为空"); return; }
-  renBusy.value = true;
-  try {
-    await api.patch(`/servers/${renId.value}`, { name });
-    renShow.value = false;
-    load();
-  } catch (e: unknown) {
-    ElMessage.error(errMsg(e, "重命名失败"));
-  } finally {
-    renBusy.value = false;
-  }
+async function onRenamed() {
+  await load();
 }
 
 function enter() {
@@ -1533,7 +1478,7 @@ function enter() {
 }
 
 onMounted(load);
-onMounted(loadCustomScripts);
+onMounted(loadSavedScripts);
 onMounted(async () => {
   try {
     const { data } = await api.get("/version");

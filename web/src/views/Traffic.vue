@@ -131,7 +131,7 @@
               <span class="st-dot" :class="row.status === 'online' ? 'ok' : 'bad'"></span>
               <div class="server-names">
                 <span class="s-name">{{ row.name }}</span>
-                <span class="s-ip muted mono">{{ row.ipv4 || row.hostname || row.id.slice(0, 8) }}</span>
+                <span class="s-ip muted mono">{{ serverAddress(row) || row.hostname || row.id.slice(0, 8) }}</span>
               </div>
             </div>
           </template>
@@ -220,26 +220,7 @@
       <div class="filter-left">
         <div class="filter-item">
           <span class="filter-label">目标服务器</span>
-          <el-select
-            v-model="sid"
-            placeholder="请选择服务器"
-            filterable
-            style="width: 240px"
-            @change="loadDetail"
-          >
-            <el-option
-              v-for="s in servers"
-              :key="s.id"
-              :label="s.name || s.hostname || s.id"
-              :value="s.id"
-            >
-              <div class="srv-opt">
-                <span class="st-dot-mini" :class="s.status === 'online' ? 'ok' : 'bad'"></span>
-                <span>{{ s.name || s.hostname }}</span>
-                <span class="opt-ip muted mono">{{ s.ipv4 || '' }}</span>
-              </div>
-            </el-option>
-          </el-select>
+          <ServerPicker v-model="sid" placeholder="请选择服务器" width="240px" @change="loadDetail" />
         </div>
 
         <div class="filter-item">
@@ -600,13 +581,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
-import "echarts/theme/v5";
-import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
+import * as echarts from "echarts/core";
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart2, Calendar, Clock,
   HardDrive, Layers, RefreshCw, Server, TrendingUp, Zap
@@ -614,8 +594,11 @@ import {
 import { api, errMsg, fmtBytes } from "../api";
 import PageHead from "../components/PageHead.vue";
 import BandwidthTrend from "../components/BandwidthTrend.vue";
+import ServerPicker from "../components/ServerPicker.vue";
 import { escapeHTML } from "../utils/escapeHTML";
+import { serverAddress } from "../utils/serverAddress";
 import { useServers } from "../composables/useServers";
+import { useECharts } from "../composables/useECharts";
 
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, CanvasRenderer]);
 
@@ -677,7 +660,6 @@ interface TrafficSummaryResponse {
 }
 
 const route = useRoute();
-const router = useRouter();
 const { servers } = useServers();
 
 // 模式：overview (全网总览) vs detail (单机深度分析)
@@ -701,13 +683,11 @@ const hourly = ref<Hourly | null>(null);
 const loading = ref(false);
 const error = ref("");
 
-// DOM 与 ECharts 实例引用
-const overviewChartRef = ref<HTMLDivElement>();
-const detailChartRef = ref<HTMLDivElement>();
-let overviewChart: echarts.ECharts | null = null;
-let detailChart: echarts.ECharts | null = null;
-let roOverview: ResizeObserver | null = null;
-let roDetail: ResizeObserver | null = null;
+// DOM 与 ECharts 实例引用（实例管理由 useECharts 统一负责）
+const overviewChartRef = ref<HTMLElement>();
+const detailChartRef = ref<HTMLElement>();
+const overviewChart = useECharts(overviewChartRef);
+const detailChart = useECharts(detailChartRef);
 let controller: AbortController | undefined;
 let generation = 0;
 
@@ -733,6 +713,7 @@ const overviewServers = computed(() => {
       name: s.name || s.hostname || s.id,
       hostname: s.hostname,
       ipv4: s.ipv4,
+      ipv6: s.ipv6,
       status: s.status,
       todayRx,
       todayTx,
@@ -809,6 +790,7 @@ const filteredOverviewServers = computed(() => {
   return overviewServers.value.filter(s =>
     s.name.toLowerCase().includes(q) ||
     (s.ipv4 && s.ipv4.toLowerCase().includes(q)) ||
+    (s.ipv6 && s.ipv6.toLowerCase().includes(q)) ||
     (s.hostname && s.hostname.toLowerCase().includes(q))
   );
 });
@@ -1037,26 +1019,16 @@ async function loadDetail() {
 }
 
 // ==================== 图表绘制 ====================
-function ensureOverviewChart(): boolean {
-  if (!overviewChartRef.value) return false;
-  if (!overviewChart || overviewChart.getDom() !== overviewChartRef.value) {
-    overviewChart?.dispose();
-    overviewChart = echarts.init(overviewChartRef.value, "v5");
-    overviewChart.on("click", (params) => {
+function renderOverviewChart() {
+  const chart = overviewChart.ensure();
+  if (!chart) return;
+  if (!(chart as any).__trafficClickBound) {
+    (chart as any).__trafficClickBound = true;
+    chart.on("click", (params) => {
       const srv = overviewServers.value.find(s => s.name === params.name);
       if (srv) switchToDetail(srv.id);
     });
-    roOverview?.disconnect();
-    if (typeof ResizeObserver !== "undefined") {
-      roOverview = new ResizeObserver(() => overviewChart?.resize());
-      roOverview.observe(overviewChartRef.value);
-    }
   }
-  return true;
-}
-
-function renderOverviewChart() {
-  if (!ensureOverviewChart() || !overviewChart) return;
   const dark = isDark();
 
   // 排序前 15 台机器展示在图表中
@@ -1150,22 +1122,8 @@ function renderOverviewChart() {
   }, true);
 }
 
-function ensureDetailChart(): boolean {
-  if (!detailChartRef.value) return false;
-  if (!detailChart || detailChart.getDom() !== detailChartRef.value) {
-    detailChart?.dispose();
-    detailChart = echarts.init(detailChartRef.value, "v5");
-    roDetail?.disconnect();
-    if (typeof ResizeObserver !== "undefined") {
-      roDetail = new ResizeObserver(() => detailChart?.resize());
-      roDetail.observe(detailChartRef.value);
-    }
-  }
-  return true;
-}
-
 function renderDetailChart() {
-  if (!ensureDetailChart() || !detailChart) return;
+  if (!detailChart.ensure()) return;
   const dark = isDark();
 
   let labels: string[] = [];
@@ -1278,20 +1236,6 @@ function renderDetailChart() {
   }, true);
 }
 
-function handleResize() {
-  overviewChart?.resize();
-  detailChart?.resize();
-}
-
-// 自动响应路由变化
-watch(() => route.params.id, (newId) => {
-  if (newId) {
-    sid.value = String(newId);
-    viewMode.value = "detail";
-    loadDetail();
-  }
-});
-
 // 首帧如果没有 sid，但 servers 加载出来了，赋默认值
 watch(servers, () => {
   if (!sid.value && servers.value.length) {
@@ -1303,7 +1247,6 @@ watch(servers, () => {
 }, { immediate: true });
 
 onMounted(() => {
-  window.addEventListener("resize", handleResize);
   if (viewMode.value === "overview") {
     loadOverview();
   } else if (sid.value) {
@@ -1314,15 +1257,6 @@ onMounted(() => {
 onUnmounted(() => {
   generation++;
   controller?.abort();
-  window.removeEventListener("resize", handleResize);
-  roOverview?.disconnect();
-  roOverview = null;
-  roDetail?.disconnect();
-  roDetail = null;
-  overviewChart?.dispose();
-  overviewChart = null;
-  detailChart?.dispose();
-  detailChart = null;
 });
 </script>
 

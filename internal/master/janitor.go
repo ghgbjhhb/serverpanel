@@ -30,25 +30,41 @@ func (a *App) janitorOnce() {
 		}
 	}
 	if a.Cfg.AuditKeep > 0 {
-		a.DB.Where("created_at < ?", now.Add(-a.Cfg.AuditKeep)).Delete(&AuditLog{})
+		if err := retrySQLiteWrite(func() error {
+			return a.DB.Where("created_at < ?", now.Add(-a.Cfg.AuditKeep)).Delete(&AuditLog{}).Error
+		}); err != nil {
+			logHub("janitor audit retention: " + err.Error())
+		}
 	}
 	// 降采样 24 小时 ~ 7 天的历史探针数据：10 分钟仅保留 1 条代表采样点，97% 冗余秒级数据瘦身
 	cut24h := now.Add(-24 * time.Hour)
 	cut7d := now.Add(-7 * 24 * time.Hour)
-	a.DB.Exec(`
-		DELETE FROM network_probe_samples
-		WHERE sampled_at < ? AND sampled_at >= ?
-		  AND id NOT IN (
-		    SELECT MIN(id)
-		    FROM network_probe_samples
-		    WHERE sampled_at < ? AND sampled_at >= ?
-		    GROUP BY server_id, carrier, CAST(strftime('%s', sampled_at) AS INTEGER) / 600
-		  )
-	`, cut24h, cut7d, cut24h, cut7d)
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Exec(`
+			DELETE FROM network_probe_samples
+			WHERE sampled_at < ? AND sampled_at >= ?
+			  AND id NOT IN (
+			    SELECT MIN(id)
+			    FROM network_probe_samples
+			    WHERE sampled_at < ? AND sampled_at >= ?
+			    GROUP BY server_id, carrier, CAST(strftime('%s', sampled_at) AS INTEGER) / 600
+			  )
+		`, cut24h, cut7d, cut24h, cut7d).Error
+	}); err != nil {
+		logHub("janitor probe downsampling: " + err.Error())
+	}
 	// 清理 7 天前的三网探针采样（最长仅支持 7 天视图），防止数据无限膨胀拖慢查询
-	a.DB.Where("sampled_at < ?", cut7d).Delete(&NetworkProbeSample{})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Where("sampled_at < ?", cut7d).Delete(&NetworkProbeSample{}).Error
+	}); err != nil {
+		logHub("janitor probe retention: " + err.Error())
+	}
 	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
-	a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Where("status = ? AND resolved_at < ?", "resolved", now.Add(-90*24*time.Hour)).Delete(&AlertEvent{}).Error
+	}); err != nil {
+		logHub("janitor alert retention: " + err.Error())
+	}
 	// share 临时链接：过期/撤销 30 天后清行（活跃期内即使过期也保留供审计回溯）。
 	a.janitorShareLinks()
 	// MCP 传输状态回收：内存 map 已结束条目 + 磁盘断点记录。
@@ -74,7 +90,11 @@ func (a *App) janitorOnce() {
 			sid = sid[:i]
 		}
 		if !live[sid] {
-			a.DB.Delete(&AlertStreak{}, "key = ?", st.Key)
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Delete(&AlertStreak{}, "key = ?", st.Key).Error
+			}); err != nil {
+				logHub("janitor alert streak cleanup: " + err.Error())
+			}
 		}
 	}
 	var online []Server
@@ -97,18 +117,26 @@ func (a *App) janitorOnce() {
 	if len(newlyOffline) >= 3 {
 		// 告警雪崩抑制：单周期 ≥3 台机器同时失联，聚合为 1 条集群告警，阻止多渠道消息风暴轰炸
 		for _, sid := range newlyOffline {
-			a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline")
+			if err := retrySQLiteWrite(func() error { return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error }); err != nil {
+				logHub("janitor offline status update: " + err.Error())
+				}
 			ev := AlertEvent{ServerID: sid, Kind: "offline", Message: "Agent 离线 (雪崩合并抑制推送)", Status: "firing", CreatedAt: now}
-			_ = a.DB.Create(&ev).Error
+			if err := retrySQLiteWrite(func() error { return a.DB.Create(&ev).Error }); err != nil {
+				logHub("janitor avalanche offline alert create: " + err.Error())
+				}
 		}
 		clusterMsg := fmt.Sprintf("检测到 %d 台服务器同时离线: %s，疑似机房中断或主控网络波动", len(newlyOffline), strings.Join(newlyOffline, ", "))
 		clusterEv := AlertEvent{ServerID: "cluster", Kind: "avalanche_offline", Message: clusterMsg, Status: "firing", CreatedAt: now}
-		if err := a.DB.Create(&clusterEv).Error; err == nil {
+		if err := retrySQLiteWrite(func() error { return a.DB.Create(&clusterEv).Error }); err == nil {
 			go a.webhook(clusterEv)
+			} else {
+				logHub("janitor avalanche alert create: " + err.Error())
 		}
 	} else if len(newlyOffline) > 0 {
 		for _, sid := range newlyOffline {
-			a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline")
+			if err := retrySQLiteWrite(func() error { return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error }); err != nil {
+				logHub("janitor offline status update: " + err.Error())
+				}
 			a.fireAlert(sid, "offline", "Agent 离线", 0)
 		}
 	} else {

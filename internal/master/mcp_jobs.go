@@ -82,7 +82,7 @@ func alignUTF8Window(raw string, startOffset int64, hasMore bool) (string, int64
 
 func (a *App) readMCPJob(ctx context.Context, jobID string, offset int64, maxBytes int) gin.H {
 	if strings.HasPrefix(jobID, "windows.") {
-		return checkWindowsMCPJob(jobID, offset, maxBytes)
+		return a.checkWindowsMCPJob(jobID, offset, maxBytes)
 	}
 	if strings.HasPrefix(jobID, "transfer.") {
 		return a.mcpTransferStatus(strings.TrimPrefix(jobID, "transfer."))

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,6 +17,10 @@ import (
 // Agent 长连接（/ws/agent）仍用 X-Agent-Token 头 + 长效凭证（服务密钥语义）。
 
 const wsTicketTTL = 60 * time.Second
+
+// wsTicketMaxEntries 存储硬上限。ticket 虽 60 秒过期，但每个 key 64 字节且
+// 只按过期清理，签发速率足够高时仍能短暂堆到很大；到上限时驱逐最早过期项。
+const wsTicketMaxEntries = 10000
 
 type wsTicket struct {
 	UID          uint
@@ -46,6 +51,22 @@ func issueWSTicket(uid uint, uname string, ver uint, serverID, purpose string) (
 			delete(wsTicketStore.m, k)
 		}
 	}
+	// 硬上限：过期清理不够时驱逐最早过期的条目（TTL 相同，等价最旧签发）。
+	// 被驱逐的 ticket 视同过期，消费端统一按 401 处理，语义不变。
+	// 一次驱逐到 9/10 水位，避免满载后每次签发都做一次全量排序。
+	if len(wsTicketStore.m) >= wsTicketMaxEntries {
+		target := wsTicketMaxEntries * 9 / 10
+		keys := make([]string, 0, len(wsTicketStore.m))
+		for k := range wsTicketStore.m {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			return wsTicketStore.m[keys[i]].Exp.Before(wsTicketStore.m[keys[j]].Exp)
+		})
+		for _, k := range keys[:len(keys)-target] {
+			delete(wsTicketStore.m, k)
+		}
+	}
 	wsTicketStore.m[raw] = wsTicket{UID: uid, Uname: uname, TokenVersion: ver, ServerID: serverID, Purpose: purpose, Exp: now.Add(wsTicketTTL)}
 	return raw, nil
 }
@@ -69,10 +90,18 @@ func (a *App) handleWSTicket(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "server not found"})
 		return
 	}
-	uid, _ := c.Get("uid")
-	uname, _ := c.Get("uname")
-	ver, _ := c.Get("token_version")
-	tk, err := issueWSTicket(uid.(uint), uname.(string), ver.(uint), in.ServerID, in.Purpose)
+	// 安全断言：路由装配变更/中间件顺序异常时宁可 401，也不要 panic。
+	uidRaw, _ := c.Get("uid")
+	unameRaw, _ := c.Get("uname")
+	verRaw, _ := c.Get("token_version")
+	uid, ok := uidRaw.(uint)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing identity"})
+		return
+	}
+	uname, _ := unameRaw.(string)
+	ver, _ := verRaw.(uint)
+	tk, err := issueWSTicket(uid, uname, ver, in.ServerID, in.Purpose)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "ticket generation failed"})
 		return

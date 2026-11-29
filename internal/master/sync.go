@@ -3,24 +3,25 @@ package master
 import (
 	"time"
 
-	"github.com/example/server-panel/internal/modules/firewall"
-	"github.com/example/server-panel/internal/modules/frp"
-	"github.com/example/server-panel/internal/modules/realm"
-	"github.com/example/server-panel/internal/modules/watchlist"
+	"github.com/example/server-panel/internal/modules"
 	"github.com/example/server-panel/internal/proto"
 )
 
-// pushAgentConfig re-applies firewall/realm/frp/watchlist after Agent (re)connects.
-// frp 仅在面板已配置 frps 地址时随注册重推：未配置时推出去的只是
-// 127.0.0.1:7000 默认段，没装 frpc 的机器会凭空产生"下发失败"红标。
+// pushAgentConfig re-applies module config after Agent (re)connects.
+// Each module implements modules.ServerSyncer; frp itself skips pushing when
+// no frps address is configured (default 127.0.0.1:7000 would produce false
+// "push failed" markers on machines without frpc).
 func (a *App) pushAgentConfig(serverID string) {
-	firewall.PushAll(a.DB, serverID)
-	realm.PushAll(a.DB, serverID)
-	cfg := a.loadSettings()
-	if cfg.FrpsAddr != "" {
-		frp.PushAll(a.DB, serverID, cfg.FrpsAddr, cfg.FrpsToken)
+	for _, m := range modules.All() {
+		syncer, ok := m.(modules.ServerSyncer)
+		if !ok {
+			continue
+		}
+		if err := syncer.PushServer(serverID); err != nil {
+			logHub("module " + m.Name() + " sync " + serverID + ": " + err.Error())
+		}
 	}
-	watchlist.PushAll(a.DB, serverID)
+	cfg := a.loadSettings()
 	a.pushNetworkProbeConfig(serverID, cfg)
 }
 

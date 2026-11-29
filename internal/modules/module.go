@@ -4,8 +4,10 @@ package modules
 
 import (
 	"net/http"
+	"sort"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // CheckServerCapability is supplied by Master and must allow supported offline
@@ -35,6 +37,18 @@ type Module interface {
 	RegisterRoutes(rg *gin.RouterGroup)
 }
 
+// ServerSyncer 是可选生命周期接口：Agent（重）连接后把该模块的配置推送给机器。
+// 未实现该接口的模块不会被 Master 的 pushAgentConfig 调用。
+type ServerSyncer interface {
+	PushServer(serverID string) error
+}
+
+// ServerCleaner 是可选生命周期接口：删除机器时在同一事务内清理模块自己的数据。
+// 未实现该接口的模块不参与删除清理。
+type ServerCleaner interface {
+	DeleteServerData(tx *gorm.DB, serverID string) error
+}
+
 var registry = map[string]Module{}
 
 // Register adds a module (idempotent: same name replaces, keeps tests safe).
@@ -42,12 +56,13 @@ func Register(m Module) {
 	registry[m.Name()] = m
 }
 
-// All returns registered modules.
+// All returns registered modules, sorted by name for deterministic behavior.
 func All() []Module {
 	out := make([]Module, 0, len(registry))
 	for _, m := range registry {
 		out = append(out, m)
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
 	return out
 }
 

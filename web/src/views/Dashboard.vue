@@ -154,8 +154,8 @@
 
         <!-- IP 与备注 -->
         <div class="meta-row">
-          <span class="ip-tag mono" @click.stop="copyIp(s.ipv4 || s.hostname || '')" title="点击复制 IP">
-            {{ s.ipv4 || s.hostname || '—' }}
+          <span class="ip-tag mono" @click.stop="copyIp(serverAddress(s) || s.hostname || '')" title="点击复制 IP">
+            {{ serverAddress(s) || s.hostname || '—' }}
           </span>
           <span v-if="s.group" class="group-tag">{{ s.group }}</span>
         </div>
@@ -279,7 +279,7 @@
               <span v-if="firingIds.has(row.id)" class="badge-alert-mini">告警</span>
             </div>
             <div class="table-ip mono">
-              {{ row.ipv4 || row.hostname || '—' }}
+              {{ serverAddress(row) || row.hostname || '—' }}
               <span v-if="row.note" class="table-note-mini">· {{ row.note }}</span>
             </div>
           </div>
@@ -399,7 +399,7 @@
       <div v-show="!attentionCollapsed" class="card list" style="margin-top:8px">
         <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
           <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
-          <span class="name">{{ s.name }}<span class="muted"> · {{ s.ipv4 || s.hostname || '—' }}</span></span>
+          <span class="name">{{ s.name }}<span class="muted"> · {{ serverAddress(s) || s.hostname || '—' }}</span></span>
           <span class="muted why">{{ whyOf(s) }}</span>
           <span class="go">处理 ›</span>
         </div>
@@ -407,14 +407,13 @@
     </el-collapse-transition>
   </div>
 
-  <!-- 重命名弹窗 -->
-  <el-dialog v-model="renShow" title="重命名服务器" width="400px">
-    <el-input v-model="renName" maxlength="60" show-word-limit placeholder="服务器名称" @keyup.enter="confirmRename" />
-    <template #footer>
-      <el-button @click="renShow = false">取消</el-button>
-      <el-button type="primary" :loading="renBusy" @click="confirmRename">保存</el-button>
-    </template>
-  </el-dialog>
+  <!-- 重命名弹窗（复用公共组件，组件内部完成保存） -->
+  <ServerRenameDialog
+    v-model:visible="renShow"
+    :server-id="renId"
+    :initial-name="renName"
+    @saved="onRenamed"
+  />
 
   <!-- 备注弹窗 -->
   <el-dialog v-model="noteShow" title="修改服务器备注" width="440px">
@@ -427,7 +426,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import {
@@ -442,8 +441,11 @@ import type { ProbeSummary } from "../types";
 import PageHead from "../components/PageHead.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import RingGauge from "../components/RingGauge.vue";
+import ServerRenameDialog from "../components/ServerRenameDialog.vue";
 import { useServers } from "../composables/useServers";
+import { usePolling } from "../composables/usePolling";
 import { loadSharedAlerts } from "../composables/sharedAlerts";
+import { serverAddress } from "../utils/serverAddress";
 
 const router = useRouter();
 const { servers, refresh, failed, ready: serversReady } = useServers();
@@ -468,8 +470,6 @@ const sortBy = ref("default");
 
 // 秒级时钟推进心跳
 const now = ref(Date.now());
-let clock = 0;
-let t1 = 0;
 function agoTs(s: string) {
   void now.value;
   return ago(s);
@@ -631,6 +631,7 @@ const shownServers = computed(() => {
       (s) =>
         (s.name || s.hostname || s.id).toLowerCase().includes(q) ||
         (s.ipv4 || "").toLowerCase().includes(q) ||
+        (s.ipv6 || "").toLowerCase().includes(q) ||
         (s.note || "").toLowerCase().includes(q)
     );
   }
@@ -687,18 +688,17 @@ async function copyIp(ip: string) {
 async function handleRefresh() {
   refreshing.value = true;
   try {
-    await refresh();
+    await refresh(true);
     await loadSide();
   } finally {
     refreshing.value = false;
   }
 }
 
-// 重命名
+// 重命名（保存逻辑由 ServerRenameDialog 完成）
 const renShow = ref(false);
 const renId = ref("");
 const renName = ref("");
-const renBusy = ref(false);
 
 function startRename(s: Srv) {
   renId.value = s.id;
@@ -706,23 +706,8 @@ function startRename(s: Srv) {
   renShow.value = true;
 }
 
-async function confirmRename() {
-  const name = renName.value.trim();
-  if (!name) {
-    ElMessage.warning("名称不能为空");
-    return;
-  }
-  renBusy.value = true;
-  try {
-    await api.patch(`/servers/${renId.value}`, { name });
-    renShow.value = false;
-    await refresh();
-    ElMessage.success("名称已修改");
-  } catch (e: unknown) {
-    ElMessage.error(errMsg(e, "重命名失败"));
-  } finally {
-    renBusy.value = false;
-  }
+async function onRenamed() {
+  await refresh();
 }
 
 // 备注
@@ -788,24 +773,9 @@ async function loadSide() {
   }
 }
 
-function onVis() {
-  if (!document.hidden) void loadSide();
-}
-
-onMounted(() => {
-  void loadSide();
-  t1 = window.setInterval(loadSide, 30000);
-  clock = window.setInterval(() => {
-    now.value = Date.now();
-  }, 10000);
-  document.addEventListener("visibilitychange", onVis);
-});
-
-onUnmounted(() => {
-  window.clearInterval(t1);
-  window.clearInterval(clock);
-  document.removeEventListener("visibilitychange", onVis);
-});
+// 页面可见时立即补一次侧栏数据，间隔轮询由 usePolling 统一管理（含可见性暂停与卸载清理）。
+usePolling(loadSide, 30000);
+usePolling(() => { now.value = Date.now(); }, 10000);
 </script>
 
 <style scoped>

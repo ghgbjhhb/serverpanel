@@ -10,7 +10,7 @@
         <strong class="server-title">{{ s?.name || s?.hostname || id }}</strong>
         <span v-if="s" class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
         <span v-if="s && s.status !== 'online'" class="muted">{{ ago(s.last_heartbeat) }}</span>
-        <span v-if="s" class="server-ip mono">{{ s.ipv4 || s.hostname || s.id }}</span>
+        <span v-if="s" class="server-ip mono">{{ serverAddress(s) || s.hostname || s.id }}</span>
       </div>
       <div class="head-right">
         <el-select :model-value="id" size="small" style="width:200px" filterable placeholder="切换机器" @change="switchTo">
@@ -45,8 +45,11 @@ import { ago } from "../api";
 import { useServer, useServers } from "../composables/useServers";
 import StatusBanner from "../components/StatusBanner.vue";
 import { isWindows, supportsEventLog, supportsTerminal } from "../utils/nodePlatform";
+import { serverAddress } from "../utils/serverAddress";
 const route = useRoute();
 const router = useRouter();
+// 数据来自 composables/useServers 的共享缓存：useServer 按 serverID 复用同一份请求与 15s 定时器，
+// useServers 复用全局列表缓存，所以这里（含各子页）不会各自重复拉 /servers。
 const { server: s } = useServer(() => route.params.id as string);
 const { servers: all } = useServers();
 const id = computed(() => route.params.id as string);

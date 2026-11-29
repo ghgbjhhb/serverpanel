@@ -67,21 +67,24 @@ func (h *Hub) reap() {
 
 // reapThrottled 按后台回收间隔节流：两次主动回收至少间隔 reapEvery，
 // 高频 poll 不再每次全表扫描；过期槽由后台 reapLoop 兜底。
+// 检查时间、清理、更新时间在同一把 pendMu 内完成，避免并发 TOCTOU 重复扫全表。
 func (h *Hub) reapThrottled() {
 	_, every := h.pendingLimit()
 	if every <= 0 {
 		every = time.Minute
 	}
 	h.pendMu.Lock()
-	since := time.Since(h.lastReap)
-	h.pendMu.Unlock()
-	if since < every {
+	defer h.pendMu.Unlock()
+	if time.Since(h.lastReap) < every {
 		return
 	}
-	h.reap()
-	h.pendMu.Lock()
+	ttl := h.pendingTTL()
+	for k, v := range h.pending {
+		if time.Since(v.at) > ttl {
+			delete(h.pending, k)
+		}
+	}
 	h.lastReap = time.Now()
-	h.pendMu.Unlock()
 }
 
 // pendingTTL 回执槽保留时长（App 未装配 Hub 时用默认 10 分钟，兼容单测）。

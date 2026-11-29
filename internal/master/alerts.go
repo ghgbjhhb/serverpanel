@@ -243,9 +243,11 @@ func (a *App) fireAlertSub(serverID, kind, sub, msg string, value float64) {
 		return
 	}
 	ev = AlertEvent{ServerID: serverID, Kind: kind, Sub: sub, Message: msg, Value: value, Status: "firing", CreatedAt: time.Now()}
-	if err := a.DB.Create(&ev).Error; err == nil {
-		go a.webhook(ev)
+	if err := retrySQLiteWrite(func() error { return a.DB.Create(&ev).Error }); err != nil {
+		logHub("alert persist fail: " + err.Error())
+		return
 	}
+	go a.webhook(ev)
 }
 
 func (a *App) resolveAlert(serverID, kind string) {
@@ -284,12 +286,12 @@ func (a *App) webhook(ev AlertEvent) {
 		"status": ev.Status, "created_at": ev.CreatedAt, "resolved_at": ev.ResolvedAt, "ts": stamp.Unix(),
 	})
 	if cfg.WebhookEnabled && cfg.WebhookURL != "" {
-		a.sendMaintenanceNotification(ev, "webhook", cfg.WebhookURL, body)
+		a.sendMaintenanceNotification(ev, "webhook", cfg.WebhookURL, body, cfg)
 	}
 	if cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
 		text := fmt.Sprintf("[%s] %s / %s\n%s\n%s", ev.Status, ev.ServerID, ev.Kind, ev.Message, stamp.Format(time.RFC3339))
 		payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
-		a.sendMaintenanceNotification(ev, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload)
+		a.sendMaintenanceNotification(ev, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload, cfg)
 	}
 	// Bark (iOS 极简推送)
 	if cfg.BarkEnabled && cfg.BarkURL != "" {
@@ -298,7 +300,7 @@ func (a *App) webhook(ev AlertEvent) {
 			"body":  fmt.Sprintf("%s: %s (%s)", ev.Kind, ev.Message, stamp.Format("15:04:05")),
 			"group": "server-panel",
 		})
-		a.sendMaintenanceNotification(ev, "bark", cfg.BarkURL, barkPayload)
+		a.sendMaintenanceNotification(ev, "bark", cfg.BarkURL, barkPayload, cfg)
 	}
 	// 飞书机器人
 	if cfg.FeishuEnabled && cfg.FeishuURL != "" {
@@ -308,7 +310,7 @@ func (a *App) webhook(ev AlertEvent) {
 			"msg_type": "text",
 			"content":  map[string]any{"text": content},
 		})
-		a.sendMaintenanceNotification(ev, "feishu", cfg.FeishuURL, feishuPayload)
+		a.sendMaintenanceNotification(ev, "feishu", cfg.FeishuURL, feishuPayload, cfg)
 	}
 	// 企业微信机器人
 	if cfg.WecomEnabled && cfg.WecomURL != "" {
@@ -318,7 +320,7 @@ func (a *App) webhook(ev AlertEvent) {
 			"msgtype": "text",
 			"text":    map[string]any{"content": content},
 		})
-		a.sendMaintenanceNotification(ev, "wecom", cfg.WecomURL, wecomPayload)
+		a.sendMaintenanceNotification(ev, "wecom", cfg.WecomURL, wecomPayload, cfg)
 	}
 }
 
@@ -329,35 +331,28 @@ func alertStatusText(st string) string {
 	return "发生告警"
 }
 
-func (a *App) sendMaintenanceNotification(ev AlertEvent, channel, target string, body []byte) {
+func (a *App) sendMaintenanceNotification(ev AlertEvent, channel, target string, body []byte, cfg MaintenanceConfig) {
 	success := false
+	// 校验用快照（webhook() 调用时实时读取）。之前每次重试都查库：
+	// 3 次重试 = 3 次 DB 查询，且失败即静默 return。改为快照校验后，
+	// 单次通知循环内零查库；通道配置变更在下一次事件通知时生效。
+	enabled := false
+	switch channel {
+	case "webhook":
+		enabled = cfg.WebhookEnabled && cfg.WebhookURL == target
+	case "telegram":
+		enabled = cfg.TelegramEnabled && "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage" == target
+	case "bark":
+		enabled = cfg.BarkEnabled && cfg.BarkURL == target
+	case "feishu":
+		enabled = cfg.FeishuEnabled && cfg.FeishuURL == target
+	case "wecom":
+		enabled = cfg.WecomEnabled && cfg.WecomURL == target
+	}
+	if !enabled {
+		return
+	}
 	for i := 0; i < 3; i++ {
-		current, err := a.maintenanceConfig()
-		if err != nil {
-			return
-		}
-		switch channel {
-		case "webhook":
-			if !current.WebhookEnabled || current.WebhookURL != target {
-				return
-			}
-		case "telegram":
-			if !current.TelegramEnabled || "https://api.telegram.org/bot"+current.TelegramToken+"/sendMessage" != target {
-				return
-			}
-		case "bark":
-			if !current.BarkEnabled || current.BarkURL != target {
-				return
-			}
-		case "feishu":
-			if !current.FeishuEnabled || current.FeishuURL != target {
-				return
-			}
-		case "wecom":
-			if !current.WecomEnabled || current.WecomURL != target {
-				return
-			}
-		}
 		if postWebhook(target, body) {
 			success = true
 			break
@@ -367,7 +362,11 @@ func (a *App) sendMaintenanceNotification(ev AlertEvent, channel, target string,
 		}
 	}
 	// Store only IDs/channel/outcome. Never URLs, response bodies or network errors (tokens).
-	a.DB.Create(&MaintenanceNotification{EventID: ev.ID, Channel: channel, EventStatus: ev.Status, Success: success, CreatedAt: time.Now()})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Create(&MaintenanceNotification{EventID: ev.ID, Channel: channel, EventStatus: ev.Status, Success: success, CreatedAt: time.Now()}).Error
+	}); err != nil {
+		logHub("notification log persist fail: " + err.Error())
+	}
 }
 
 func postWebhook(url string, body []byte) bool {

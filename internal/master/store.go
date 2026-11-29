@@ -41,6 +41,13 @@ func OpenDB(path string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SQLite 单写者语义：连接池收窄到 1 个连接，避免进程内多连接并发写
+	// 触发 SQLITE_BUSY/LOCKED（busy_timeout 只能缓解跨进程竞争）。
+	// 取不到底层 *sql.DB 时保持驱动默认，不阻断启动。
+	if sqlDB, sqlErr := db.DB(); sqlErr == nil {
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+	}
 	if err := db.AutoMigrate(AllModels()...); err != nil {
 		return nil, err
 	}

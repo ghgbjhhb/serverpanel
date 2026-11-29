@@ -75,6 +75,7 @@ import { api, errMsg, wsLogsURL } from "../api";
 import type { Server } from "../types";
 import { isWindows, supportsEventLog } from "../utils/nodePlatform";
 import { eventChannels, logStartRequest, type EventChannel } from "../utils/logRequest";
+import { escapeHTML } from "../utils/escapeHTML";
 
 const props = defineProps<{ server: Server }>();
 
@@ -143,9 +144,6 @@ function levelOf(t: string): "err" | "warn" | "" {
   if (WARN_RE.test(t)) return "warn";
   return "";
 }
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
 const kwRe = computed(() => {
   const kw = keywordD.value.trim();
   if (!kw) return null;
@@ -163,7 +161,7 @@ const viewLines = computed(() => {
   }
   if (out.length > 5000) out = out.slice(-5000);
   return out.map((text) => {
-    let html = esc(text);
+    let html = escapeHTML(text);
     if (re) html = html.replace(re, (m) => `<mark>${m}</mark>`);
     return { html, text, level: levelOf(text) };
   });

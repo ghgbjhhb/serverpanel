@@ -4,6 +4,8 @@
 package firewall
 
 import (
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 
@@ -29,11 +31,21 @@ func (Rule) TableName() string { return "firewall_rules" }
 type Module struct{ db *gorm.DB }
 
 func New(db *gorm.DB) modules.Module {
-	_ = db.AutoMigrate(&Rule{})
+	if err := db.AutoMigrate(&Rule{}); err != nil {
+		log.Printf("firewall: automigrate failed: %v", err)
+	}
 	return &Module{db: db}
 }
 
 func (m *Module) Name() string { return "firewall" }
+
+// PushServer 实现 modules.ServerSyncer：Agent 重连后重推规则快照。
+func (m *Module) PushServer(serverID string) error { return PushAll(m.db, serverID) }
+
+// DeleteServerData 实现 modules.ServerCleaner：在删除机器的事务内清理规则。
+func (m *Module) DeleteServerData(tx *gorm.DB, serverID string) error {
+	return tx.Where("server_id = ?", serverID).Delete(&Rule{}).Error
+}
 
 func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/servers/:id/firewall")
@@ -49,7 +61,10 @@ var Sender func(serverID string, rules []Rule) error
 
 func (m *Module) list(c *gin.Context) {
 	var rules []Rule
-	m.db.Where("server_id = ?", c.Param("id")).Find(&rules)
+	if err := m.db.Where("server_id = ?", c.Param("id")).Find(&rules).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
 	c.JSON(200, gin.H{"items": rules})
 }
 
@@ -134,17 +149,24 @@ func (m *Module) reload(c *gin.Context) {
 }
 
 func (m *Module) push(serverID string) {
-	PushAll(m.db, serverID)
+	if err := PushAll(m.db, serverID); err != nil {
+		log.Printf("firewall: push to %s failed: %v", serverID, err)
+	}
 }
 
 // PushAll sends the current rule snapshot to the Agent.
-func PushAll(db *gorm.DB, serverID string) {
+func PushAll(db *gorm.DB, serverID string) error {
 	if Sender == nil || db == nil {
-		return
+		return nil
 	}
 	var rules []Rule
-	db.Where("server_id = ?", serverID).Find(&rules)
-	_ = Sender(serverID, rules)
+	if err := db.Where("server_id = ?", serverID).Find(&rules).Error; err != nil {
+		return fmt.Errorf("load firewall rules: %w", err)
+	}
+	if err := Sender(serverID, rules); err != nil {
+		return err
+	}
+	return nil
 }
 
 // checkSource 校验来源：空/any/全放行 或 合法 IP/CIDR。

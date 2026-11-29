@@ -27,7 +27,14 @@ func (a *App) handleLogin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
-	if !loginAllow(c.ClientIP()) {
+	// App 装配后走 App 级 IP 桶（与 loginUser 同源配置）；仅未装配时退化到包级默认桶。
+	var ipAllowed bool
+	if a.limiters != nil {
+		ipAllowed = a.limiters.loginIP.allow(c.ClientIP())
+	} else {
+		ipAllowed = loginAllow(c.ClientIP())
+	}
+	if !ipAllowed {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, retry in a minute"})
 		return
 	}

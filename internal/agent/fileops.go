@@ -316,6 +316,37 @@ func fileOpReplace(raw, raw2 string) proto.FileOpResultPayload {
 	return proto.FileOpResultPayload{Status: "ok", Size: st.Size()}
 }
 
+func buildSortedDirEntries(items []os.DirEntry, includeStat bool) ([]proto.FileEntry, bool) {
+	sort.Slice(items, func(i, j int) bool {
+		di, dj := items[i].IsDir(), items[j].IsDir()
+		if di != dj {
+			return di // 目录在前
+		}
+		return items[i].Name() < items[j].Name()
+	})
+
+	truncated := len(items) > fileMaxEntries
+	if truncated {
+		items = items[:fileMaxEntries]
+	}
+
+	entries := make([]proto.FileEntry, 0, len(items))
+	for _, item := range items {
+		entry := proto.FileEntry{Name: item.Name(), Dir: item.IsDir()}
+		if includeStat {
+			if info, err := item.Info(); err == nil {
+				entry.Size = info.Size()
+				entry.Mode = info.Mode().String()
+				entry.ModTime = info.ModTime()
+			}
+		} else {
+			entry.Mode = item.Type().String()
+		}
+		entries = append(entries, entry)
+	}
+	return entries, truncated
+}
+
 func fileOpList(raw string) proto.FileOpResultPayload {
 	path, err := cleanFilePath(raw)
 	if err != nil {
@@ -332,29 +363,7 @@ func fileOpList(raw string) proto.FileOpResultPayload {
 	if err != nil {
 		return fileFail("readdir failed: " + err.Error())
 	}
-	sort.Slice(dirents, func(i, j int) bool {
-		di, dj := dirents[i].IsDir(), dirents[j].IsDir()
-		if di != dj {
-			return di // 目录在前
-		}
-		return dirents[i].Name() < dirents[j].Name()
-	})
-	truncated := false
-	if len(dirents) > fileMaxEntries {
-		dirents = dirents[:fileMaxEntries]
-		truncated = true
-	}
-	entries := make([]proto.FileEntry, 0, len(dirents))
-	for _, de := range dirents {
-		info, err := de.Info()
-		size, mod := int64(0), time.Time{}
-		if err == nil {
-			size, mod = info.Size(), info.ModTime()
-		}
-		entries = append(entries, proto.FileEntry{
-			Name: de.Name(), Size: size, Dir: de.IsDir(), ModTime: mod,
-		})
-	}
+	entries, truncated := buildSortedDirEntries(dirents, true)
 	return proto.FileOpResultPayload{Status: "ok", Entries: entries, Truncated: truncated}
 }
 

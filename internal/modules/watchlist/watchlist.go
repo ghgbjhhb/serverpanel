@@ -5,6 +5,8 @@
 package watchlist
 
 import (
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -34,11 +36,21 @@ func (Item) TableName() string { return "watchlist_items" }
 type Module struct{ db *gorm.DB }
 
 func New(db *gorm.DB) modules.Module {
-	_ = db.AutoMigrate(&Item{})
+	if err := db.AutoMigrate(&Item{}); err != nil {
+		log.Printf("watchlist: automigrate failed: %v", err)
+	}
 	return &Module{db: db}
 }
 
 func (m *Module) Name() string { return "watchlist" }
+
+// PushServer 实现 modules.ServerSyncer：Agent 重连后重推服务/证书清单。
+func (m *Module) PushServer(serverID string) error { return PushAll(m.db, serverID) }
+
+// DeleteServerData 实现 modules.ServerCleaner：在删除机器的事务内清理监控清单。
+func (m *Module) DeleteServerData(tx *gorm.DB, serverID string) error {
+	return tx.Where("server_id = ?", serverID).Delete(&Item{}).Error
+}
 
 func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/servers/:id/watchlist")
@@ -146,18 +158,20 @@ func (m *Module) put(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
 	}
-	PushAll(m.db, sid)
+	if err := PushAll(m.db, sid); err != nil {
+		log.Printf("watchlist: push to %s failed: %v", sid, err)
+	}
 	c.JSON(200, gin.H{"services": services, "certs": certs})
 }
 
 // PushAll 清单下发（注册/修改后调用）；空清单也下发，Agent 收到空即恢复默认。
-func PushAll(db *gorm.DB, serverID string) {
+func PushAll(db *gorm.DB, serverID string) error {
 	if db == nil {
-		return
+		return nil
 	}
 	var items []Item
 	if err := db.Where("server_id = ?", serverID).Find(&items).Error; err != nil {
-		return
+		return fmt.Errorf("load watchlist: %w", err)
 	}
 	services, certs := []string{}, []string{}
 	for _, it := range items {
@@ -168,9 +182,16 @@ func PushAll(db *gorm.DB, serverID string) {
 		}
 	}
 	if PushServices != nil {
-		_ = PushServices(serverID, services)
+		if err := PushServices(serverID, services); err != nil {
+			log.Printf("watchlist: push services to %s failed: %v", serverID, err)
+			return err
+		}
 	}
 	if PushCerts != nil {
-		_ = PushCerts(serverID, certs)
+		if err := PushCerts(serverID, certs); err != nil {
+			log.Printf("watchlist: push certs to %s failed: %v", serverID, err)
+			return err
+		}
 	}
+	return nil
 }

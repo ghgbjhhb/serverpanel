@@ -1,13 +1,51 @@
 package master
 
 import (
+	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
+
+// maxLimitKeys 单个 bucket 的 key 硬上限。限流 key 来自客户端（IP/账号，
+// 后者可被 X-Forwarded-For 伪造），只按窗口清理挡不住持续注入新 key：
+// 每 key 一条时间片，无上限即可被随机 IP 打成内存耗尽。上限命中时按
+// 最久未命中驱逐，牺牲少量精确度换取有界内存。
+const maxLimitKeys = 16384
+
+// pruneLocked 清理过期 key；若仍达到硬上限，按最久未命中批量驱逐到 7/8 水位。
+// 调用方须持有 b.mu。
+func (b *bucket) pruneLocked(now time.Time) {
+	b.lastPrune = now
+	for k, v := range b.hits {
+		if len(v) == 0 || now.Sub(v[len(v)-1]) > b.window {
+			delete(b.hits, k)
+		}
+	}
+	if len(b.hits) < maxLimitKeys {
+		return
+	}
+	type entry struct {
+		key  string
+		last time.Time
+	}
+	entries := make([]entry, 0, len(b.hits))
+	for k, v := range b.hits {
+		last := now
+		if len(v) > 0 {
+			last = v[len(v)-1]
+		}
+		entries = append(entries, entry{key: k, last: last})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].last.Before(entries[j].last) })
+	target := maxLimitKeys * 7 / 8
+	for i := 0; i < len(entries) && len(b.hits) > target; i++ {
+		delete(b.hits, entries[i].key)
+	}
+}
 
 // normalizeLimitKey 限流 key 归一化：小写/去空格/截断 128。
 func normalizeLimitKey(k string) string {
@@ -20,10 +58,11 @@ func normalizeLimitKey(k string) string {
 
 // bucket 通用滑动窗口限流（IP/账号/API 共用实现）。
 type bucket struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	hits      map[string][]time.Time
+	lastPrune time.Time
 }
 
 func newBucket(limit int, window time.Duration) *bucket {
@@ -39,24 +78,32 @@ func (b *bucket) allow(key string) bool {
 	now := time.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// 防内存膨胀：key 数超阈值时清理过期项。全表扫描有成本，
+	// 每秒最多触发一次，避免高基数下每个请求都 O(n) 扫一遍。
+	if len(b.hits) > 10000 && now.Sub(b.lastPrune) >= time.Second {
+		b.pruneLocked(now)
+	}
 	kept := b.hits[key][:0]
 	for _, t := range b.hits[key] {
 		if now.Sub(t) < b.window {
 			kept = append(kept, t)
 		}
 	}
+	_, exists := b.hits[key]
 	if len(kept) >= b.limit {
 		b.hits[key] = kept
 		return false
 	}
-	b.hits[key] = append(kept, now)
-	if len(b.hits) > 10000 {
-		for k, v := range b.hits {
-			if len(v) == 0 || now.Sub(v[len(v)-1]) > b.window {
-				delete(b.hits, k)
-			}
+	if !exists && len(b.hits) >= maxLimitKeys {
+		// 新 key 且已到硬上限：先清理过期项，再按最久未命中批量驱逐到 7/8 水位。
+		// 批量驱逐留出的空位让后续上千个新 key 无需再次排序，均摊成本很低；
+		// 万一驱逐后仍满，则拒绝新 key（fail-closed），绝不突破硬上限。
+		b.pruneLocked(now)
+		if len(b.hits) >= maxLimitKeys {
+			return false
 		}
 	}
+	b.hits[key] = append(kept, now)
 	return true
 }
 

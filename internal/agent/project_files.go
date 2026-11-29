@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 
 	"github.com/example/server-panel/internal/proto"
 )
@@ -47,20 +46,7 @@ func projectFileOp(p proto.FileOpPayload) proto.FileOpResultPayload {
 		if err != nil && err != io.EOF {
 			return fileFail(err.Error())
 		}
-		truncated := len(items) > fileMaxEntries
-		if truncated {
-			items = items[:fileMaxEntries]
-		}
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].IsDir() != items[j].IsDir() {
-				return items[i].IsDir()
-			}
-			return items[i].Name() < items[j].Name()
-		})
-		entries := make([]proto.FileEntry, 0, len(items))
-		for _, entry := range items {
-			entries = append(entries, proto.FileEntry{Name: entry.Name(), Dir: entry.IsDir(), Mode: entry.Type().String()})
-		}
+		entries, truncated := buildSortedDirEntries(items, false)
 		return proto.FileOpResultPayload{Status: "ok", Entries: entries, Truncated: truncated}
 	case "project_read":
 		if !info.Mode().IsRegular() || info.Size() > fileMaxContent {

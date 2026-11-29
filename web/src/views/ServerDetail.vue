@@ -16,10 +16,10 @@
     <div class="card host-spec-card">
       <div class="spec-grid">
         <div class="spec-item">
-          <span class="spec-label">公网 IPv4</span>
+          <span class="spec-label">公网 IP</span>
           <div class="spec-val-row mono">
-            <span class="spec-ip" @click="copy(s.ipv4 || '')" title="点击复制">{{ s.ipv4 || "—" }}</span>
-            <button v-if="s.ipv4" class="copy-btn" @click="copy(s.ipv4)" title="复制 IP">⎘</button>
+            <span class="spec-ip" @click="copy(serverAddress(s))" title="点击复制">{{ serverAddress(s) || "—" }}</span>
+            <button v-if="serverAddress(s)" class="copy-btn" @click="copy(serverAddress(s))" title="复制 IP">⎘</button>
           </div>
         </div>
 
@@ -266,20 +266,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Activity } from "lucide-vue-next";
-import "echarts/theme/v5";
-import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { api, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type MetricRow, type Server } from "../api";
+import * as echarts from "echarts/core";
+import { api, copyText, errMsg, fmtAxis, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct, type MetricRow } from "../api";
 import { useServer } from "../composables/useServers";
+import { usePolling } from "../composables/usePolling";
+import { useECharts } from "../composables/useECharts";
+import { createRequestEpoch } from "../utils/requestEpoch";
 import { makeHourlySeries, type HourlyTrafficReport } from "../utils/hourlyTraffic";
 import { runExecAndWait } from "../utils/installScripts";
 import { isWindows } from "../utils/nodePlatform";
+import { serverAddress } from "../utils/serverAddress";
 import RingGauge from "../components/RingGauge.vue";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
@@ -289,7 +292,9 @@ const { server: s, reload, error } = useServer(() => route.params.id as string);
 const loading = ref(true);
 
 const activeTab = ref<"svc" | "proc">("svc");
-const chart = ref<HTMLDivElement>();
+const chart = ref<HTMLElement>();
+
+const trendApi = useECharts(chart);
 const range = ref("24h");
 const metricType = ref<"cpu_mem" | "load" | "net" | "disk_io">("cpu_mem");
 // DOM legends avoid Canvas text rendering bugs caused by CSS var() strings.
@@ -299,18 +304,24 @@ const trendLegend = computed(() => ({
   net: [{ name: "接收 RX", color: "#6366f1" }, { name: "发送 TX", color: "#10b981" }],
   disk_io: [{ name: "磁盘读取", color: "#06b6d4" }, { name: "磁盘写入", color: "#f59e0b" }]
 })[metricType.value]);
-const hourlyChart = ref<HTMLDivElement>();
+const hourlyChart = ref<HTMLElement>();
+const hourlyApi = useECharts(hourlyChart);
 const hourlyReport = ref<HourlyTrafficReport | null>(null);
 const hourlyLoading = ref(false);
 const hourlyError = ref(false);
 const hourlyTotals = computed(() => makeHourlySeries(hourlyReport.value).totals);
 const hourlyHasData = computed(() => hourlyTotals.value.validHours > 0);
-let ch: echarts.ECharts | null = null;
-let hourlyInstance: echarts.ECharts | null = null;
-let hourlyEpoch = 0;
+const hourlyEpoch = createRequestEpoch();
 let hourlyAbort: AbortController | null = null;
-let liveTimer = 0;
-let chartTimer = 0;
+// service-control / kill 后的延迟刷新定时器（卸载时必须清理）
+const pendingTimers = new Set<number>();
+function scheduleReload(delay: number) {
+  const id = window.setTimeout(() => {
+    pendingTimers.delete(id);
+    reload();
+  }, delay);
+  pendingTimers.add(id);
+}
 
 const lm = computed(() => s.value?.last_metrics);
 const cpu = computed(() => lm.value?.cpu_usage ?? 0);
@@ -379,13 +390,13 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
       const { data } = await api.post(`/servers/${encodeURIComponent(serverId)}/service-control`, { name, action: act, confirm: true });
       if (data?.status !== "accepted") throw new Error("服务操作未获确认，请检查服务状态");
       ElMessage.success(`已向 Windows 提交${actNames[act]}请求，请稍后查看服务状态`);
-      setTimeout(reload, 3000);
+      scheduleReload(3000);
       return;
     }
     const res = await runExecAndWait(serverId, `systemctl ${act} ${name}`);
     if (res.ok) {
       ElMessage.success(`服务 ${name} 已执行${actNames[act]}`);
-      setTimeout(reload, 1200);
+      scheduleReload(1200);
     } else {
       ElMessage.error(`执行失败: ${res.output}`);
     }
@@ -415,7 +426,7 @@ async function killProc(row: { pid: number; name: string }) {
     const res = await runExecAndWait(serverId, `kill -9 ${row.pid}`);
     if (res.ok) {
       ElMessage.success(`已向进程 ${row.pid} 发送 SIGKILL`);
-      setTimeout(reload, 1200);
+      scheduleReload(1200);
     } else {
       ElMessage.error(`结束失败: ${res.output}`);
     }
@@ -425,7 +436,9 @@ async function killProc(row: { pid: number; name: string }) {
 }
 
 async function draw() {
-  if (!s.value || !ch || document.hidden) return;
+  if (!s.value || document.hidden) return;
+  const trend = trendApi.ensure();
+  if (!trend) return;
   try {
     const serverID = s.value.id;
     const selectedRange = range.value;
@@ -436,7 +449,7 @@ async function draw() {
     const xData = rows.map((r) => fmtAxis(r.created_at));
 
     if (metricType.value === "cpu_mem") {
-      ch.setOption({
+      trend.setOption({
         tooltip: { trigger: "axis" },
         legend: { show: false },
         grid: { left: 48, right: 16, top: 12, bottom: 30, containLabel: true },
@@ -464,7 +477,7 @@ async function draw() {
         ]
       }, true);
     } else if (metricType.value === "load") {
-      ch.setOption({
+      trend.setOption({
         tooltip: { trigger: "axis" },
         legend: { show: false },
         grid: { left: 48, right: 16, top: 12, bottom: 30, containLabel: true },
@@ -500,7 +513,7 @@ async function draw() {
           txRates.push(Math.round((curTx - prevTx) / dt));
         }
       }
-      ch.setOption({
+      trend.setOption({
         tooltip: {
           trigger: "axis",
           valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
@@ -536,7 +549,7 @@ async function draw() {
         readRates.push(readRate);
         writeRates.push(writeRate);
       }
-      ch.setOption({
+      trend.setOption({
         tooltip: {
           trigger: "axis",
           valueFormatter: (v: unknown) => fmtBps(Number(v || 0))
@@ -575,13 +588,10 @@ async function draw() {
 function drawHourly() {
   if (!hourlyChart.value || !hourlyHasData.value || document.hidden) return;
   const series = makeHourlySeries(hourlyReport.value);
-  if (!hourlyInstance || hourlyInstance.getDom() !== hourlyChart.value) {
-    hourlyInstance?.dispose();
-    hourlyInstance = echarts.init(hourlyChart.value, "v5");
-    resizeObs?.observe(hourlyChart.value);
-  }
+  const chart = hourlyApi.ensure();
+  if (!chart) return;
   const textColor = getComputedStyle(document.documentElement).getPropertyValue("--ink-3").trim() || "#64748b";
-  hourlyInstance.setOption({
+  chart.setOption({
     animationDuration: 400,
     color: ["#6366f1", "#10b981"],
     tooltip: {
@@ -624,7 +634,7 @@ function drawHourly() {
       }
     ]
   }, true);
-  hourlyInstance.resize();
+  chart.resize();
 }
 
 async function loadHourly(id: string) {
@@ -632,22 +642,22 @@ async function loadHourly(id: string) {
   hourlyAbort?.abort();
   hourlyAbort = new AbortController();
   const signal = hourlyAbort.signal;
-  const epoch = ++hourlyEpoch;
+  const request = hourlyEpoch.issue();
   hourlyLoading.value = true;
   hourlyError.value = false;
   try {
     const { data } = await api.get<HourlyTrafficReport>(`/servers/${encodeURIComponent(id)}/traffic/hourly`, {
       params: { hours: 24 }, timeout: 15000, signal
     });
-    if (epoch !== hourlyEpoch || s.value?.id !== id || signal.aborted) return;
+    if (!hourlyEpoch.isCurrent(request) || s.value?.id !== id || signal.aborted) return;
     hourlyReport.value = data;
     await nextTick();
     drawHourly();
   } catch {
-    if (epoch !== hourlyEpoch || signal.aborted) return;
+    if (!hourlyEpoch.isCurrent(request) || signal.aborted) return;
     hourlyError.value = true;
   } finally {
-    if (epoch === hourlyEpoch) hourlyLoading.value = false;
+    if (hourlyEpoch.isCurrent(request)) hourlyLoading.value = false;
   }
 }
 
@@ -655,63 +665,36 @@ function refreshHourly() {
   if (s.value) void loadHourly(s.value.id);
 }
 
-function onResize() {
-  ch?.resize();
-  hourlyInstance?.resize();
-}
-
 // Switching servers must refresh BOTH charts; the former chart only drew on
 // the first mount and could keep displaying the previous server's history.
 watch(() => s.value?.id, async (id) => {
-  hourlyEpoch++;
+  const request = hourlyEpoch.issue();
   hourlyAbort?.abort();
   hourlyReport.value = null;
   hourlyError.value = false;
-  hourlyInstance?.clear();
-  ch?.clear();
+  // 切机时清空旧图表，避免上一台的数据残留到新图表。
+  hourlyApi.setOption({ series: [] }, true);
+  trendApi.setOption({ series: [] }, true);
   if (!id) return;
   await nextTick();
-  if (chart.value && (!ch || ch.getDom() !== chart.value)) {
-    ch?.dispose();
-    ch = echarts.init(chart.value, "v5");
-    resizeObs?.observe(chart.value);
-  }
+  if (!hourlyEpoch.isCurrent(request) || s.value?.id !== id) return;
   void draw();
   void loadHourly(id);
 });
 
-let resizeObs: ResizeObserver | null = null;
-if (typeof ResizeObserver !== "undefined") {
-  resizeObs = new ResizeObserver(() => ch?.resize());
-}
+// 15s 实时指标刷新 + 120s 历史图表刷新。usePolling 自带可见性暂停与卸载清理。
+usePolling(load, 15000);
+usePolling(() => {
+  void draw();
+  refreshHourly();
+}, 120000);
 
-onMounted(async () => {
-  await load();
-  await nextTick();
-  if (chart.value && !ch) {
-    ch = echarts.init(chart.value, "v5");
-    resizeObs?.observe(chart.value);
-    void draw();
-  }
-  if (s.value && !hourlyReport.value && !hourlyLoading.value) void loadHourly(s.value.id);
-  liveTimer = window.setInterval(load, 15000);
-  chartTimer = window.setInterval(() => {
-    if (document.hidden) return;
-    void draw();
-    refreshHourly();
-  }, 120000);
-  window.addEventListener("resize", onResize);
-});
-
+// 卸载时：中止在途流量请求、清理延迟刷新定时器（ECharts 由 useECharts 自动释放）。
 onUnmounted(() => {
-  window.clearInterval(liveTimer);
-  window.clearInterval(chartTimer);
-  window.removeEventListener("resize", onResize);
-  hourlyEpoch++;
+  hourlyEpoch.invalidate();
   hourlyAbort?.abort();
-  resizeObs?.disconnect();
-  ch?.dispose();
-  hourlyInstance?.dispose();
+  for (const id of pendingTimers) window.clearTimeout(id);
+  pendingTimers.clear();
 });
 </script>
 

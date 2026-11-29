@@ -480,6 +480,25 @@ async function extractArchive(row: FileEntry) {
 }
 
 // 下载（≤2MB，走 base64 + blob，token 不进 URL）
+// blob URL 需延迟释放（浏览器可能还在写盘），未到点的定时器在卸载时统一清理。
+const pendingRevokes = new Map<number, string>();
+
+function scheduleRevoke(url: string) {
+  const timer = window.setTimeout(() => {
+    pendingRevokes.delete(timer);
+    URL.revokeObjectURL(url);
+  }, 5000);
+  pendingRevokes.set(timer, url);
+}
+
+function flushRevokes() {
+  for (const [timer, url] of pendingRevokes) {
+    window.clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  pendingRevokes.clear();
+}
+
 async function download(row: FileEntry) {
   const p = join(path.value, row.name);
   try {
@@ -492,7 +511,7 @@ async function download(row: FileEntry) {
     const url = URL.createObjectURL(new Blob([buf]));
     const a = document.createElement("a");
     a.href = url; a.download = row.name; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    scheduleRevoke(url);
   } catch (e: unknown) { ElMessage.error(errMsg(e, "下载失败")); }
 }
 
@@ -999,7 +1018,12 @@ watch(s, server => {
     void refresh();
   }
 }, { immediate: true });
-onUnmounted(() => { directoryRequests.invalidate(); abortUpload.value = true; });
+onUnmounted(() => {
+  directoryRequests.invalidate();
+  abortUpload.value = true;
+  // 页面卸载时立即 revoke 剩余下载 blob，避免定时器与内存泄漏。
+  flushRevokes();
+});
 </script>
 <style scoped>
 .file-manager-card { padding: 18px 20px; }

@@ -26,6 +26,7 @@ func testApp(t *testing.T) *App {
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
+	cfg.DataDir = t.TempDir()
 	cfg.JWTSecret = "test-secret"
 	// 单测登录走包级全局 IP 限流桶（loginIPBucket）：全量测试时多个
 	// testApp 共享同一桶，默认 10 次/分钟会被 429；每用例重置保证隔离。

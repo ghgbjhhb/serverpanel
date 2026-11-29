@@ -106,14 +106,16 @@ func (a *App) createSnapshotLocked(automatic bool) (Backup, error) {
 		return b, err
 	}
 	b.Size = st.Size()
-	err = a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&b).Error; err != nil {
-			return err
-		}
-		if automatic {
-			return tx.Create(&MaintenanceBackup{BackupID: b.ID, Filename: b.Filename, CreatedAt: b.CreatedAt}).Error
-		}
-		return nil
+	err = retrySQLiteWrite(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&b).Error; err != nil {
+				return err
+			}
+			if automatic {
+				return tx.Create(&MaintenanceBackup{BackupID: b.ID, Filename: b.Filename, CreatedAt: b.CreatedAt}).Error
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		_ = os.Remove(dst)
@@ -268,10 +270,12 @@ func (a *App) handleDownloadBackup(c *gin.Context) {
 	if u, ok := uid.(uint); ok {
 		uidU = u
 	}
-	if err := a.DB.Create(&AuditLog{UserID: uidU, ServerID: "",
-		Action: "GET /backups/:id/download", Target: b.Filename,
-		IP: c.ClientIP(), Status: "ok", Detail: "download snapshot",
-		CreatedAt: time.Now()}).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Create(&AuditLog{UserID: uidU, ServerID: "",
+			Action: "GET /backups/:id/download", Target: b.Filename,
+			IP: c.ClientIP(), Status: "ok", Detail: "download snapshot",
+			CreatedAt: time.Now()}).Error
+	}); err != nil {
 		c.JSON(503, gin.H{"error": "cannot audit snapshot download"})
 		return
 	}
@@ -290,13 +294,15 @@ func (a *App) deleteSnapshotLocked(b Backup) error {
 			return err
 		}
 	}
-	return a.DB.Transaction(func(tx *gorm.DB) error {
-		if _, ok := maintenanceApps.Load(a); ok {
-			if err := tx.Delete(&MaintenanceBackup{}, "backup_id = ?", b.ID).Error; err != nil {
-				return err
+	return retrySQLiteWrite(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			if _, ok := maintenanceApps.Load(a); ok {
+				if err := tx.Delete(&MaintenanceBackup{}, "backup_id = ?", b.ID).Error; err != nil {
+					return err
+				}
 			}
-		}
-		return tx.Delete(&b).Error
+			return tx.Delete(&b).Error
+		})
 	})
 }
 func (a *App) handleDeleteBackup(c *gin.Context) {

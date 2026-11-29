@@ -74,10 +74,15 @@ const router = createRouter({
   ]
 });
 
+// 隐私模式/禁用存储时 localStorage 访问可能抛异常，安全读取避免白屏。
+function safeGetItem(key: string): string {
+  try { return localStorage.getItem(key) || ""; } catch { return ""; }
+}
+
 router.beforeEach((to) => {
   if (to.path === "/status" || to.path.startsWith("/status/")) return true;
-  if (to.path !== "/login" && !localStorage.getItem("token")) return "/login";
-  if (localStorage.getItem("must_change") === "1" && to.path !== "/settings" && to.path !== "/login") return "/settings";
+  if (to.path !== "/login" && !safeGetItem("token")) return "/login";
+  if (safeGetItem("must_change") === "1" && to.path !== "/settings" && to.path !== "/login") return "/settings";
 });
 
 createApp(App).use(router).mount("#app");

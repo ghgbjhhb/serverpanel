@@ -30,11 +30,27 @@ const (
 	mcpTransferLegacyChunk = 512 << 10 // 512KB fallback for legacy 0.8.1 agents
 	mcpTransferWorkers     = 4         // 4 concurrent chunk workers
 	mcpTransferLimit       = 1 << 30   // 1GB max file size
-	mcpTransferStateDir    = "/tmp/panel-mcp-transfers"
 )
+
+// transferStateDirFor 计算断点记录的持久化目录：优先 Master 数据目录
+// （Windows 上没有 /tmp），未配置数据目录时回退到系统临时目录。
+func transferStateDirFor(dataDir string) string {
+	if dir := strings.TrimSpace(dataDir); dir != "" {
+		return filepath.Join(dir, "mcp-transfers")
+	}
+	return filepath.Join(os.TempDir(), "panel-mcp-transfers")
+}
+
+func (a *App) transferStateDir() string {
+	if a == nil {
+		return transferStateDirFor("")
+	}
+	return transferStateDirFor(a.Cfg.DataDir)
+}
 
 type mcpTransferState struct {
 	mu         sync.Mutex
+	dir        string // 持久化目录，由 mcpTransfer 按 Master 配置注入
 	state      string
 	bytes      int64
 	total      int64
@@ -98,6 +114,18 @@ func (s *mcpTransferState) snapshot(id string) gin.H {
 	}
 }
 
+// stateDir 返回该次传输的断点目录：由 mcpTransfer 按 App 配置注入；
+// 零值（例如测试中直接构造的状态）回退到系统临时目录。
+func (s *mcpTransferState) stateDir() string {
+	s.mu.Lock()
+	dir := s.dir
+	s.mu.Unlock()
+	if dir == "" {
+		return transferStateDirFor("")
+	}
+	return dir
+}
+
 func (s *mcpTransferState) persist(id string, force bool) {
 	s.mu.Lock()
 	now := time.Now()
@@ -126,8 +154,9 @@ func (s *mcpTransferState) persist(id string, force bool) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(mcpTransferStateDir, 0700)
-	dst := filepath.Join(mcpTransferStateDir, id+".json")
+	dir := s.stateDir()
+	_ = os.MkdirAll(dir, 0700)
+	dst := filepath.Join(dir, id+".json")
 	tmp := dst + ".tmp"
 	if os.WriteFile(tmp, raw, 0600) == nil {
 		_ = os.Rename(tmp, dst)
@@ -141,8 +170,9 @@ func (a *App) mcpTransferStatus(id string) gin.H {
 	if state != nil {
 		return state.snapshot(id)
 	}
+	dir := a.transferStateDir()
 	if parsed, err := uuid.Parse(id); err == nil {
-		raw, err := os.ReadFile(filepath.Join(mcpTransferStateDir, parsed.String()+".json"))
+		raw, err := os.ReadFile(filepath.Join(dir, parsed.String()+".json"))
 		if err == nil {
 			var rec mcpTransferDiskRecord
 			if json.Unmarshal(raw, &rec) == nil {
@@ -179,10 +209,11 @@ func (a *App) janitorMCPTransfers() {
 		}
 	}
 	a.mcpTransferMu.Unlock()
-	if entries, err := os.ReadDir(mcpTransferStateDir); err == nil {
+	dir := a.transferStateDir()
+	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			if info, ierr := e.Info(); ierr == nil && now.Sub(info.ModTime()) > 7*24*time.Hour {
-				_ = os.Remove(filepath.Join(mcpTransferStateDir, e.Name()))
+				_ = os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
@@ -231,6 +262,9 @@ func (a *App) mcpTransfer(ctx context.Context, srcRef, srcPath, dstRef, dstPath,
 	started := time.Now()
 	state.mu.Lock()
 	state.startedAt = started
+	if state.dir == "" {
+		state.dir = a.transferStateDir()
+	}
 	state.mu.Unlock()
 	defer state.persist(id, true)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Master 一键安装：下载二进制 + systemd + 首次密码打印。
+# Master 一键安装：默认使用当前项目版本 v0.9.0，可通过 VERSION 覆盖。
 set -euo pipefail
-VERSION="${VERSION:-v0.1.0}"
+VERSION="${VERSION:-v0.9.0}"
 BASE_URL="${BASE_URL:-https://github.com/example/server-panel/releases/download}"
 INSTALL_DIR="/opt/server-panel"
 ARCH="$(uname -m)"
@@ -31,5 +31,5 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable --now server-panel-master
-echo "Panel: https://$(hostname -I | awk "{print \$1}"):8080"
+echo "Panel: http://$(hostname -I | awk "{print \$1}"):8080 (生产环境请配置反向代理或 TLS 参数)"
 echo "Username: admin (initial password in journalctl -u server-panel-master)"

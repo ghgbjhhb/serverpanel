@@ -538,6 +538,14 @@ func (a *App) requireJWT() gin.HandlerFunc {
 				if strings.HasSuffix(p, "/logs/:serverID") {
 					purpose = "logs"
 				}
+				// 格式预检先于任何查库：ticket 是 32 字节随机数的 hex（定长 64）。
+				// 未带 ticket（含旧的 ?token= 长效 JWT）或长度不符直接 401，
+				// 避免攻击者用随机 serverID + 空 ticket 放大成 DB 查询。
+				ticket := c.Query("ticket")
+				if ticket == "" || len(ticket) != 64 {
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"})
+					return
+				}
 				id, _, err := a.resolveMCPServer(c.Param("serverID"))
 				if err != nil {
 					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"})
@@ -549,7 +557,7 @@ func (a *App) requireJWT() gin.HandlerFunc {
 					}
 				}
 				c.Set("server_ref_resolved", true)
-				t, ok := consumeWSTicket(c.Query("ticket"), id, purpose)
+				t, ok := consumeWSTicket(ticket, id, purpose)
 				if !ok {
 					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or expired ticket"})
 					return
@@ -629,13 +637,25 @@ func (a *App) auditMiddleware() gin.HandlerFunc {
 		if c.Writer.Status() >= 400 {
 			status = "fail"
 		}
-		a.DB.Create(&AuditLog{
-			UserID: userID, ServerID: c.Param("id"),
-			Action: c.Request.Method + " " + c.FullPath(),
-			Target: c.Request.URL.Path, IP: c.ClientIP(),
-			Status: status, Detail: auditDetail(c),
-			CreatedAt: time.Now(),
+		action := c.Request.Method + " " + c.FullPath()
+		target := c.Request.URL.Path
+		ip := c.ClientIP()
+		serverID := c.Param("id")
+		detail := auditDetail(c)
+		// 同步写入（测试依赖请求返回时行已落库），但 SQLite 写锁冲突走重试，
+		// 避免审计失败静默丢失；最终失败只记日志，不影响业务响应。
+		// 记录体在闭包内构造：重试时不会带上上次尝试回填的主键。
+		err := retrySQLiteWrite(func() error {
+			return a.DB.Create(&AuditLog{
+				UserID: userID, ServerID: serverID,
+				Action: action, Target: target, IP: ip,
+				Status: status, Detail: detail,
+				CreatedAt: time.Now(),
+			}).Error
 		})
+		if err != nil {
+			logHub("audit write failed: " + action + ": " + err.Error())
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -28,7 +29,9 @@ type TaskRecord struct {
 func (a *App) recordTask(id, kind, target string) {
 	now := time.Now()
 	row := TaskRecord{ID: id, Kind: kind, Target: truncateRunes(target, 255), State: "running", Progress: -1, CreatedAt: now, UpdatedAt: now}
-	if err := a.DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"state", "progress", "exit", "message", "log_tail", "updated_at"})}).Create(&row).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"state", "progress", "exit", "message", "log_tail", "updated_at"})}).Create(&row).Error
+	}); err != nil {
 		logHub("task index: " + err.Error())
 	}
 }
@@ -65,11 +68,13 @@ func (a *App) updateTask(id string, result gin.H) {
 	if updates["state"] == "completed" || updates["state"] == "scheduled" {
 		updates["progress"] = 100
 	}
-	query := a.DB.Model(&TaskRecord{}).Where("id = ?", id)
-	if state == "running" {
-		query = query.Where("state = ?", "running")
-	}
-	if err := query.Updates(updates).Error; err != nil {
+	if err := retrySQLiteWrite(func() error {
+		query := a.DB.Model(&TaskRecord{}).Where("id = ?", id)
+		if state == "running" {
+			query = query.Where("state = ?", "running")
+		}
+		return query.Updates(updates).Error
+	}); err != nil {
 		logHub("task state: " + err.Error())
 	}
 }
@@ -93,7 +98,13 @@ func (a *App) handleTaskList(c *gin.Context) {
 		if rows[i].State != "running" || (rows[i].Kind != "transfer" && rows[i].Kind != "deploy") {
 			continue
 		}
-		result := a.mcpTransferStatus(rows[i].ID[len("transfer."):])
+		// deploy 任务同样以 "transfer.<uuid>" 写入，但历史记录可能缺前缀；
+		// 用 CutPrefix 校验可避免越界切片或切出乱码 transfer_id。
+		tid, ok := strings.CutPrefix(rows[i].ID, "transfer.")
+		if !ok {
+			continue
+		}
+		result := a.mcpTransferStatus(tid)
 		if progress, ok := result["percent"].(int); ok {
 			rows[i].Progress = progress
 		}
@@ -125,11 +136,19 @@ func (a *App) handleTaskDetail(c *gin.Context) {
 // An in-process Windows job cannot survive a Master restart. POSIX jobs
 // continue on the Agent; their real state is queried on demand.
 func (a *App) recoverTaskIndex() {
-	a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%", "automation.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%", "automation.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"}).Error
+	}); err != nil {
+		logHub("task recover: " + err.Error())
+	}
 }
 
 func (a *App) pruneTaskIndex(now time.Time) {
-	a.DB.Where("updated_at < ?", now.Add(-7*24*time.Hour)).Delete(&TaskRecord{})
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Where("updated_at < ?", now.Add(-7*24*time.Hour)).Delete(&TaskRecord{}).Error
+	}); err != nil {
+		logHub("task prune: " + err.Error())
+	}
 }
 
 func (a *App) checkMCPJob(ctx context.Context, id string, offset int64, maxBytes int) gin.H {
