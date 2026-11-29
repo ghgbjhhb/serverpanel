@@ -3,19 +3,21 @@
     <PageHead v-if="!hideHead" title="应用商店" desc="Docker 应用一键安装部署与自建服务市场">
       <template #icon><ShoppingBag class="hicon text-brand" /></template>
       <template #actions>
-        <span class="lbl-srv">目标服务器：</span>
-        <ServerPicker
-          :model-value="targetServerId"
-          placeholder="选择服务器"
-          width="230px"
-          :filter="s => s.status === 'online'"
-          @update:model-value="onServerChange"
-        />
-        <el-button @click="goToContainers">容器管理</el-button>
-        <el-button type="primary" plain :loading="refreshing" @click="refreshStore">
-          <RotateCw class="btn-ico" :class="{ spinning: refreshing }" />
-          <span>刷新状态</span>
-        </el-button>
+        <div class="store-head-controls">
+          <span class="lbl-srv">目标服务器：</span>
+          <ServerPicker
+            :model-value="targetServerId"
+            placeholder="选择服务器"
+            width="230px"
+            :filter="s => s.status === 'online'"
+            @update:model-value="onServerChange"
+          />
+          <el-button @click="goToContainers">容器管理</el-button>
+          <el-button type="primary" plain :loading="refreshing" @click="refreshStore">
+            <RotateCw class="btn-ico" :class="{ spinning: refreshing }" />
+            <span>刷新状态</span>
+          </el-button>
+        </div>
       </template>
     </PageHead>
 
@@ -684,10 +686,16 @@ onUnmounted(() => { deployEpoch.invalidate(); });
 </script>
 
 <style scoped>
+.store-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .lbl-srv {
   font-size: 13px;
   color: var(--ink-3);
-  margin-right: -4px;
+  line-height: 1.5;
 }
 .btn-ico {
   width: 14px;
@@ -748,8 +756,9 @@ onUnmounted(() => { deployEpoch.invalidate(); });
 /* 应用网格 */
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+  align-items: stretch;
 }
 
 .app-card {
@@ -875,6 +884,8 @@ onUnmounted(() => { deployEpoch.invalidate(); });
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
@@ -893,16 +904,21 @@ onUnmounted(() => { deployEpoch.invalidate(); });
 
 .card-btn-wrap {
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* 弹窗样式 */
+.dialog-content :deep(.el-form-item) { margin-bottom: 18px; }
+.dialog-content :deep(.el-form-item__label) { font-weight: 500; }
 .dialog-app-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px;
-  background: var(--bg);
+  padding: 12px 14px;
+  background: var(--hover);
+  border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 18px;
 }
@@ -936,14 +952,21 @@ onUnmounted(() => { deployEpoch.invalidate(); });
   align-items: center;
   gap: 8px;
   font-size: 13px;
+  line-height: 1.6;
   margin-bottom: 12px;
 }
 
 .deploy-log-area {
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.6;
   background: var(--term-bg, #0b0f19);
   color: var(--term-fg, #e2e8f0);
+}
+.deploy-log-area :deep(.el-textarea__inner) {
+  background: var(--term-bg, #0b0f19);
+  color: var(--term-fg, #e2e8f0);
+  border-color: var(--border);
+  line-height: 1.6;
 }
 
 .success-actions {
@@ -953,9 +976,11 @@ onUnmounted(() => { deployEpoch.invalidate(); });
 .access-url-card {
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 10px 14px;
   background: var(--ok-bg);
-  border: 1px solid rgba(22, 163, 74, 0.2);
+  border: 1px solid var(--card-border);
   border-radius: 8px;
   font-size: 13px;
 }
@@ -968,14 +993,16 @@ onUnmounted(() => { deployEpoch.invalidate(); });
 .url-link {
   color: var(--ok);
   font-weight: 700;
-  font-family: monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
   text-decoration: underline;
 }
 
 .dialog-foot-flex {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
   width: 100%;
 }
 

@@ -658,6 +658,7 @@ import { escapeHTML } from "../utils/escapeHTML";
 import { serverAddress } from "../utils/serverAddress";
 import { useServers } from "../composables/useServers";
 import { useECharts } from "../composables/useECharts";
+import { useTheme } from "../composables/useTheme";
 
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, CanvasRenderer]);
 
@@ -730,6 +731,7 @@ interface TrafficSummaryResponse {
 
 const route = useRoute();
 const { servers, refresh: refreshServers } = useServers();
+const { theme } = useTheme();
 
 // 模式：overview (全网总览) vs detail (单机深度分析)
 const initialSid = String(route.params.id || route.query.server_id || "");
@@ -1171,30 +1173,34 @@ function renderOverviewChart() {
     tooltip: {
       trigger: "axis",
       axisPointer: { type: "shadow" },
-      backgroundColor: dark ? "#1e293b" : "#ffffff",
-      borderColor: dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.08)",
+      backgroundColor: dark ? "rgba(19,27,46,0.97)" : "rgba(255,255,255,0.98)",
+      borderColor: dark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)",
       textStyle: { color: dark ? "#f8fafc" : "#0f172a" },
+      extraCssText: "box-shadow: 0 6px 20px rgba(0,0,0,.18); border-radius: 8px; padding: 10px 12px;",
       formatter: (params: any) => {
         if (!Array.isArray(params) || !params.length) return "";
         const name = escapeHTML(params[0].name);
         const rx = params.find((p: any) => p.seriesName === "接收 RX")?.value || 0;
         const tx = params.find((p: any) => p.seriesName === "发送 TX")?.value || 0;
         const total = rx + tx;
+        const labelColor = dark ? "#cbd5e1" : "#475569";
+        const totalColor = dark ? "#a5b4fc" : "#4f46e5";
+        const hintColor = dark ? "#94a3b8" : "#64748b";
         return `
           <div style="font-weight: 600; margin-bottom: 6px;">${name}</div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #6366f1;">↓ 接收 (RX):</span>
+            <span style="color: #818cf8;">↓ 接收 (RX):</span>
             <span style="font-weight: 600;">${fmtBytes(rx)}</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #10b981;">↑ 发送 (TX):</span>
+            <span style="color: #34d399;">↑ 发送 (TX):</span>
             <span style="font-weight: 600;">${fmtBytes(tx)}</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${dark ? '#334155' : '#e2e8f0'};">
-            <span style="color: var(--ink-3);">今日总吞吐:</span>
-            <span style="font-weight: 700; color: #4f46e5;">${fmtBytes(total)}</span>
+            <span style="color: ${labelColor};">今日总吞吐:</span>
+            <span style="font-weight: 700; color: ${totalColor};">${fmtBytes(total)}</span>
           </div>
-          <div style="font-size: 11px; color: #94a3b8; margin-top: 6px;">点击柱体查看单机深度报表</div>
+          <div style="font-size: 11px; color: ${hintColor}; margin-top: 6px;">点击柱体查看单机深度报表</div>
         `;
       }
     },
@@ -1272,9 +1278,10 @@ function renderDetailChart() {
     tooltip: {
       trigger: "axis",
       axisPointer: { type: isBar ? "shadow" : "cross" },
-      backgroundColor: dark ? "#1e293b" : "#ffffff",
-      borderColor: dark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.08)",
+      backgroundColor: dark ? "rgba(19,27,46,0.97)" : "rgba(255,255,255,0.98)",
+      borderColor: dark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)",
       textStyle: { color: dark ? "#f8fafc" : "#0f172a" },
+      extraCssText: "box-shadow: 0 6px 20px rgba(0,0,0,.18); border-radius: 8px; padding: 10px 12px;",
       formatter: (params: any) => {
         if (!Array.isArray(params) || !params.length) return "";
         const title = escapeHTML(params[0].name);
@@ -1283,19 +1290,21 @@ function renderDetailChart() {
         const total = rx + tx;
         const rxPercent = total > 0 ? ((rx / total) * 100).toFixed(1) : "0.0";
         const txPercent = total > 0 ? ((tx / total) * 100).toFixed(1) : "0.0";
+        const labelColor = dark ? "#cbd5e1" : "#475569";
+        const totalColor = dark ? "#a5b4fc" : "#4f46e5";
         return `
           <div style="font-weight: 600; margin-bottom: 6px;">时间: ${title}</div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #6366f1;">↓ 接收 (RX):</span>
+            <span style="color: #818cf8;">↓ 接收 (RX):</span>
             <span style="font-weight: 600;">${fmtBytes(rx)} (${rxPercent}%)</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #10b981;">↑ 发送 (TX):</span>
+            <span style="color: #34d399;">↑ 发送 (TX):</span>
             <span style="font-weight: 600;">${fmtBytes(tx)} (${txPercent}%)</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${dark ? '#334155' : '#e2e8f0'};">
-            <span style="color: var(--ink-3);">总吞吐:</span>
-            <span style="font-weight: 700; color: #4f46e5;">${fmtBytes(total)}</span>
+            <span style="color: ${labelColor};">总吞吐:</span>
+            <span style="font-weight: 700; color: ${totalColor};">${fmtBytes(total)}</span>
           </div>
         `;
       }
@@ -1372,6 +1381,15 @@ watch(servers, () => {
   }
 }, { immediate: true });
 
+// 主题切换时立即按当前配色重绘图表（坐标轴/网格/Tooltip/面积渐变）
+watch(theme, () => {
+  if (viewMode.value === "overview") {
+    renderOverviewChart();
+  } else {
+    renderDetailChart();
+  }
+});
+
 onMounted(() => {
   if (viewMode.value === "overview") {
     loadOverview();
@@ -1436,13 +1454,18 @@ onUnmounted(() => {
 .kpi-desc { font-size: 12px; color: var(--ink-3); margin-top: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 .sub-pill {
+  display: inline-flex;
+  align-items: center;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   padding: 1px 7px;
-  border-radius: 4px;
+  border-radius: 99px;
+  white-space: nowrap;
+  border: 1px solid transparent;
 }
-.sub-pill.down { background: rgba(99, 102, 241, 0.12); color: #6366f1; }
-.sub-pill.up { background: rgba(16, 185, 129, 0.12); color: #10b981; }
+.sub-pill.down { background: var(--brand-bg); color: var(--brand); border-color: color-mix(in srgb, var(--brand) 20%, transparent); }
+.sub-pill.up { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 20%, transparent); }
 
 .text-brand { color: var(--brand); }
 .text-ok { color: var(--ok); }
@@ -1626,9 +1649,20 @@ onUnmounted(() => {
 }
 .cap-sub {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 4px;
   flex-wrap: wrap;
-  opacity: 0.85;
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.cap-sub span {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--hover);
+  white-space: nowrap;
 }
 .cap-offset-tool {
   display: flex;

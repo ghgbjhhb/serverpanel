@@ -540,7 +540,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.15);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--brand) 18%, transparent);
 }
 
 .brand-icon .icon-svg {
@@ -583,19 +583,19 @@ onUnmounted(() => {
 .overall-pulse.operational {
   background: var(--ok-bg);
   color: var(--ok);
-  border-color: rgba(22, 163, 74, 0.2);
+  border-color: color-mix(in srgb, var(--ok) 25%, transparent);
 }
 
 .overall-pulse.degraded {
   background: var(--warn-bg);
   color: var(--warn);
-  border-color: rgba(217, 119, 6, 0.2);
+  border-color: color-mix(in srgb, var(--warn) 25%, transparent);
 }
 
 .overall-pulse.critical {
   background: var(--bad-bg);
   color: var(--bad);
-  border-color: rgba(220, 38, 38, 0.2);
+  border-color: color-mix(in srgb, var(--bad) 25%, transparent);
 }
 
 .pulse-dot {
@@ -711,6 +711,19 @@ onUnmounted(() => {
   .kpi-grid {
     grid-template-columns: 1fr;
   }
+
+  .header-inner { padding: 12px 16px; }
+  .header-right { gap: 10px; }
+  .brand-title { font-size: 18px; }
+  .status-body { padding: 16px; }
+  .toolbar { align-items: stretch; flex-direction: column; gap: 12px; }
+  .toolbar-right { justify-content: space-between; }
+  .search-input { width: 100%; }
+  .server-cards-grid { grid-template-columns: 1fr; }
+  .matrix-grid { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; }
+  .carrier-avg-grid { gap: 6px; }
+  .carrier-col { padding: 6px 8px; }
+  .footer-inner { flex-direction: column; gap: 4px; }
 }
 
 .kpi-box {
@@ -842,9 +855,9 @@ onUnmounted(() => {
   border-radius: 4px;
 }
 
-.c-tag.ct { background: rgba(37, 99, 235, 0.12); color: #2563eb; }
-.c-tag.cu { background: rgba(217, 119, 6, 0.12); color: #d97706; }
-.c-tag.cm { background: rgba(22, 163, 74, 0.12); color: #16a34a; }
+.c-tag.ct { background: var(--info-bg); color: var(--info); }
+.c-tag.cu { background: var(--warn-bg); color: var(--warn); }
+.c-tag.cm { background: var(--ok-bg); color: var(--ok); }
 
 .c-speed {
   font-weight: 700;
@@ -926,7 +939,7 @@ onUnmounted(() => {
 }
 
 .search-input {
-  padding: 6px 12px 6px 32px;
+  padding: 7px 12px 7px 32px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -934,11 +947,14 @@ onUnmounted(() => {
   font-size: 13px;
   outline: none;
   width: 190px;
-  transition: border-color .15s ease;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
+
+.search-input::placeholder { color: var(--ink-3); opacity: .7; }
 
 .search-input:focus {
   border-color: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 15%, transparent);
 }
 
 .view-switch {
@@ -981,7 +997,7 @@ onUnmounted(() => {
 .server-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 16px;
+  gap: 14px;
 }
 
 .server-card {
@@ -989,11 +1005,11 @@ onUnmounted(() => {
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
   border-radius: 12px;
-  padding: 18px 20px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  transition: transform .15s ease, box-shadow .15s ease;
+  gap: 12px;
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
 }
 
 .server-card:hover {
@@ -1230,7 +1246,7 @@ onUnmounted(() => {
 .matrix-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .matrix-cell {

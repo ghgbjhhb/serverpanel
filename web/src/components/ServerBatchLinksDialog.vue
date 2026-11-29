@@ -447,9 +447,11 @@ watch(
 }
 .server-tags-box {
   background: var(--hover);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 14px;
+  color: var(--ink-2);
 }
 .box-title {
   font-size: 12px;
@@ -501,10 +503,12 @@ watch(
 
 .batch-result-card {
   background: var(--brand-bg);
-  border: 1px solid var(--brand);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--brand);
   border-radius: 10px;
   padding: 14px 16px;
   margin-bottom: 14px;
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -533,8 +537,9 @@ watch(
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--brand) 28%, transparent);
 }
+.copy-main-btn:hover { box-shadow: 0 4px 14px color-mix(in srgb, var(--brand) 38%, transparent); }
 .result-sub-actions {
   display: flex;
   align-items: center;
@@ -546,31 +551,39 @@ watch(
 
 .preview-box {
   margin-top: 4px;
-  border-top: 1px dashed var(--border);
-  padding-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
 }
 .preview-tabs {
   display: flex;
-  gap: 12px;
-  margin-bottom: 6px;
+  gap: 16px;
+  margin-bottom: 8px;
   font-size: 12px;
+  border-bottom: 1px solid var(--border);
 }
 .preview-tab {
   cursor: pointer;
   color: var(--ink-3);
-  padding-bottom: 2px;
+  padding: 0 0 5px;
+  transition: color .15s;
 }
+.preview-tab:hover { color: var(--ink-2); }
 .preview-tab.active {
   color: var(--brand);
   font-weight: 600;
   border-bottom: 2px solid var(--brand);
+  margin-bottom: -1px;
 }
 .preview-textarea :deep(.el-textarea__inner) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-size: 11px;
   line-height: 1.5;
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-color: var(--border);
+  border-radius: 6px;
 }
 
 .result-table-header {

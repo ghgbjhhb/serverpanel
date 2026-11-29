@@ -3,12 +3,12 @@
     <div class="box">
       <h1>◈ Panel</h1>
       <p class="muted">多服务器统一管理面板</p>
-      <el-input v-model="username" placeholder="用户名" style="margin:14px 0" @keyup.enter="go" />
+      <el-input v-model="username" placeholder="用户名" style="margin:0 0 14px" @keyup.enter="go" />
       <el-input v-model="password" type="password" placeholder="密码" show-password @keyup.enter="go" />
       <!-- 只在服务端确认该账户开启了 2FA（mfa_required）后才出现验证码框，
            未开启 2FA 的账户登录页保持干净，避免误以为被强制 2FA。 -->
       <template v-if="otpRequired">
-        <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" style="margin-top:12px" @keyup.enter="go">
+        <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" style="margin-top:14px" @keyup.enter="go">
           <template #prefix><ShieldCheck style="width:14px;height:14px;align-self:center" /></template>
         </el-input>
         <p class="muted" style="font-size:12px;margin:6px 0 0">已开启两步验证：请输入 6 位动态码或恢复码</p>
@@ -16,11 +16,11 @@
       <!-- 多次失败后服务端要求验证码：图形 4 位，点图可换一张 -->
       <template v-if="captchaRequired">
         <div class="caprow">
-          <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" style="margin-top:12px" @keyup.enter="go" />
+          <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" style="margin-top:14px" @keyup.enter="go" />
           <img v-if="captchaSVG" :src="captchaSVG" alt="验证码" title="看不清？点我换一张" @click="loadCaptcha" />
         </div>
       </template>
-      <el-button type="primary" size="large" :loading="loading" @click="go" style="width:100%;margin-top:20px;border-radius:10px">登 录</el-button>
+      <el-button type="primary" size="large" :loading="loading" @click="go" style="width:100%;margin-top:22px;border-radius:10px">登 录</el-button>
       <p v-if="err" class="err">{{ err }}</p>
     </div>
   </div>
@@ -103,10 +103,11 @@ async function go() {
   border-radius: 20px;
   padding: 40px 36px;
   width: 380px;
-  box-shadow: 0 20px 48px -8px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0,0,0,0.03);
+  box-shadow: var(--card-shadow), 0 0 0 1px color-mix(in srgb, var(--surface) 60%, transparent) inset;
 }
 .box h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
 .err { color: var(--bad); font-size: 13px; margin: 10px 0 0; text-align: center; }
 .caprow { display: flex; gap: 8px; align-items: center; }
-.caprow img { height: 40px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; margin-top: 12px; }
+.caprow img { height: 40px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; margin-top: 14px; background: var(--surface); filter: brightness(1.05); }
+[data-theme="dark"] .caprow img { filter: brightness(0.92) contrast(1.05); border-radius: 9px; }
 </style>

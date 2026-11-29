@@ -332,23 +332,36 @@ onMounted(async () => {
   flex-direction: column;
   gap: 16px;
 }
+/* 设置区块卡片：留白与标题/说明层级统一 */
+.settings-col > .card { padding: 20px 22px; }
+.settings-col > .card h3 { margin: 0 0 14px; font-size: 14px; color: var(--ink); font-weight: 650; }
+.settings-col > .card h4 { margin: 16px 0 12px; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.settings-col > .card p.muted { line-height: 1.6; margin: 0 0 12px; }
+.settings-col > .card :deep(.el-form-item) { margin-bottom: 16px; }
+.settings-col > .card :deep(.el-form-item__label) { color: var(--ink-2); font-weight: 500; }
+.settings-col > .card :deep(.el-form-item:last-child) { margin-bottom: 0; }
 .card-header-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 .card-header-row h3 {
   margin: 0;
 }
 .recovery-box {
-  background: var(--bg);
+  background: var(--term-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 12px;
-  font-family: monospace;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
+  line-height: 1.7;
+  color: var(--term-fg);
   margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 @media (max-width: 640px) {
   .settings-grid {

@@ -1,7 +1,13 @@
 import { createApp } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
+// 官方暗色变量必须先于业务样式加载；html.dark 由 useTheme 同步维护。
+import "element-plus/theme-chalk/dark/css-vars.css";
 import "./style.css";
+import { applyTheme } from "./composables/useTheme";
+
+// 挂载前同步套用持久化主题：刷新、直达 /login 都不会先闪一下白底。
+applyTheme();
 
 // Element Plus 按需引入（vite.config.ts 的 Components/AutoImport 插件提供）：
 // 不再全量 import ElementPlus + 全量 CSS，模板 el-* 自动注册样式按需加载。

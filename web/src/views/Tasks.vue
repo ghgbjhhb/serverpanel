@@ -6,13 +6,13 @@
   </PageHead>
   <div v-if="lifecycle.length" class="card" style="margin-bottom:16px">
     <h3>面板维护任务</h3>
-    <div v-for="item in lifecycle" :key="item.name" style="padding:10px 0;border-bottom:1px solid var(--el-border-color-lighter)">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div v-for="item in lifecycle" :key="item.name" class="lifecycle-row">
+      <div class="lifecycle-line">
         <strong>{{ item.name }}</strong><el-tag size="small" :type="tagType(item.phase)">{{ stateLabel(item.phase) }}</el-tag>
         <span v-if="item.version">{{ item.version }}</span>
         <span class="muted">{{ item.updated_at ? fmtTime(item.updated_at) : '' }}</span>
       </div>
-      <p class="muted" style="margin:5px 0;overflow-wrap:anywhere">{{ item.message }}</p>
+      <p class="muted lifecycle-msg">{{ item.message }}</p>
     </div>
   </div>
   <div class="card">
@@ -29,7 +29,7 @@
       <el-table-column label="类型" width="125"><template #default="{ row }">{{ kinds[row.kind] || row.kind }}</template></el-table-column>
       <el-table-column label="目标" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ names[row.target] || row.target }}</template></el-table-column>
       <el-table-column label="状态" width="110"><template #default="{ row }"><el-tag size="small" :type="tagType(row.state)">{{ stateLabel(row.state) }}</el-tag></template></el-table-column>
-      <el-table-column label="进度" width="145"><template #default="{ row }"><el-progress v-if="row.progress >= 0" :percentage="row.progress" :show-text="true" /><span v-else class="muted">—</span></template></el-table-column>
+      <el-table-column label="进度" width="145" class-name="progress-cell"><template #default="{ row }"><el-progress v-if="row.progress >= 0" :percentage="row.progress" :show-text="true" /><span v-else class="muted">—</span></template></el-table-column>
       <el-table-column label="最近更新" min-width="165"><template #default="{ row }">{{ fmtTime(row.updated_at) }}</template></el-table-column>
       <el-table-column label="操作" width="100"><template #default="{ row }"><el-button link type="primary" @click="open(row)">详情</el-button></template></el-table-column>
     </el-table>
@@ -103,5 +103,10 @@ onMounted(async()=>{
 onBeforeUnmount(()=>clearInterval(timer));
 </script>
 <style scoped>
-.task-log{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;background:var(--el-fill-color-light);padding:12px;border-radius:6px;font-size:12px}
+.lifecycle-row { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.lifecycle-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.lifecycle-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lifecycle-msg { margin: 6px 0 0; overflow-wrap: anywhere; line-height: 1.6; }
+:deep(.el-table .progress-cell .cell) { padding-right: 18px; }
+.task-log { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; background: var(--term-bg); color: var(--term-fg); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 12px; border-radius: 6px; font-size: 12px; line-height: 1.6; }
 </style>

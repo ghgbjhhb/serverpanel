@@ -396,7 +396,7 @@
       </el-button>
     </div>
     <el-collapse-transition>
-      <div v-show="!attentionCollapsed" class="card list" style="margin-top:8px">
+      <div v-show="!attentionCollapsed" class="card list attention-list">
         <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
           <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
           <span class="name">{{ s.name }}<span class="muted"> · {{ serverAddress(s) || s.hostname || '—' }}</span></span>
@@ -877,7 +877,7 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   box-shadow: var(--card-shadow-hover);
 }
 .kpi-card.alert {
-  border-color: rgba(220, 38, 38, 0.4);
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
   background: linear-gradient(to bottom right, var(--surface), var(--bad-bg));
 }
 .kpi-icon-wrap {
@@ -1002,8 +1002,8 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   box-shadow: var(--card-shadow-hover);
 }
 .server-card.has-alert {
-  border-color: rgba(220, 38, 38, 0.5);
-  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
+  border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bad) 20%, transparent);
 }
 .server-card.is-offline {
   opacity: 0.75;
@@ -1029,12 +1029,19 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   border-radius: 99px;
   flex-shrink: 0;
 }
-.status-dot.ok { background: var(--ok); box-shadow: 0 0 0 2px var(--ok-bg); }
-.status-dot.bad { background: var(--bad); }
+.status-dot.ok { background: var(--ok); box-shadow: 0 0 0 2px var(--ok-bg); position: relative; }
+.status-dot.ok::after {
+  content: ""; position: absolute; inset: -3px; border-radius: inherit;
+  border: 1px solid var(--ok); animation: dot-pulse 2.4s ease-out infinite;
+}
+.status-dot.bad { background: var(--bad); box-shadow: 0 0 0 2px var(--bad-bg); }
+@keyframes dot-pulse { 0% { transform: scale(.75); opacity: .7; } 70%, 100% { transform: scale(1.5); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .status-dot.ok::after { animation: none; display: none; } }
 .server-name {
   font-size: 15px;
   font-weight: 600;
   color: var(--ink);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1042,15 +1049,20 @@ usePolling(() => { now.value = Date.now(); }, 10000);
 .server-card:hover .server-name { color: var(--brand); }
 .ren-btn {
   opacity: 0;
+  flex-shrink: 0;
   background: none;
   border: none;
   color: var(--ink-3);
   cursor: pointer;
-  font-size: 12px;
-  padding: 0 2px;
-  transition: opacity .15s;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+  transition: opacity .15s, color .15s, background-color .15s;
 }
-.server-card:hover .ren-btn { opacity: 1; }
+.server-card:hover .ren-btn,
+.ren-btn:focus-visible { opacity: 1; }
+.ren-btn:hover { color: var(--brand); background: var(--brand-bg); }
 .quick-actions {
   display: flex;
   align-items: center;
@@ -1090,10 +1102,15 @@ usePolling(() => { now.value = Date.now(); }, 10000);
 .meta-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 6px 0 4px;
+  gap: 7px;
+  margin: 8px 0 5px;
 }
 .ip-tag {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13px;
   font-weight: 600;
@@ -1114,23 +1131,28 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-2);
-  background: rgba(100, 116, 139, 0.12);
-  border: 1px solid rgba(100, 116, 139, 0.2);
+  background: var(--hover);
+  border: 1px solid var(--border);
   padding: 1px 7px;
   border-radius: 5px;
+  flex-shrink: 0;
 }
 .note-box {
   font-size: 12px;
+  line-height: 1.6;
   color: var(--ink-2);
   background: var(--hover);
-  border-radius: 6px;
-  padding: 3px 8px;
-  margin-bottom: 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 9px;
+  margin-bottom: 10px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  transition: border-color .15s ease, color .15s ease;
 }
+.note-box:hover { border-color: var(--brand); }
 .note-box.empty { color: var(--ink-3); opacity: 0.9; }
 
 /* 资源进度条 */
@@ -1158,9 +1180,9 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   background: var(--hover);
   border-radius: 99px;
   overflow: hidden;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.05);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ink) 8%, transparent);
 }
-[data-theme="dark"] .m-bar-wrap { background: rgba(255, 255, 255, 0.08); }
+[data-theme="dark"] .m-bar-wrap { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .m-bar {
   height: 100%;
   border-radius: 99px;
@@ -1179,11 +1201,11 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   color: var(--ink);
 }
 .m-val.text-bad {
-  color: #dc2626;
+  color: var(--bad);
   font-weight: 800;
 }
 .m-val.text-warn {
-  color: #d97706;
+  color: var(--warn);
   font-weight: 800;
 }
 
@@ -1192,9 +1214,10 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 10px;
-  padding: 7px 10px;
+  margin-top: 12px;
+  padding: 8px 11px;
   background: var(--hover);
+  border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1209,8 +1232,8 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   font-size: 13px;
   line-height: 1;
 }
-.down-arr { color: #2563eb; }
-.up-arr { color: #8b5cf6; }
+.down-arr { color: var(--info); }
+.up-arr { color: var(--brand); }
 .net-item b {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-weight: 700;
@@ -1226,10 +1249,10 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 7px;
+  margin-top: 10px;
   padding: 0 4px;
   font-size: 11.5px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-weight: 500;
 }
 .foot-dot { opacity: 0.5; }
@@ -1246,20 +1269,26 @@ usePolling(() => { now.value = Date.now(); }, 10000);
 /* 表格视图样式 */
 .table-card { padding: 8px 16px; }
 .compact-table :deep(.el-table__row) { cursor: pointer; }
-.table-name-wrap { display: flex; flex-direction: column; }
-.table-name { display: flex; align-items: center; gap: 6px; }
-.table-name strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.compact-table :deep(.el-table__body td.el-table__cell) { color: var(--ink); }
+[data-theme="dark"] .compact-table :deep(.el-table__body tr:hover > td.el-table__cell) { background: color-mix(in srgb, var(--brand) 12%, var(--surface)); }
+.table-name-wrap { display: flex; flex-direction: column; min-width: 0; }
+.table-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.table-name strong { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-name:hover strong { color: var(--brand); }
 .table-ip {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--ink-2);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.table-note-mini { color: var(--ink-3); font-weight: 400; opacity: 0.85; }
+.table-note-mini { color: var(--ink-3); font-weight: 400; opacity: 0.92; }
 .badge-alert-mini { font-size: 10px; color: var(--bad); background: var(--bad-bg); border-radius: 4px; padding: 0 4px; font-weight: 600; }
 .table-metric { display: flex; align-items: center; gap: 8px; }
 .table-metric .m-val { min-width: 40px; text-align: left; }
+.table-metric .m-bar-wrap { min-width: 42px; height: 7px; background: var(--hover); }
 .table-net { display: flex; flex-direction: column; font-size: 12px; gap: 2px; }
 .table-net .net-row { display: inline-flex; align-items: center; gap: 4px; }
 .table-net b { font-size: 12px; font-weight: 700; color: var(--ink); }
@@ -1280,20 +1309,22 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   background: var(--surface);
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 12px 18px;
   cursor: pointer;
-  transition: all .2s ease;
+  transition: border-color .2s ease, box-shadow .2s ease;
 }
-.attention-header:hover { border-color: var(--brand); }
+.attention-header:hover { border-color: var(--brand); box-shadow: var(--card-shadow-hover); }
+.attention-header strong { font-size: 13px; color: var(--ink); }
 .attention-title { display: flex; align-items: center; gap: 8px; }
-.bad-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--bad); }
+.bad-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); flex-shrink: 0; }
 .tip-text { font-size: 12px; margin-left: 6px; }
+.attention-list { margin-top: 8px; border-radius: 12px; padding: 4px 18px; }
 .list { padding: 4px 24px; }
-.row { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
+.row { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--border); cursor: pointer; transition: color .15s ease; }
 .row:last-child { border: 0; }
 .row:hover .name { color: var(--brand); }
-.name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { font-weight: 600; flex: 1; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name .muted { font-weight: 400; margin-left: 6px; }
 .why { font-size: 12px; }
 /* 三网微胶囊与账期流量条 */

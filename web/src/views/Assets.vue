@@ -11,12 +11,12 @@
     </div>
     <div class="card fx-card">
       <div class="fx-head" @click="fxCollapsed = !fxCollapsed">
-        <span class="muted">参考汇率折算总览（非精确账目）</span>
+        <span class="fx-label">参考汇率折算总览（非精确账目）</span>
         <el-button link size="small" type="primary">{{ fxCollapsed ? '展开 ▾' : '收起 ▴' }}</el-button>
       </div>
       <template v-if="!fxCollapsed">
-        <h2>¥ {{ money(fxTotals.month) }}</h2>
-        <span class="muted">参考折合月费 · 折合年费 ¥ {{ money(fxTotals.month*12) }}</span>
+        <h2 class="fx-total">¥ {{ money(fxTotals.month) }}</h2>
+        <span class="fx-sub">参考折合月费 · 折合年费 ¥ {{ money(fxTotals.month*12) }}</span>
         <div class="fx-rates">
           <span v-for="currency in fxCurrencies" :key="currency" class="fx-rate">
             <label>{{ currency }}</label>
@@ -38,7 +38,7 @@
       <el-table-column label="剩余时间" width="110"><template #default="{row}"><el-tag v-if="row.days!==null" size="small" :type="row.days<0?'danger':row.days<=30?'warning':'success'">{{ row.days<0?'逾期 '+(-row.days)+'天':row.days+' 天' }}</el-tag><span v-else>—</span></template></el-table-column>
       <el-table-column label="带宽" width="110"><template #default="{row}">{{ row.asset?.bandwidth_mbps ? row.asset.bandwidth_mbps+' Mbps' : '—' }}</template></el-table-column>
       <el-table-column label="提醒" width="100"><template #default="{row}">{{ row.asset?.reminder_days ? '提前 '+row.asset.reminder_days+'天' : '关闭' }}</template></el-table-column>
-      <el-table-column label="操作" width="210"><template #default="{row}">
+      <el-table-column label="操作" width="210" class-name="asset-actions"><template #default="{row}">
         <el-button link type="primary" @click="edit(row)">编辑</el-button>
         <el-button v-if="row.asset?.renewal_date" link type="success" @click="renew(row)">续期 +{{ row.asset.cycle_months }}月</el-button>
         <el-button v-if="row.asset" link type="danger" @click="remove(row)">清除</el-button>
@@ -161,12 +161,48 @@ async function remove(row:AssetRow){
 onMounted(load);
 </script>
 <style scoped>
-.asset-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}
-.asset-summary h2{margin:8px 0;font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
-.fx-card{grid-column:span 1}
-.fx-head{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer}
-.fx-rates{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 4px}
-.fx-rate{display:inline-flex;align-items:center;gap:4px}
-.fx-rate label{font-size:12px;color:var(--muted)}
-.fx-rate :deep(.el-input-number){width:100px}
+.asset-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+  align-items: stretch;
+}
+.asset-summary > .card {
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  padding: 16px 18px;
+}
+.asset-summary h2 {
+  margin: 8px 0 6px;
+  font-size: 22px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.asset-summary .muted { font-size: 12px; line-height: 1.5; }
+.fx-card { grid-column: span 1; display: flex; flex-direction: column; }
+.fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.fx-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.fx-total { color: var(--brand); }
+.fx-sub { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.5; }
+.fx-rates { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.fx-rate { display: inline-flex; align-items: center; gap: 4px; }
+.fx-rate label { font-size: 12px; color: var(--ink-3); }
+.fx-rate :deep(.el-input-number) { width: 100px; }
+/* 操作列均匀留白，按钮不折行 */
+:deep(.el-table .asset-actions .cell) { white-space: nowrap; }
+:deep(.el-table .asset-actions .cell .el-button + .el-button) { margin-left: 10px; }
 </style>

@@ -5,7 +5,7 @@
       <span class="muted">当前节点容器状态监控与应用商店</span>
     </div>
     <div class="embedded-actions">
-      <el-radio-group v-model="activeTab" size="small" style="margin-right: 8px" @change="onTabChange">
+      <el-radio-group v-model="activeTab" size="small" @change="onTabChange">
         <el-radio-button value="list">容器列表</el-radio-button>
         <el-radio-button value="store">应用商店</el-radio-button>
       </el-radio-group>
@@ -14,12 +14,14 @@
   </div>
   <PageHead v-else title="Docker 容器" desc="容器状态监控、生命周期管理与应用商店">
     <template #actions>
-      <el-radio-group v-model="activeTab" style="margin-right: 12px" @change="onTabChange">
-        <el-radio-button value="list">容器列表</el-radio-button>
-        <el-radio-button value="store">应用商店</el-radio-button>
-      </el-radio-group>
-      <ServerPicker v-model="sid" placeholder="选择服务器" width="220px" :filter="s => s.status === 'online'" @change="onServerChange" />
-      <el-button v-if="activeTab === 'list'" type="primary" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
+      <div class="head-controls">
+        <el-radio-group v-model="activeTab" @change="onTabChange">
+          <el-radio-button value="list">容器列表</el-radio-button>
+          <el-radio-button value="store">应用商店</el-radio-button>
+        </el-radio-group>
+        <ServerPicker v-model="sid" placeholder="选择服务器" width="220px" :filter="s => s.status === 'online'" @change="onServerChange" />
+        <el-button v-if="activeTab === 'list'" type="primary" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
+      </div>
     </template>
   </PageHead>
 
@@ -85,20 +87,20 @@
         <el-button type="primary" @click="activeTab = 'store'; onTabChange('store')">前往应用商店一键部署</el-button>
       </el-empty>
     </div>
-    <el-dialog v-model="logShow" title="Docker 安装进度" width="560px">
-      <p class="muted">后台安装日志（/tmp/docker-install.log）：</p>
-      <el-input v-model="logText" type="textarea" :rows="12" readonly />
+    <el-dialog v-model="logShow" title="Docker 安装进度" width="560px" class="log-dialog">
+      <p class="muted dialog-note">后台安装日志（/tmp/docker-install.log）：</p>
+      <el-input v-model="logText" type="textarea" :rows="12" readonly class="log-textarea mono" />
       <template #footer>
         <el-button :loading="logBusy" @click="showProgress">刷新</el-button>
         <el-button type="primary" @click="logShow = false; refresh()">刷新快照</el-button>
       </template>
     </el-dialog>
-    <el-dialog v-model="cLogShow" :title="`容器日志 · ${cLogName}`" width="68%" destroy-on-close>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <el-dialog v-model="cLogShow" :title="`容器日志 · ${cLogName}`" width="68%" destroy-on-close class="log-dialog">
+      <div class="log-dialog-toolbar">
         <span class="muted">最近 200 行日志（docker logs --tail 200）</span>
         <el-button size="small" :loading="cLogLoading" @click="fetchContainerLogs(cLogId)">刷新日志</el-button>
       </div>
-      <el-input v-model="cLogText" type="textarea" :rows="18" readonly class="mono" />
+      <el-input v-model="cLogText" type="textarea" :rows="18" readonly class="log-textarea mono" />
       <template #footer>
         <el-button @click="cLogShow = false">关闭</el-button>
         <el-button type="primary" @click="copyStr(cLogText)">复制日志</el-button>
@@ -375,20 +377,26 @@ onUnmounted(() => { requestEpoch.invalidate(); controller?.abort(); });
 <style scoped>
 .embedded-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
 .embedded-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.embedded-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.head-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sub-lead { font-size: 16px; font-weight: 700; color: var(--ink); }
 .dockact { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
 .table-wrap { overflow-x: auto; }
-.mono { font-family: monospace; font-size: 12px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }
 .taggap { margin-left: 6px; }
-.ports-wrap { display: flex; flex-direction: column; gap: 3px; }
-.port-link { color: var(--brand, #409eff); text-decoration: none; font-size: 12px; font-family: monospace; }
-.port-link:hover { text-decoration: underline; }
-.port-text { font-size: 12px; font-family: monospace; color: var(--ink-2); }
+/* 状态徽标在暗色下保持清晰边界 */
+:deep(.el-table .el-tag) { border: 1px solid var(--card-border); font-weight: 600; }
+.ports-wrap { display: flex; flex-direction: column; gap: 4px; }
+.port-link { color: var(--brand); text-decoration: none; font-weight: 600; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.port-link:hover { color: var(--info); text-decoration: underline; }
+.port-text { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); }
 .table-top-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
 }
@@ -398,5 +406,15 @@ onUnmounted(() => { requestEpoch.invalidate(); controller?.abort(); });
 .empty-container-card {
   padding: 24px 0;
   margin-top: 12px;
+}
+/* 日志弹窗：终端配色 + 表单留白 */
+.log-dialog :deep(.el-dialog__body) { padding: 12px 20px 16px; }
+.log-dialog-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.dialog-note { margin: 0 0 10px; }
+.log-textarea :deep(.el-textarea__inner) {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-color: var(--border);
+  line-height: 1.6;
 }
 </style>

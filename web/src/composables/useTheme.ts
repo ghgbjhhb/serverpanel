@@ -3,11 +3,22 @@ import { ref } from "vue";
 
 export type Theme = "light" | "dark";
 
-const theme = ref<Theme>((localStorage.getItem("theme") as Theme) || "light");
+// 隐私模式/禁用存储时 localStorage 读写都可能抛异常，统一安全兜底。
+function safeGetItem(key: string): string {
+  try { return localStorage.getItem(key) || ""; } catch { return ""; }
+}
+function safeSetItem(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* 存储不可用时仅内存切换 */ }
+}
+
+const theme = ref<Theme>((safeGetItem("theme") as Theme) || "light");
 
 export function applyTheme() {
-  document.documentElement.dataset.theme = theme.value;
-  localStorage.setItem("theme", theme.value);
+  const root = document.documentElement;
+  root.dataset.theme = theme.value;
+  // Element Plus 官方暗色 css-vars 依赖 html.dark，与 data-theme 同步维护。
+  root.classList.toggle("dark", theme.value === "dark");
+  safeSetItem("theme", theme.value);
 }
 
 export function toggleTheme() {

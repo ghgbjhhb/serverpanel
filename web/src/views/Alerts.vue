@@ -2,14 +2,16 @@
   <PageHead title="告警" desc="监控报警事件与全局阈值配置">
     <template #icon><ShieldAlert class="hicon" /></template>
     <template #actions>
-      <el-radio-group v-model="status" size="small" @change="() => { page = 1; load(); }">
-        <el-radio-button label="firing">进行中</el-radio-button>
-        <el-radio-button label="resolved">已恢复</el-radio-button>
-        <el-radio-button label="acked">已忽略</el-radio-button>
-        <el-radio-button label="all">全部</el-radio-button>
-      </el-radio-group>
-      <el-button v-if="status === 'firing' && rows.length" size="small" type="warning" plain @click="ackAll">全部忽略</el-button>
-      <el-button v-if="(status === 'resolved' || status === 'acked' || status === 'all') && rows.length" size="small" type="danger" plain @click="clearResolved">清理历史记录</el-button>
+      <div class="alert-filter-bar">
+        <el-radio-group v-model="status" size="small" @change="() => { page = 1; load(); }">
+          <el-radio-button label="firing">进行中</el-radio-button>
+          <el-radio-button label="resolved">已恢复</el-radio-button>
+          <el-radio-button label="acked">已忽略</el-radio-button>
+          <el-radio-button label="all">全部</el-radio-button>
+        </el-radio-group>
+        <el-button v-if="status === 'firing' && rows.length" size="small" type="warning" plain @click="ackAll">全部忽略</el-button>
+        <el-button v-if="(status === 'resolved' || status === 'acked' || status === 'all') && rows.length" size="small" type="danger" plain @click="clearResolved">清理历史记录</el-button>
+      </div>
     </template>
   </PageHead>
   <el-alert v-if="mutedUntil" type="warning" :closable="false" show-icon style="margin-bottom:14px">
@@ -23,17 +25,17 @@
       <el-table-column label="级别" width="110">
         <template #default="{ row }"><span class="st" :class="row.status === 'firing' ? 'bad' : 'ok'">{{ kindName(row.kind) }}</span></template>
       </el-table-column>
-      <el-table-column label="服务器" width="200">
+      <el-table-column label="服务器" width="200" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.server_id === 'master'">Master 本机</span>
           <a v-else class="go" @click.prevent="$router.push(`/servers/${row.server_id}`)">{{ names[row.server_id] || row.server_id }}</a>
         </template>
       </el-table-column>
-      <el-table-column prop="message" label="内容" />
+      <el-table-column prop="message" label="内容" min-width="280" show-overflow-tooltip />
       <el-table-column label="状态" width="90"><template #default="{ row }">{{ statusName(row.status) }}</template></el-table-column>
       <el-table-column label="触发时间" width="180"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
-      <el-table-column label="操作" width="250">
+      <el-table-column label="操作" width="250" class-name="alert-actions">
         <template #default="{ row }">
           <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
           <el-button v-if="row.kind === 'apply' && row.sub === 'upgrade' && row.status === 'firing'" link type="primary" @click="retryUpgrade(row)">重试升级</el-button>
@@ -305,4 +307,11 @@ onUnmounted(() => window.clearInterval(timer));
 </script>
 <style scoped>
 .hicon { width: 22px; height: 22px; color: var(--brand); }
+/* 顶部筛选区换行对齐 */
+.alert-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 超长节点名/告警原因省略，悬浮查看完整内容 */
+:deep(.el-table .go) { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+/* 操作按钮间距均匀、不折行 */
+:deep(.el-table .alert-actions .cell) { white-space: nowrap; }
+:deep(.el-table .alert-actions .cell .el-button + .el-button) { margin-left: 10px; }
 </style>

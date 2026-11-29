@@ -2,22 +2,24 @@
   <PageHead v-if="isGlobalView" title="Web 终端" desc="多服务器全功能实时 SSH / PTY 命令行终端">
     <template #icon><TerminalSquare class="hicon text-brand" /></template>
     <template #actions>
-      <span class="lbl-srv">目标服务器：</span>
-      <el-select
-        v-model="activeServerId"
-        placeholder="选择服务器"
-        filterable
-        style="width: 230px"
-        @change="onServerChange"
-      >
-        <el-option
-          v-for="s in serverList"
-          :key="s.id"
-          :label="`${s.name || s.hostname || s.id} (${s.status === 'online' ? '在线' : '离线'})`"
-          :value="s.id"
-          :disabled="s.status !== 'online'"
-        />
-      </el-select>
+      <div class="term-head-controls">
+        <span class="lbl-srv">目标服务器：</span>
+        <el-select
+          v-model="activeServerId"
+          placeholder="选择服务器"
+          filterable
+          style="width: 230px"
+          @change="onServerChange"
+        >
+          <el-option
+            v-for="s in serverList"
+            :key="s.id"
+            :label="`${s.name || s.hostname || s.id} (${s.status === 'online' ? '在线' : '离线'})`"
+            :value="s.id"
+            :disabled="s.status !== 'online'"
+          />
+        </el-select>
+      </div>
     </template>
   </PageHead>
 
@@ -43,6 +45,13 @@
         <span class="conn-status" :class="{ on: connected }"><span class="dot"></span>{{ connected ? "已连接" : "重连中" }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
       </div>
+    </div>
+
+    <!-- 连接提示栏 -->
+    <div class="conn-hint" :class="{ 'is-on': connected }">
+      <span class="conn-hint-dot"></span>
+      <span>{{ connected ? '终端已连接，可直接输入命令' : '正在连接 Agent PTY，连接后可直接输入命令' }}</span>
+      <span class="conn-hint-note">连接断开时按任意键自动重连</span>
     </div>
 
     <!-- 高频常用命令胶囊栏 -->
@@ -831,12 +840,32 @@ onUnmounted(() => {
 </script>
 <style scoped>
 .tlayout { display: flex; gap: 14px; align-items: stretch; }
-.sharebar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-.term-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.sharebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.sharebar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.term-head-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.term-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .conn-status { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
-.conn-status .dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+.conn-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .conn-status.on { color: var(--ok); }
-.conn-status.on .dot { background: var(--ok); box-shadow: 0 0 6px rgba(22, 163, 74, 0.4); }
+.conn-status.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok-bg); }
+/* 连接提示栏：语义变量，暗色下与终端外壳一致 */
+.conn-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--warn-bg);
+  border-radius: 8px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.conn-hint.is-on { border-color: var(--card-border); background: var(--ok-bg); color: var(--ok); }
+.conn-hint-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.conn-hint-note { margin-left: auto; color: var(--ink-3); font-size: 11px; }
 .share-dialog :deep(.el-dialog__body) {
   padding-top: 8px;
 }
@@ -900,7 +929,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25);
+  box-shadow: 0 2px 8px var(--brand-bg);
 }
 .share-sub-actions {
   display: flex;
@@ -926,9 +955,10 @@ onUnmounted(() => {
 .preview-textarea :deep(.el-textarea__inner) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 12px;
-  line-height: 1.5;
-  background: var(--surface);
-  color: var(--ink);
+  line-height: 1.6;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-color: var(--border);
 }
 .share-history-section {
   margin-top: 6px;
@@ -972,10 +1002,10 @@ onUnmounted(() => {
   justify-content: space-between;
   margin-bottom: 8px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  border-bottom: 1px solid var(--border);
 }
 .fs-title {
-  color: #e5e7eb;
+  color: var(--term-fg);
   font-size: 13px;
   font-weight: 500;
 }
@@ -993,7 +1023,7 @@ onUnmounted(() => {
   align-items: center;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg-card);
+  background: var(--surface);
   overflow: hidden;
   height: 28px;
 }
@@ -1009,7 +1039,7 @@ onUnmounted(() => {
   transition: all 0.15s ease;
 }
 .t-btn:hover {
-  background: var(--bg-hover);
+  background: var(--hover);
   color: var(--brand);
 }
 .t-font-lbl {
@@ -1029,7 +1059,7 @@ onUnmounted(() => {
   gap: 8px;
   margin-bottom: 12px;
   padding: 8px 12px;
-  background: var(--bg-card);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
 }
@@ -1040,7 +1070,7 @@ onUnmounted(() => {
 }
 .qp-pill {
   border: 1px solid var(--border);
-  background: var(--bg-hover);
+  background: var(--hover);
   color: var(--ink-2);
   border-radius: 14px;
   padding: 2px 10px;

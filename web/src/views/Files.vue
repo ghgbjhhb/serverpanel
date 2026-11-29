@@ -101,7 +101,7 @@
             <button class="bookmark-add" @click="addBookmark">+ 收藏当前</button>
           </div>
 
-          <el-table :data="displayRows" v-loading="loading" size="small" class="files-table" @row-dblclick="(r: any) => openRow(r)">
+          <el-table :data="displayRows" v-loading="loading" size="small" class="files-table" row-class-name="file-row" highlight-current-row @row-dblclick="(r: any) => openRow(r)">
             <el-table-column label="名称" min-width="260">
               <template #default="{ row }">
                 <a class="fname" @click.prevent="openRow(row)">
@@ -129,16 +129,16 @@
           <el-empty v-if="!loading && !displayRows.length" :description="searchQuery ? '未找到匹配文件' : '空目录'" />
         </div>
 
-        <el-dialog v-model="editorOpen" :title="`编辑 ${editName}`" width="72%" destroy-on-close>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <el-dialog v-model="editorOpen" :title="`编辑 ${editName}`" width="72%" destroy-on-close class="file-editor-dialog">
+          <div class="editor-meta">
             <span class="muted">{{ editPath }} · {{ editSize }} 字节 · 权限 {{ editMode }} · 上限 2MB</span>
-            <span class="muted" style="font-size:12px">支持按 Tab 键插入空格</span>
+            <span class="muted editor-hint">支持按 Tab 键插入空格</span>
           </div>
           <el-input ref="editorInputRef" v-model="editContent" type="textarea" :rows="22" class="mono" @keydown.tab.prevent="onEditorTab" />
           <template #footer>
-            <div style="display:flex;justify-content:space-between;align-items:center;width:100%">
+            <div class="editor-footer">
               <el-checkbox v-model="backupBeforeSave">保存前备份原文件（.bak）</el-checkbox>
-              <div>
+              <div class="editor-footer-actions">
                 <el-button @click="editorOpen = false">取消</el-button>
                 <el-button type="primary" :loading="saving" @click="saveEdit">保存（原子替换）</el-button>
               </div>
@@ -1027,13 +1027,13 @@ onUnmounted(() => {
 </script>
 <style scoped>
 .file-manager-card { padding: 18px 20px; }
-.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
-.crumbs { font-size: 15px; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.crumbs { font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
 .crumbs a { font-weight: 600; cursor: pointer; color: var(--ink-2); }
 .crumbs a:hover { color: var(--brand); }
-.grow { flex: 1; }
+.grow { flex: 1; min-width: 12px; }
 .path-bar { margin-bottom: 12px; max-width: 600px; }
-.quick-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; padding: 6px 10px; background: var(--bg); border-radius: 8px; }
+.quick-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; padding: 8px 12px; background: var(--hover); border: 1px solid var(--border); border-radius: 8px; }
 .quick-label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
 .qpill { font-size: 12px; font-family: monospace; background: var(--surface); color: var(--ink-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; transition: all .15s ease; display: inline-flex; align-items: center; gap: 4px; }
 .qpill:hover { border-color: var(--brand); color: var(--brand); }
@@ -1043,13 +1043,28 @@ onUnmounted(() => {
 .bookmark-add { border: 0; background: none; cursor: pointer; color: var(--brand); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 4px; }
 .bookmark-add:hover { background: var(--hover); }
 .files-table { margin-top: 4px; }
+/* 文件行 hover / 选中反馈：与暗色主题变量保持一致 */
+:deep(.el-table .file-row:hover > td.el-table__cell) { background: var(--brand-bg) !important; }
+:deep(.el-table .file-row.current-row > td.el-table__cell) { background: var(--brand-bg) !important; box-shadow: inset 2px 0 0 var(--brand); }
 .fname { cursor: pointer; display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-size: 13px; }
 .fname:hover { color: var(--brand); }
 .fname:hover .ftext { text-decoration: underline; }
 .ficon { width: 16px; height: 16px; flex-shrink: 0; }
-.ficon.dir { color: #f59e0b; }
+.ficon.dir { color: var(--warn); }
 .ficon.file { color: var(--ink-3); }
-.mono :deep(textarea) { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+.mono :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+/* 代码/日志预览弹窗：统一语义色变量 */
+.file-editor-dialog :deep(.el-dialog__body) { padding-top: 12px; }
+.editor-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; overflow-wrap: anywhere; }
+.editor-hint { flex-shrink: 0; }
+.file-editor-dialog :deep(.el-textarea__inner) {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-color: var(--border);
+  line-height: 1.6;
+}
+.editor-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; }
+.editor-footer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* 拖拽上传遮罩 & 动效 */
 .file-manager-card {
@@ -1255,7 +1270,7 @@ onUnmounted(() => {
   height: 14px;
   flex-shrink: 0;
 }
-.item-icon.dir { color: #f59e0b; }
+.item-icon.dir { color: var(--warn); }
 .item-icon.file { color: var(--ink-3); }
 .item-name {
   overflow: hidden;
@@ -1281,8 +1296,8 @@ onUnmounted(() => {
 }
 .item-badge.pending { background: var(--hover); color: var(--ink-3); }
 .item-badge.uploading { background: var(--brand-bg); color: var(--brand); }
-.item-badge.success { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
-.item-badge.error { background: rgba(239, 68, 68, 0.15); color: #dc2626; cursor: help; }
+.item-badge.success { background: var(--ok-bg); color: var(--ok); }
+.item-badge.error { background: var(--bad-bg); color: var(--bad); cursor: help; }
 .widget-footer {
   padding: 6px 14px;
   border-top: 1px solid var(--border);
@@ -1291,8 +1306,8 @@ onUnmounted(() => {
   background: var(--surface);
 }
 
-.text-success { color: #16a34a; }
-.text-danger { color: #dc2626; }
+.text-success { color: var(--ok); }
+.text-danger { color: var(--bad); }
 
 .drag-fade-enter-active, .drag-fade-leave-active {
   transition: opacity 0.2s ease, transform 0.2s ease;

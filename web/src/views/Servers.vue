@@ -3,11 +3,11 @@
     <template #icon><ServerIcon class="hicon" /></template>
     <template #actions>
       <div class="filters">
-        <el-input v-model="q" placeholder="搜索名称 / IP" clearable style="width:180px" />
-        <el-select v-model="filt" placeholder="状态" clearable style="width:110px">
+        <el-input v-model="q" placeholder="搜索名称 / IP / IPv6" clearable class="filter-search" />
+        <el-select v-model="filt" placeholder="状态" clearable class="filter-status">
           <el-option label="在线" value="online" /><el-option label="离线" value="offline" />
         </el-select>
-        <el-select v-model="grp" placeholder="全部组" clearable filterable style="width:130px">
+        <el-select v-model="grp" placeholder="全部组" clearable filterable class="filter-group">
           <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
         </el-select>
         <el-button @click="openMCPDialog"><Bot :size="15" style="margin-right:4px" />MCP 接入</el-button>
@@ -69,8 +69,8 @@
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="170" sortable :sort-method="(a: Server, b: Server) => (a.name || a.id).localeCompare(b.name || b.id)">
         <template #default="{ row }">
-          <span class="nm" @click.stop="startRename(row)">{{ row.name || row.hostname || '—' }}</span>
-          <el-button link size="small" class="renbtn" title="重命名" @click.stop="startRename(row)">✎</el-button>
+          <span class="nm" :title="row.name || row.hostname || row.id" @click.stop="startRename(row)">{{ row.name || row.hostname || '—' }}</span>
+          <el-button link size="small" class="renbtn row-icon-btn" title="重命名" @click.stop="startRename(row)">✎</el-button>
           <el-tag v-if="isOutdated(row)" size="small" type="warning" class="tag-outdated" title="旧版本 Agent，已计划后台自动静默升级">自动升级中</el-tag>
         </template>
       </el-table-column>
@@ -79,11 +79,15 @@
         <template #default="{ row }">
           <span class="nowrap ip-row">
             {{ serverAddress(row) || '—' }}
-            <el-button v-if="serverAddress(row)" link size="small" class="copybtn" title="复制 IP" @click.stop="copyIp(serverAddress(row))">⎘</el-button>
+            <el-button v-if="serverAddress(row)" link size="small" class="copybtn row-icon-btn" title="复制 IP" @click.stop="copyIp(serverAddress(row))">⎘</el-button>
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="os" label="系统" min-width="120" show-overflow-tooltip />
+      <el-table-column label="系统" min-width="100">
+        <template #default="{ row }">
+          <span class="os-cell nowrap" :title="row.os || '未知'">{{ fmtOS(row.os) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="CPU" width="140" sortable :sort-method="(a: Server, b: Server) => cpuOf(a) - cpuOf(b)">
         <template #default="{ row }"><Meter :val="cpuOf(row)" /></template>
       </el-table-column>
@@ -93,12 +97,14 @@
       <el-table-column label="心跳" width="120" sortable :sort-method="(a: Server, b: Server) => (new Date(a.last_heartbeat || 0).getTime()) - (new Date(b.last_heartbeat || 0).getTime())">
         <template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="180" fixed="right">
+      <el-table-column label="操作" width="176" fixed="right" class-name="ops-cell">
         <template #default="{ row }">
-          <el-button v-if="row.status === 'online' && supportsTerminal(row)" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
-          <el-button v-if="row.status === 'online'" link type="primary" size="small" @click.stop="$router.push(`/servers/${row.id}/files`)">文件</el-button>
-          <el-button link type="info" size="small" @click.stop="$router.push(`/servers/${row.id}`)">详情</el-button>
-          <el-button link type="danger" size="small" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
+          <span class="ops-group">
+            <el-button v-if="row.status === 'online' && supportsTerminal(row)" link type="primary" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
+            <el-button v-if="row.status === 'online'" link type="primary" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}/files`)">文件</el-button>
+            <el-button link type="info" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}`)">详情</el-button>
+            <el-button link type="danger" size="small" class="op-btn" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
+          </span>
         </template>
       </el-table-column>
     </el-table>
@@ -490,6 +496,26 @@ const groupOptions = computed(() => {
   return Array.from(s);
 });
 
+// 系统列只展示精简发行版名；完整原始字符串通过单元格 title 提供 tooltip。
+// 匹配顺序：具体发行版优先于通用家族，避免 "windows Microsoft Windows..." 这类冗余。
+function fmtOS(raw?: string): string {
+  if (!raw) return "—";
+  const s = raw.toLowerCase();
+  const known: Array<[RegExp, string]> = [
+    [/ubuntu/, "Ubuntu"], [/debian/, "Debian"], [/alpine/, "Alpine"],
+    [/centos/, "CentOS"], [/rocky/, "Rocky"], [/alma/, "AlmaLinux"],
+    [/redhat|rhel|red hat/, "RedHat"], [/fedora/, "Fedora"],
+    [/arch/, "Arch"], [/opensuse|suse/, "openSUSE"],
+    [/oracle/, "Oracle Linux"], [/amazon/, "Amazon Linux"],
+    [/windows/, "Windows"], [/darwin|macos/, "macOS"],
+    [/linux/, "Linux"], [/freebsd/, "FreeBSD"],
+  ];
+  for (const [re, label] of known) if (re.test(s)) return label;
+  // 兜底：去掉常见的平台前缀后截取首个词，保留可辨识的发行版名。
+  const cleaned = raw.replace(/^(linux|windows)\s+/i, "").trim();
+  return cleaned ? cleaned.split(/\s+/)[0].slice(0, 18) : "—";
+}
+
 function isOutdated(row: Server): boolean {
   if (isWindows(row) || !masterVer.value || !row.agent_version || row.status !== "online") return false;
   const parse = (v: string) => v.split(".").map(n => parseInt(n) || 0);
@@ -639,24 +665,62 @@ onUnmounted(() => { window.clearInterval(clock); });
 </script>
 
 <style scoped>
+.server-table-card {
+  margin-bottom: 100px;
+  /* 卡片自身留白收敛，横向不溢出；表格行高由 el-table 自身内边距控制。 */
+  padding: 14px 16px 12px;
+}
+.server-table-card :deep(.el-table__cell) { padding: 8px 0; }
+.server-table-card :deep(.el-table__header th.el-table__cell) { padding: 10px 0; }
 .server-pagination {
   display: flex; justify-content: space-between; align-items: center;
-  flex-wrap: wrap; gap: 12px; padding: 16px 0 0;
+  flex-wrap: wrap; gap: 12px; padding: 14px 0 0;
 }
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .click-rows :deep(.el-table__row) { cursor: pointer; }
 .nowrap { white-space: nowrap; }
-.nm { cursor: pointer; font-weight: 500; }
+.nm {
+  display: inline-block; max-width: calc(100% - 28px);
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+  cursor: pointer; font-weight: 500;
+}
 .nm:hover { color: var(--brand); text-decoration: underline; }
-.renbtn { opacity: 0; margin-left: 2px; vertical-align: middle; }
-.el-table__row:hover .renbtn { opacity: 1; }
-.ip-row { display: inline-flex; align-items: center; gap: 4px; }
-.copybtn { opacity: 0; padding: 0 4px; font-size: 14px; }
-.el-table__row:hover .copybtn { opacity: 1; }
-.tag-outdated { margin-left: 6px; font-size: 11px; }
+/* 行内小图标：桌面端悬浮/键盘聚焦时柔和浮现，触屏设备始终可点击。 */
+.renbtn, .copybtn {
+  opacity: 0; transition: opacity .15s ease, color .15s ease;
+  vertical-align: middle;
+}
+.copybtn { padding: 0 4px; font-size: 14px; }
+.renbtn { margin-left: 2px; }
+.el-table__row:hover .renbtn, .el-table__row:hover .copybtn,
+.row-icon-btn:focus-visible, .el-table__row:focus-within .row-icon-btn { opacity: 1; }
+@media (hover: none) {
+  .renbtn, .copybtn { opacity: .65; }
+}
+.ip-row { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.os-cell {
+  display: inline-block; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+/* 操作列：按钮紧致均匀，多按钮共用同一行且不换行撑高。 */
+.ops-cell :deep(.cell) { padding-right: 8px; }
+.ops-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.op-btn { margin: 0; padding: 0 2px; font-size: 12px; }
+.op-btn + .op-btn { position: relative; }
+.tag-outdated {
+  margin-left: 6px; font-size: 11px; line-height: 1;
+  height: 18px; padding: 0 6px; border-radius: 9px;
+  vertical-align: middle;
+}
+/* 顶部筛选：统一控件高度与对齐，分组/状态标签不挤压。 */
 .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.filters .filter-search { width: 188px; }
+.filters .filter-status { width: 108px; }
+.filters .filter-group { width: 132px; }
+.filters :deep(.el-button) { margin-left: 0; }
 
-/* 批量操作条 */
+/* 批量操作条：暗色下用清晰边界、微毛玻璃与柔和投影与表格文字区分。 */
 .batch-bar {
   display: flex;
   align-items: center;
@@ -673,13 +737,16 @@ onUnmounted(() => { window.clearInterval(clock); });
   bottom: 18px;
   z-index: 8;
   margin-bottom: 0;
-  background: var(--brand-bg);
-  border: 1px solid var(--brand);
-  border-radius: 10px;
-  box-shadow: var(--card-shadow);
+  color: var(--ink-2);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .18);
 }
 /* 保持稳定的末尾滚动空间，最后一行也不会被浮动操作栏遮住。 */
-.server-table-card { margin-bottom: 100px; }
 .batch-left {
   display: flex;
   flex-wrap: wrap;
@@ -707,7 +774,8 @@ onUnmounted(() => { window.clearInterval(clock); });
 
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }
+  .filters .filter-search { width: 150px; }
   .batch-bar { left: 14px; right: 14px; bottom: 14px; flex-direction: column; align-items: stretch; gap: 10px; }
-  .server-table-card { margin-bottom: 160px; }
+  .server-table-card { margin-bottom: 160px; padding: 10px 8px 8px; }
 }
 </style>
