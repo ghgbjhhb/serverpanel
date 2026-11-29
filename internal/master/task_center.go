@@ -133,11 +133,18 @@ func (a *App) handleTaskDetail(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"task": row, "log": row.LogTail})
 }
 
-// An in-process Windows job cannot survive a Master restart. POSIX jobs
-// continue on the Agent; their real state is queried on demand.
+// Master restart orphans every in-process task record. Windows/transfer/automation
+// jobs can never resume in a new process, and bare-UUID Linux command/deploy jobs
+// are equally unreachable after restart, so mark ALL leftover running records
+// interrupted. Only POSIX agent-side jobs with a "linux.<uuid>" ID survive the
+// restart and continue to be polled on demand (see handleTaskList/checkMCPJob).
 func (a *App) recoverTaskIndex() {
 	if err := retrySQLiteWrite(func() error {
-		return a.DB.Model(&TaskRecord{}).Where("state = ? AND (id LIKE ? OR id LIKE ? OR id LIKE ?)", "running", "windows.%", "transfer.%", "automation.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"}).Error
+		// 裸 UUID（Linux command/deploy）与 windows./transfer./automation.
+		// 前缀的残留 running 任务均为主控重启后的孤儿记录，一律标记中断；
+		// 仅 "linux.<jobID>" 前缀的 Agent 侧 POSIX 作业在重启后仍可按需
+		// 查询真实状态（见 handleTaskList/checkMCPJob），保持原语义。
+		return a.DB.Model(&TaskRecord{}).Where("state = ? AND id NOT LIKE ?", "running", "linux.%").Updates(map[string]any{"state": "interrupted", "message": "Master 已重启，原执行结果未确认"}).Error
 	}); err != nil {
 		logHub("task recover: " + err.Error())
 	}

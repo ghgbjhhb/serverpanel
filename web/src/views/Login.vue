@@ -2,25 +2,23 @@
   <div class="wrap">
     <div class="box">
       <h1>◈ Panel</h1>
-      <p class="muted">多服务器统一管理面板</p>
-      <el-input v-model="username" placeholder="用户名" style="margin:0 0 14px" @keyup.enter="go" />
+      <el-input v-model="username" placeholder="用户名" class="field user-field" @keyup.enter="go" />
       <el-input v-model="password" type="password" placeholder="密码" show-password @keyup.enter="go" />
       <!-- 只在服务端确认该账户开启了 2FA（mfa_required）后才出现验证码框，
            未开启 2FA 的账户登录页保持干净，避免误以为被强制 2FA。 -->
       <template v-if="otpRequired">
-        <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" style="margin-top:14px" @keyup.enter="go">
-          <template #prefix><ShieldCheck style="width:14px;height:14px;align-self:center" /></template>
+        <el-input v-model="otp" placeholder="输入 6 位动态码或恢复码" autocomplete="one-time-code" class="field otp-field" @keyup.enter="go">
+          <template #prefix><ShieldCheck class="otp-icon" /></template>
         </el-input>
-        <p class="muted" style="font-size:12px;margin:6px 0 0">已开启两步验证：请输入 6 位动态码或恢复码</p>
       </template>
       <!-- 多次失败后服务端要求验证码：图形 4 位，点图可换一张 -->
       <template v-if="captchaRequired">
         <div class="caprow">
-          <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" style="margin-top:14px" @keyup.enter="go" />
+          <el-input v-model="captcha" placeholder="输入右侧验证码" maxlength="8" class="field otp-field" @keyup.enter="go" />
           <img v-if="captchaSVG" :src="captchaSVG" alt="验证码" title="看不清？点我换一张" @click="loadCaptcha" />
         </div>
       </template>
-      <el-button type="primary" size="large" :loading="loading" @click="go" style="width:100%;margin-top:22px;border-radius:10px">登 录</el-button>
+      <el-button type="primary" size="large" :loading="loading" class="submit" @click="go">登 录</el-button>
       <p v-if="err" class="err">{{ err }}</p>
     </div>
   </div>
@@ -82,7 +80,7 @@ async function go() {
       otpRequired.value = true;
       err.value = "此账户已开启 2FA，请输入动态码或未使用的恢复码";
     } else {
-      err.value = "用户名、密码或验证码错误（动态码不可重复使用）";
+      err.value = "用户名、密码或验证码错误";
     }
   } finally {
     loading.value = false;
@@ -95,17 +93,21 @@ async function go() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 50% 30%, var(--brand-bg) 0%, var(--bg) 80%);
+  background: var(--bg);
 }
 .box {
   background: var(--surface);
   border: 1px solid var(--card-border);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 40px 36px;
   width: 380px;
   box-shadow: var(--card-shadow), 0 0 0 1px color-mix(in srgb, var(--surface) 60%, transparent) inset;
 }
 .box h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.user-field { margin-bottom: 14px; }
+.otp-field { margin-top: 14px; }
+.otp-icon { width: 14px; height: 14px; align-self: center; }
+.submit { width: 100%; margin-top: 22px; border-radius: 8px; }
 .err { color: var(--bad); font-size: 13px; margin: 10px 0 0; text-align: center; }
 .caprow { display: flex; gap: 8px; align-items: center; }
 .caprow img { height: 40px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; margin-top: 14px; background: var(--surface); filter: brightness(1.05); }

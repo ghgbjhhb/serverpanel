@@ -1,21 +1,24 @@
 <template>
   <div v-if="s" class="detail-container">
     <div class="detail-intro">
-      <div>
-        <div class="detail-eyebrow">SERVER INSIGHTS</div>
-        <h2>运行概览 <span>系统资源与网络流量监测</span></h2>
-      </div>
       <div class="detail-intro-state">
+        <h2>{{ s.name }}</h2>
         <span class="live-indicator" :class="{ offline: s.status !== 'online' }">
           <i class="live-dot"></i>{{ s.status === 'online' ? '运行正常' : '当前离线' }}
         </span>
-        <span class="intro-refresh">实时指标每 15 秒更新</span>
       </div>
       <!-- 三期：电源安全操作（需 Agent 声明 agent.reboot.v1 且在线） -->
       <div v-if="canPower" class="power-actions">
         <span v-if="powerReceipt" class="power-receipt" :title="powerReceipt">{{ powerReceipt }}</span>
-        <el-button size="small" type="warning" plain :loading="powerBusy === 'reboot'" :disabled="!!powerBusy" @click="powerAction('reboot')">重启系统</el-button>
-        <el-button size="small" type="danger" plain :loading="powerBusy === 'shutdown'" :disabled="!!powerBusy" @click="powerAction('shutdown')">关机</el-button>
+        <el-dropdown trigger="click" @command="powerAction">
+          <el-button size="small" plain :loading="!!powerBusy">电源 ▾</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="reboot" :disabled="!!powerBusy">重启系统</el-dropdown-item>
+              <el-dropdown-item command="shutdown" :disabled="!!powerBusy" divided>关机</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
     <!-- 主机硬件与系统规格画卷 -->
@@ -24,8 +27,7 @@
         <div class="spec-item">
           <span class="spec-label">公网 IP</span>
           <div class="spec-val-row mono">
-            <span class="spec-ip" @click="copy(serverAddress(s))" title="点击复制">{{ serverAddress(s) || "—" }}</span>
-            <button v-if="serverAddress(s)" class="copy-btn" @click="copy(serverAddress(s))" title="复制 IP">⎘</button>
+            <span class="spec-ip" @click="copy(serverAddress(s))" title="点击复制 IP">{{ serverAddress(s) || "—" }}</span>
           </div>
         </div>
 
@@ -81,7 +83,7 @@
         <div class="kpi-detail">
           <div class="kpi-name">CPU 使用率</div>
           <div class="kpi-main" :class="heat(cpu)">{{ cpu.toFixed(1) }}%</div>
-          <div v-if="!isWindows(s)" class="kpi-sub mono" title="1 / 5 / 15 分钟平均负载">
+          <div v-if="!isWindows(s)" class="kpi-sub mono" title="1 / 5 分钟平均负载">
             负载 {{ lm ? `${lm.load1.toFixed(2)} / ${lm.load5.toFixed(2)}` : "—" }}
           </div>
         </div>
@@ -237,10 +239,7 @@
     <!-- 历史监控图表 -->
     <div class="card chart-card">
       <div class="chart-head">
-        <div class="chart-title">
-          <h3>性能趋势 <span class="chart-title-tag">LIVE METRICS</span></h3>
-          <span class="muted">实时指标与历史波动 · 按时间范围切换</span>
-        </div>
+        <h3>性能趋势</h3>
         <div class="chart-radios">
           <el-radio-group v-model="metricType" size="small" @change="draw">
             <el-radio-button label="cpu_mem">CPU 与内存</el-radio-button>
@@ -271,14 +270,8 @@
     <!-- 按小时累计的真实流量；不同于上方网络速率图 B/s -->
     <div class="card hourly-card">
       <div class="hourly-head">
-        <div class="chart-title">
-          <div class="hourly-heading"><span class="hourly-symbol">↗</span><h3>近 24 小时流量分布</h3><span class="chart-title-tag">RX / TX</span></div>
-          <span class="muted">逐小时流量累计 · UTC 时区 · 不同于实时网络速率</span>
-        </div>
-        <div class="hourly-actions">
-          <span class="hourly-period">过去 24 小时</span>
-          <el-button size="small" :loading="hourlyLoading" @click="refreshHourly">刷新数据</el-button>
-        </div>
+        <h3>近 24 小时流量分布</h3>
+        <el-button size="small" :loading="hourlyLoading" @click="refreshHourly">刷新数据</el-button>
       </div>
       <div class="hourly-stats">
         <div class="hourly-stat"><span class="hourly-stat-label"><i class="stat-dot rx-dot"></i>接收 RX</span><strong class="mono">{{ hourlyTotals.validHours ? fmtBytes(hourlyTotals.rx) : "—" }}</strong></div>
@@ -290,7 +283,6 @@
         <div v-if="hourlyError" class="hourly-placeholder"><span>流量数据暂时无法读取</span><el-button link type="primary" @click="refreshHourly">重试</el-button></div>
         <div v-else-if="!hourlyHasData && !hourlyLoading" class="hourly-placeholder">这段时间暂无可用的流量采样数据</div>
       </div>
-      <div class="hourly-note"><span>数据基于 Agent 累计流量计数器，按采样结束小时归属</span><span>未采样的时段不视作零流量</span></div>
     </div>
 
     <!-- 下半区：磁盘挂载分布 + 服务/进程 -->
@@ -343,9 +335,6 @@
 
         <!-- 服务状态列表 -->
         <div v-show="activeTab === 'svc'">
-          <div class="svc-toolbar">
-            <span class="muted">状态变更后自动校验（2s / 4.5s / 8s）</span>
-          </div>
           <el-table :data="svcRows" size="small" v-loading="loading">
             <el-table-column prop="name" label="服务名称" min-width="105" show-overflow-tooltip />
             <el-table-column label="运行状态" width="80">
@@ -358,20 +347,27 @@
                 <span class="muted">{{ svcEnabledText(row.name) }}</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="svcControlEnabled" label="操作" width="220" align="right">
+            <el-table-column v-if="svcControlEnabled" label="操作" width="150" align="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" :loading="svcBusy === `${row.name}:restart`" @click="controlSvc(row.name, 'restart')">重启</el-button>
-                <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === `${row.name}:start`" @click="controlSvc(row.name, 'start')">启动</el-button>
-                <el-button v-if="row.ok" link type="danger" size="small" :loading="svcBusy === `${row.name}:stop`" @click="controlSvc(row.name, 'stop')">停止</el-button>
-                <template v-if="!isWindows(s)">
-                  <el-button link size="small" :loading="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-button>
-                  <el-button link size="small" :loading="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-button>
-                  <el-button link size="small" @click="viewServiceLogs(row.name)">查看日志</el-button>
-                </template>
-                <template v-else-if="unifiedSvcCap">
-                  <el-button link size="small" :loading="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-button>
-                  <el-button link size="small" :loading="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-button>
-                </template>
+                <el-button link type="primary" size="small" :loading="svcBusy === `${row.name}:restart`" :disabled="!!svcBusy" @click="controlSvc(row.name, 'restart')">重启</el-button>
+                <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === `${row.name}:start`" :disabled="!!svcBusy" @click="controlSvc(row.name, 'start')">启动</el-button>
+                <el-button v-else link type="danger" size="small" :loading="svcBusy === `${row.name}:stop`" :disabled="!!svcBusy" @click="controlSvc(row.name, 'stop')">停止</el-button>
+                <el-dropdown trigger="click">
+                  <el-button link size="small">更多 ▾</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <template v-if="!isWindows(s)">
+                        <el-dropdown-item :disabled="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-dropdown-item>
+                        <el-dropdown-item :disabled="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-dropdown-item>
+                        <el-dropdown-item divided @click="viewServiceLogs(row.name)">查看日志</el-dropdown-item>
+                      </template>
+                      <template v-else-if="unifiedSvcCap">
+                        <el-dropdown-item :disabled="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-dropdown-item>
+                        <el-dropdown-item :disabled="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-dropdown-item>
+                      </template>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </template>
             </el-table-column>
           </el-table>
@@ -448,11 +444,7 @@ echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, Canvas
 const route = useRoute();
 const router = useRouter();
 const { theme } = useTheme();
-// 图表系列色固定（两套主题均保持高对比）；轴/网格/tooltip 颜色按主题读取 CSS 变量。
-const chartPalette = {
-  cpu: "#6366f1", mem: "#10b981", warn: "#f59e0b",
-  net: "#06b6d4", rxDot: "#6366f1", txDot: "#10b981"
-};
+// 图表系列色从全局 CSS 变量读取，确保两套主题与全站配色一致。
 function cssVar(name: string, fallback: string) {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback;
@@ -462,6 +454,10 @@ function chartColors() {
   const dark = theme.value === "dark";
   return {
     dark,
+    cpu: cssVar("--brand", dark ? "#818cf8" : "#4f46e5"),
+    mem: cssVar("--ok", dark ? "#4ade80" : "#16a34a"),
+    warn: cssVar("--warn", dark ? "#fbbf24" : "#d97706"),
+    net: cssVar("--info", dark ? "#7aa2ff" : "#2563eb"),
     text: cssVar("--ink-3", dark ? "#cbd5e1" : "#64748b"),
     label: cssVar("--ink-2", dark ? "#e2e8f0" : "#1e293b"),
     line: cssVar("--border", dark ? "#1e293b" : "#dce5f1"),
@@ -517,12 +513,15 @@ const trendApi = useECharts(chart);
 const range = ref("24h");
 const metricType = ref<"cpu_mem" | "load" | "net" | "disk_io">("cpu_mem");
 // DOM legends avoid Canvas text rendering bugs caused by CSS var() strings.
-const trendLegend = computed(() => ({
-  cpu_mem: [{ name: "CPU 使用率", color: chartPalette.cpu }, { name: "内存占用", color: chartPalette.mem }],
-  load: [{ name: "1分钟负载", color: chartPalette.cpu }, { name: "5分钟负载", color: chartPalette.warn }, { name: "15分钟负载", color: chartPalette.mem }],
-  net: [{ name: "接收 RX", color: chartPalette.cpu }, { name: "发送 TX", color: chartPalette.mem }],
-  disk_io: [{ name: "磁盘读取", color: chartPalette.net }, { name: "磁盘写入", color: chartPalette.warn }]
-})[metricType.value]);
+const trendLegend = computed(() => {
+  const c = chartColors();
+  return {
+    cpu_mem: [{ name: "CPU 使用率", color: c.cpu }, { name: "内存占用", color: c.mem }],
+    load: [{ name: "1分钟负载", color: c.cpu }, { name: "5分钟负载", color: c.warn }, { name: "15分钟负载", color: c.mem }],
+    net: [{ name: "接收 RX", color: c.cpu }, { name: "发送 TX", color: c.mem }],
+    disk_io: [{ name: "磁盘读取", color: c.net }, { name: "磁盘写入", color: c.warn }]
+  }[metricType.value];
+});
 const hourlyChart = ref<HTMLElement>();
 const hourlyApi = useECharts(hourlyChart);
 const trendError = ref(false);
@@ -1007,7 +1006,7 @@ async function draw() {
             smooth: true,
             showSymbol: false,
             data: rows.map((r) => +r.cpu_usage.toFixed(1)),
-            lineStyle: { color: chartPalette.cpu, width: 2 },
+            lineStyle: { color: c.cpu, width: 2 },
             areaStyle: { color: "rgba(99, 102, 241, 0.12)" }
           },
           {
@@ -1016,7 +1015,7 @@ async function draw() {
             smooth: true,
             showSymbol: false,
             data: rows.map((r) => +r.memory_usage.toFixed(1)),
-            lineStyle: { color: chartPalette.mem, width: 2 },
+            lineStyle: { color: c.mem, width: 2 },
             areaStyle: { color: "rgba(16, 185, 129, 0.08)" }
           }
         ]
@@ -1029,9 +1028,9 @@ async function draw() {
         xAxis: { type: "category", data: xData, ...chartBase(c).xAxis },
         yAxis: { type: "value", ...chartBase(c).yAxis },
         series: [
-          { name: "1分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load1 || 0).toFixed(2)), lineStyle: { color: chartPalette.cpu, width: 2 } },
-          { name: "5分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load5 || 0).toFixed(2)), lineStyle: { color: chartPalette.warn, width: 2 } },
-          { name: "15分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load15 || 0).toFixed(2)), lineStyle: { color: chartPalette.mem, width: 2 } }
+          { name: "1分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load1 || 0).toFixed(2)), lineStyle: { color: c.cpu, width: 2 } },
+          { name: "5分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load5 || 0).toFixed(2)), lineStyle: { color: c.warn, width: 2 } },
+          { name: "15分钟负载", type: "line", smooth: true, showSymbol: false, data: rows.map((r) => +(r.load15 || 0).toFixed(2)), lineStyle: { color: c.mem, width: 2 } }
         ]
       }, true);
     } else if (metricType.value === "net") {
@@ -1069,8 +1068,8 @@ async function draw() {
         xAxis: { type: "category", data: xData, ...chartBase(c).xAxis },
         yAxis: { ...chartBase(c).yAxis, type: "value", axisLabel: { ...chartBase(c).yAxis.axisLabel, formatter: (v: number) => fmtBytes(v) + "/s" } },
         series: [
-          { name: "下行 Rx", type: "line", smooth: true, showSymbol: false, data: rxRates, lineStyle: { color: chartPalette.cpu, width: 2 }, areaStyle: { color: "rgba(99, 102, 241, 0.12)" } },
-          { name: "上行 Tx", type: "line", smooth: true, showSymbol: false, data: txRates, lineStyle: { color: chartPalette.mem, width: 2 }, areaStyle: { color: "rgba(16, 185, 129, 0.08)" } }
+          { name: "下行 Rx", type: "line", smooth: true, showSymbol: false, data: rxRates, lineStyle: { color: c.cpu, width: 2 }, areaStyle: { color: "rgba(99, 102, 241, 0.12)" } },
+          { name: "上行 Tx", type: "line", smooth: true, showSymbol: false, data: txRates, lineStyle: { color: c.mem, width: 2 }, areaStyle: { color: "rgba(16, 185, 129, 0.08)" } }
         ]
       }, true);
     } else if (metricType.value === "disk_io") {
@@ -1112,7 +1111,7 @@ async function draw() {
             smooth: true,
             showSymbol: false,
             data: readRates,
-            lineStyle: { color: chartPalette.net, width: 2 },
+            lineStyle: { color: c.net, width: 2 },
             areaStyle: { color: "rgba(6, 182, 212, 0.12)" }
           },
           {
@@ -1121,7 +1120,7 @@ async function draw() {
             smooth: true,
             showSymbol: false,
             data: writeRates,
-            lineStyle: { color: chartPalette.warn, width: 2 },
+            lineStyle: { color: c.warn, width: 2 },
             areaStyle: { color: "rgba(245, 158, 11, 0.08)" }
           }
         ]
@@ -1142,7 +1141,7 @@ function drawHourly() {
   const c = chartColors();
   hourlyChartInstance.setOption({
     animationDuration: 400,
-    color: [chartPalette.rxDot, chartPalette.txDot],
+    color: [c.cpu, c.mem],
     tooltip: {
       ...chartBase(c).tooltip,
       trigger: "axis",
@@ -1167,7 +1166,7 @@ function drawHourly() {
       {
         name: "接收 RX", type: "line", smooth: 0.32, showSymbol: true, symbolSize: 5,
         connectNulls: false, data: series.rx, lineStyle: { width: 2.5 },
-        itemStyle: { color: chartPalette.rxDot },
+        itemStyle: { color: c.cpu },
         areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
           { offset: 0, color: "rgba(99,102,241,.25)" },
           { offset: 1, color: "rgba(99,102,241,.015)" }
@@ -1176,7 +1175,7 @@ function drawHourly() {
       {
         name: "发送 TX", type: "line", smooth: 0.32, showSymbol: true, symbolSize: 5,
         connectNulls: false, data: series.tx, lineStyle: { width: 2.5 },
-        itemStyle: { color: chartPalette.txDot },
+        itemStyle: { color: c.mem },
         areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
           { offset: 0, color: "rgba(16,185,129,.20)" },
           { offset: 1, color: "rgba(16,185,129,.01)" }
@@ -1274,22 +1273,18 @@ onUnmounted(() => {
 
 <style scoped>
 .detail-container { display: flex; flex-direction: column; gap: 18px; }
-/* Compact, responsive and deliberately blur-free for smooth painting. */
 .detail-intro {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
-  padding: 21px 25px; border-radius: 16px;
-  background: linear-gradient(110deg, var(--surface) 0%, var(--surface) 60%, var(--brand-bg) 100%);
+  padding: 14px 20px; border-radius: 12px;
+  background: var(--surface);
   border: 1px solid var(--card-border);
-  box-shadow: 0 10px 28px -24px color-mix(in srgb, var(--ink) 22%, transparent);
+  box-shadow: var(--card-shadow);
 }
-.detail-eyebrow { font-size: 10px; letter-spacing: .17em; font-weight: 750; color: var(--brand); margin-bottom: 7px; }
-.detail-intro h2 { margin: 0; font-size: 22px; font-weight: 760; color: var(--ink); letter-spacing: -.035em; }
-.detail-intro h2 span { font-size: 12px; font-weight: 450; color: var(--ink-3); letter-spacing: 0; margin-left: 12px; }
+.detail-intro h2 { margin: 0; font-size: 18px; font-weight: 700; color: var(--ink); }
 .detail-intro-state { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .live-indicator { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--ok-bg); color: var(--ok); }
 .live-indicator.offline { background: var(--bad-bg); color: var(--bad); }
 .live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
-.intro-refresh { color: var(--ink-3); font-size: 11px; }
 .power-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .power-receipt { font-size: 11px; color: var(--ink-3); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .power-shutdown-confirm .el-message-box__title { color: var(--bad); }
@@ -1318,15 +1313,6 @@ onUnmounted(() => {
   cursor: copy;
 }
 .spec-ip:hover { color: var(--brand); }
-.copy-btn {
-  background: none;
-  border: none;
-  color: var(--ink-3);
-  cursor: pointer;
-  padding: 0 2px;
-  font-size: 12px;
-}
-.copy-btn:hover { color: var(--brand); }
 .spec-val {
   font-size: 13px;
   font-weight: 600;
@@ -1362,23 +1348,14 @@ onUnmounted(() => {
 /* 4 大核心 KPI 卡片 */
 .metric-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
 .kpi-box {
-  --kpi-accent: var(--brand);
-  position: relative; overflow: hidden;
   background: var(--surface); border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
-  border-radius: 16px; padding: 20px 19px; min-height: 135px;
+  border-radius: 12px; padding: 20px 19px; min-height: 135px;
   display: flex; align-items: center; gap: 15px;
-  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
 }
-.kpi-box::before { content: ""; position: absolute; top: 0; inset-inline: 18px; height: 3px; border-radius: 0 0 5px 5px; background: var(--kpi-accent); opacity: .85; }
-.kpi-cpu { --kpi-accent: var(--brand); }
-.kpi-memory { --kpi-accent: var(--ok); }
-.kpi-storage { --kpi-accent: var(--warn); }
-.kpi-network { --kpi-accent: var(--info); }
 .kpi-memory :deep(.gauge-bar.ok) { stroke: var(--ok); }
 .kpi-storage :deep(.gauge-bar.ok) { stroke: var(--warn); }
 .kpi-network .net-icon-wrap { color: var(--info); background: var(--info-bg); }
-.kpi-box:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--brand) 40%, transparent); box-shadow: var(--card-shadow-hover); }
 .kpi-detail {
   flex: 1;
   min-width: 0;
@@ -1448,7 +1425,8 @@ onUnmounted(() => {
 .kpi-disk-speed .io-write { color: var(--warn); }
 
 /* 趋势图卡片 */
-.chart-card { padding: 22px 25px 16px; border-radius: 16px; }
+.chart-card { padding: 22px 25px 16px; border-radius: 12px; }
+.chart-head h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink); }
 .chart-head {
   display: flex;
   align-items: center;
@@ -1456,11 +1434,6 @@ onUnmounted(() => {
   margin-bottom: 12px;
   flex-wrap: wrap;
   gap: 8px;
-}
-.chart-title h3 { margin: 0; font-size: 16px; font-weight: 750; color: var(--ink); letter-spacing: -.02em; }
-.chart-title-tag { vertical-align: 2px; display: inline-flex; margin-left: 6px; padding: 4px 6px; border-radius: 5px; background: var(--brand-bg); color: var(--brand); font-size: 9px; letter-spacing: .08em; font-weight: 800; }
-.chart-title .muted {
-  font-size: 11px;
 }
 .chart-radios { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
 .chart-radios :deep(.el-radio-group) { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: var(--hover); }
@@ -1532,13 +1505,9 @@ onUnmounted(() => {
 .cert-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* The hourly traffic chart is cumulative bytes per UTC hour (not B/s). */
-.hourly-card { padding: 23px 25px 17px; border-radius: 16px; }
+.hourly-card { padding: 23px 25px 17px; border-radius: 12px; }
 .hourly-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
-.hourly-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.hourly-heading .chart-title-tag { margin-left: 0; }
-.hourly-symbol { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 9px; background: var(--brand-bg); color: var(--brand); font-size: 18px; font-weight: 700; }
-.hourly-actions { display: inline-flex; align-items: center; gap: 12px; }
-.hourly-period { font-size: 11px; font-weight: 650; padding: 7px 10px; color: var(--ink-2); background: var(--hover); border-radius: 8px; white-space: nowrap; }
+.hourly-head h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink); }
 .hourly-stats { display: flex; flex-wrap: wrap; gap: 10px; }
 .hourly-stat { flex: 0 1 195px; min-width: 150px; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--card-border); border-radius: 11px; background: var(--surface); padding: 12px 15px; }
 .hourly-stat-label { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: var(--ink-3); }
@@ -1551,7 +1520,6 @@ onUnmounted(() => {
 .hourly-graph-area { position: relative; min-height: 295px; margin-top: 12px; }
 .hourly-chart { height: 295px; width: 100%; }
 .hourly-placeholder { min-height: 295px; display: flex; flex-direction: column; gap: 12px; justify-content: center; align-items: center; color: var(--ink-3); font-size: 13px; }
-.hourly-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 14px; margin-top: 2px; border-top: 1px solid var(--card-border); color: var(--ink-3); font-size: 11px; }
 /* 磁盘与服务/进程二分栏 */
 .detail-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .sub-card { padding: 21px 22px; min-height: 205px; border-radius: 16px; }
@@ -1598,8 +1566,8 @@ onUnmounted(() => {
 .free-space { color: var(--ok); font-size: 11.5px; }
 
 /* 服务 / 进程工具栏 */
-.svc-toolbar, .proc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
-.svc-toolbar .muted, .proc-toolbar .muted { font-size: 11px; }
+.proc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.proc-toolbar .muted { font-size: 11px; }
 .proc-search { flex: 1; min-width: 160px; max-width: 280px; }
 .proc-sort { display: flex; gap: 2px; background: var(--hover); padding: 2px; border-radius: 8px; }
 .proc-cmd { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: 11px; color: var(--ink-2); cursor: help; }
@@ -1650,8 +1618,6 @@ onUnmounted(() => {
   .power-actions { justify-content: flex-start; }
   .probe-grid { grid-template-columns: 1fr; }
   .host-inspect-card, .probe-card { padding: 17px; }
-  .detail-intro h2 { font-size: 19px; }
-  .detail-intro h2 span { display: block; margin: 6px 0 0; }
   .detail-intro-state { flex-wrap: wrap; white-space: normal; }
   .host-spec-card { padding: 17px; }
   .spec-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1669,9 +1635,5 @@ onUnmounted(() => {
   .hourly-stat-muted { flex-basis: 100%; }
   .performance-chart { height: 250px; }
   .hourly-chart, .hourly-graph-area, .hourly-placeholder { min-height: 245px; height: 245px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .kpi-box { transition: none; }
-  .kpi-box:hover { transform: none; }
 }
 </style>

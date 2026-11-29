@@ -373,6 +373,7 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/backups/:id/download", a.handleDownloadBackup)
 	authed.DELETE("/backups/:id", a.handleDeleteBackup)
 	authed.POST("/backups/:id/restore", a.handleRestoreBackup)
+	authed.POST("/backups/upload-restore", a.handleUploadRestoreBackup)
 
 	// 文件管理（Agent 0.5.0+）：浏览/读/写/建目录/改名/删除，写操作自动审计。
 	authed.GET("/servers/:id/files", a.handleFileList)
@@ -784,6 +785,8 @@ func auditDetail(c *gin.Context) string {
 		return "reapply config"
 	case strings.HasSuffix(path, "/restore"):
 		return "db restore"
+	case strings.HasSuffix(path, "/upload-restore"):
+		return "uploaded db restore"
 	case strings.HasSuffix(path, "/token-reset"):
 		return "token reset"
 	case strings.HasSuffix(path, "/share-links") && c.Request.Method == "POST":

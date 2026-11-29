@@ -39,8 +39,9 @@
             <p style="overflow-wrap:anywhere;margin:8px 0"><strong>密钥：</strong><code>{{ pendingSecret }}</code></p>
             <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
               <el-button size="small" @click="copySecret">复制密钥</el-button>
+              <el-button size="small" @click="showUri = !showUri">{{ showUri ? '隐藏导入 URI' : '显示导入 URI' }}</el-button>
             </div>
-            <el-input :model-value="pendingURI" type="textarea" :rows="2" readonly aria-label="验证器导入 URI" style="margin-bottom:12px" />
+            <el-input v-if="showUri" :model-value="pendingURI" type="textarea" :rows="2" readonly aria-label="验证器导入 URI" style="margin-bottom:12px" />
           </template>
           <el-form-item v-if="mfaEnabled || pendingSecret" label="动态码"><el-input v-model="mfaCode" :placeholder="mfaEnabled ? '动态码或恢复码' : '6 位动态码'" autocomplete="one-time-code" /></el-form-item>
           <el-form-item>
@@ -82,7 +83,7 @@
               <el-select v-model="s.timezone" filterable placeholder="选择时区" style="flex:1">
                 <el-option v-for="tz in timezones" :key="tz" :label="`${tz}${tz === defaultTz ? '（默认）' : ''}`" :value="tz" />
               </el-select>
-              <el-button type="primary" :loading="setBusy" @click="saveSection('timezone')">保存</el-button>
+              <el-button :loading="setBusy" @click="saveSection('timezone')">保存</el-button>
             </div>
           </el-form-item>
         </el-form>
@@ -90,9 +91,8 @@
 
       <div class="card">
         <h3>通知渠道</h3>
-        <p class="muted" style="margin:0 0 12px">告警通知（Webhook / Telegram / Bark / 飞书 / 企业微信）请在「运维 → 系统维护」中统一配置。</p>
+        <p class="muted" style="margin:0 0 12px">通知渠道在「维护」页配置。</p>
         <h4 style="margin:16px 0 12px;font-size:14px;font-weight:600">邮件通知 (SMTP)</h4>
-        <p class="muted" style="margin:0 0 12px">配置后同时支持登录提醒与告警邮件通知。</p>
         <el-form label-width="80px" :model="s">
           <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
           <el-form-item label="端口"><el-input-number v-model="s.smtp_port" :min="0" :max="65535" placeholder="默认 25 / 465 / 587" style="width:100%" /></el-form-item>
@@ -113,18 +113,17 @@
         <el-form label-width="80px" :model="s">
           <el-form-item label="服务器地址"><el-input v-model="s.frps_addr" placeholder="如 1.2.3.4:7000" /></el-form-item>
           <el-form-item label="访问 Token"><el-input v-model="s.frps_token" type="password" show-password placeholder="与 frps.toml 保持一致；留空不改" /></el-form-item>
-          <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('frp')">保存 FRP 设置</el-button></el-form-item>
+          <el-form-item><el-button :loading="setBusy" @click="saveSection('frp')">保存 FRP 设置</el-button></el-form-item>
         </el-form>
       </div>
 
       <div class="card">
         <h3>三网链路质量探测 (ICMP)</h3>
-        <p class="muted" style="font-size:12px;margin:0 0 12px">各节点 Agent 定期 Ping 运营商公网节点计算延迟与丢包，多个 IP 用英文逗号隔开。</p>
         <el-form label-width="80px" :model="s">
-          <el-form-item label="中国电信"><el-input v-model="s.probe_telecom" placeholder="如 101.226.94.50, 101.226.94.13" /></el-form-item>
-          <el-form-item label="中国联通"><el-input v-model="s.probe_unicom" placeholder="如 58.246.163.108, 58.246.163.241" /></el-form-item>
-          <el-form-item label="中国移动"><el-input v-model="s.probe_mobile" placeholder="如 117.185.117.109, 117.185.117.5" /></el-form-item>
-          <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('probe')">保存探测配置</el-button></el-form-item>
+          <el-form-item label="中国电信"><el-input v-model="s.probe_telecom" placeholder="IP，多个用英文逗号隔开" /></el-form-item>
+          <el-form-item label="中国联通"><el-input v-model="s.probe_unicom" placeholder="IP，多个用英文逗号隔开" /></el-form-item>
+          <el-form-item label="中国移动"><el-input v-model="s.probe_mobile" placeholder="IP，多个用英文逗号隔开" /></el-form-item>
+          <el-form-item><el-button :loading="setBusy" @click="saveSection('probe')">保存探测配置</el-button></el-form-item>
         </el-form>
       </div>
       </fieldset>
@@ -465,6 +464,7 @@ const mfaCode = ref("");
 const mfaBusy = ref(false);
 const pendingSecret = ref("");
 const pendingURI = ref("");
+const showUri = ref(false);
 const qrCode = computed(() => qrSvgPath(pendingURI.value));
 async function copySecret() {
   if (await copyText(pendingSecret.value)) ElMessage.success("已复制密钥，请妥善保存");
@@ -696,11 +696,12 @@ onMounted(async () => {
   width: 200px;
   height: 200px;
   padding: 8px;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 12px;
 }
+/* QR 模块 #fff/#000 为扫码兼容性所需的功能性配色，予以豁免 */
 .qr-box svg { width: 100%; height: 100%; display: block; }
 .recovery-box {
   background: var(--term-bg);

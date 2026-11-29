@@ -34,7 +34,6 @@
       <el-table-column label="操作" min-width="160">
         <template #default="{ row }">
           <span :title="row.action">{{ actionLabel(row.action) }}</span>
-          <el-tag v-if="!known(row.action)" size="small" type="info" class="taggap" title="未收录中文映射，原样展示">原始</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="目标" min-width="180" show-overflow-tooltip>
@@ -65,7 +64,7 @@ import { ElMessage } from "element-plus";
 import { Search, ClipboardList } from "lucide-vue-next";
 import { api, errMsg, fmtTime, type AuditItem } from "../api";
 import PageHead from "../components/PageHead.vue";
-import { AUDIT_GROUPS, auditActionLabel, auditDetailLabel, auditStatusLabel, isKnownAuditAction } from "../utils/audit";
+import { AUDIT_GROUPS, auditActionLabel, auditDetailLabel, auditStatusLabel } from "../utils/audit";
 // 后端新字段（username/user_id）暂未进公共类型，这里本地扩展避免 any。
 interface AuditRow extends AuditItem { username?: string; user_id?: number }
 const groups = AUDIT_GROUPS;
@@ -83,7 +82,6 @@ const total = ref(0);
 function actionLabel(a: string) { return auditActionLabel(a || ""); }
 function detailLabel(a: string, d: string) { return auditDetailLabel(a || "", d || ""); }
 function statusLabel(s: string) { return auditStatusLabel(s || ""); }
-function known(a: string) { return !a || isKnownAuditAction(a); }
 function userLabel(r: AuditRow) { return r.username || (r.user_id ? "#" + r.user_id : "系统"); }
 // 前端即时筛选：关键词匹配 动作/目标/操作人/IP，状态按 成功/失败 过滤，不打后端。
 const filtered = computed<AuditRow[]>(() => {
@@ -139,5 +137,4 @@ onMounted(load);
 .hicon { width: 22px; height: 22px; color: var(--brand); }
 .raw { background: var(--hover); border-radius: 8px; padding: 12px; font-size: 12px; overflow-x: auto; margin: 0 0 8px; }
 .mono { font-family: monospace; font-size: 12px; }
-.taggap { margin-left: 6px; }
 </style>

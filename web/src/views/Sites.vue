@@ -18,12 +18,18 @@
       <div class="muted url">{{ hostOf(s.url) }}</div>
       <div v-if="s.note" class="muted note">{{ s.note }}</div>
       <div class="sops" @click.stop>
-        <el-button link type="primary" size="small" @click="go(s)">打开</el-button>
-        <el-button link size="small" @click="openEdit(s)">编辑</el-button>
-        <el-button link size="small" :disabled="idxOf(s) <= 0" @click="move(s, -1)">上移</el-button>
-        <el-button link size="small" :disabled="idxOf(s) >= sites.length - 1" @click="move(s, 1)">下移</el-button>
-        <el-button link type="primary" size="small" :disabled="idxOf(s) === 0" @click="top(s)">置顶</el-button>
-        <el-button link type="danger" size="small" @click="remove(s)">删除</el-button>
+        <el-button link type="primary" size="small" @click="openEdit(s)">编辑</el-button>
+        <el-dropdown trigger="click" @command="(cmd: string) => onCardAction(cmd, s)">
+          <el-button link size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :disabled="idxOf(s) <= 0" command="up">上移</el-dropdown-item>
+              <el-dropdown-item :disabled="idxOf(s) >= sites.length - 1" command="down">下移</el-dropdown-item>
+              <el-dropdown-item :disabled="idxOf(s) === 0" command="top">置顶</el-dropdown-item>
+              <el-dropdown-item command="remove" divided>删除</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
   </div>
@@ -43,7 +49,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Globe, Search } from "lucide-vue-next";
+import { Globe, Search, ArrowDown } from "lucide-vue-next";
 import PageHead from "../components/PageHead.vue";
 // 网址导航：本机 localStorage，与终端常用命令同策略（免后端、即改即用）。
 // 导入/导出 JSON 解决换浏览器/清缓存后收藏丢失的痛点。
@@ -90,6 +96,13 @@ const view = computed<Site[]>(() => {
   return sites.value.filter((s) => [s.name, s.url, s.note].some((v) => (v || "").toLowerCase().includes(k)));
 });
 function idxOf(s: Site) { return sites.value.findIndex((x) => x.id === s.id); }
+// 卡片「更多」菜单统一分发。
+function onCardAction(cmd: string, s: Site) {
+  if (cmd === "up") move(s, -1);
+  else if (cmd === "down") move(s, 1);
+  else if (cmd === "top") top(s);
+  else if (cmd === "remove") void remove(s);
+}
 // 排序：置顶/上移/下移直接改数组顺序并落盘。
 function top(s: Site) { const i = idxOf(s); if (i > 0) { sites.value.splice(i, 1); sites.value.unshift(s); persist(); } }
 function move(s: Site, d: number) {
@@ -186,7 +199,7 @@ async function remove(s: Site) {
 .scard { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 18px 20px; cursor: pointer; transition: all .2s ease; }
 .scard:hover { border-color: var(--brand); transform: translateY(-2px); box-shadow: var(--card-shadow-hover); }
 .stop { display: flex; align-items: center; gap: 10px; }
-.favicon { width: 34px; height: 34px; border-radius: 9px; background: var(--brand-bg); color: var(--brand); font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
+.favicon { width: 28px; height: 28px; border-radius: 8px; background: var(--brand-bg); color: var(--brand); font-weight: 600; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
 .sname { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .url { font-size: 12px; margin: 8px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .note { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }

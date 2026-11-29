@@ -12,7 +12,7 @@
       <el-button v-if="activeTab === 'list'" type="primary" size="small" :loading="loading" :disabled="!sid" @click="refresh">刷新快照</el-button>
     </div>
   </div>
-  <PageHead v-else title="Docker 容器" desc="容器状态监控、生命周期管理与应用商店">
+  <PageHead v-else title="Docker 容器">
     <template #actions>
       <div class="head-controls">
         <el-radio-group v-model="activeTab" @change="onTabChange">
@@ -27,14 +27,9 @@
 
   <div v-show="activeTab === 'list'">
     <template v-if="dockerUnsupported">
-      <el-alert
-        title="Windows 节点暂不支持 Docker 管理"
-        type="info"
-        show-icon
-        :closable="false"
-        description="当前选中的是 Windows 节点，容器、镜像、网络与 Compose 管理均不可用。面板不会向其下发必然失败的 Docker 请求，请切换到 Linux 节点后重试。"
-      />
-      <div class="card empty-container-card"><el-empty description="请切换到 Linux 节点管理 Docker 资源" /></div>
+      <div class="docker-guide">
+        <strong>Windows 节点不支持 Docker，请切换到 Linux 节点</strong>
+      </div>
     </template>
 
     <template v-else>
@@ -43,24 +38,14 @@
           {{ dockerStatus.installed === false ? "未安装 Docker" : dockerStatus.running === false ? "Docker 未运行" : "Docker 运行中" }}
         </el-tag>
         <span v-if="dockerStatus.version" class="muted mono">{{ dockerStatus.version }}</span>
-        <el-tooltip :content="dockerOpCap ? '新 Agent 支持结构化 Docker 操作（docker_op.v1）：更稳更快，直接返回执行结果' : '当前 Agent 未声明 docker_op.v1，操作已自动回退到 exec 通道'" placement="top">
-          <span class="muted font-13">操作通道：{{ dockerOpCap ? "结构化 docker_op" : "exec 回退" }}</span>
-        </el-tooltip>
       </div>
       <div v-if="dockerProblem !== 'other'" class="docker-guide">
-        <div class="docker-guide-main">
-          <strong>{{ dockerProblem === "missing" ? "未检测到 Docker" : "Docker 守护进程未运行" }}</strong>
-          <p class="muted">
-            {{ dockerProblem === "missing"
-              ? "目标节点未安装 Docker CLI（或 docker 不在 PATH 中）。可一键安装 docker.io 并配置开机自启。"
-              : "已检测到 Docker CLI，但守护进程未启动或当前权限不足。可尝试启动 Docker 服务后重新检测。" }}
-          </p>
-        </div>
+        <strong>{{ dockerProblem === "missing" ? "未检测到 Docker" : "Docker 守护进程未运行" }}</strong>
         <div class="dockact">
           <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
           <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
-          <el-button v-if="installing" @click="showProgress">安装进度</el-button>
-          <el-button :loading="loading" @click="refresh">重新检测</el-button>
+          <el-button v-if="installing" link @click="showProgress">安装进度</el-button>
+          <el-button link :loading="loading" @click="refresh">重新检测</el-button>
         </div>
       </div>
       <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
@@ -79,7 +64,6 @@
               </el-select>
               <el-input v-model="keyword" size="small" clearable placeholder="搜索名称 / 镜像 / ID" style="width: 210px" />
               <el-checkbox v-model="autoRefresh" size="small" @change="onAutoRefreshChange">15s 自动刷新</el-checkbox>
-              <el-button link type="primary" size="small" @click="activeTab = 'store'; onTabChange('store')">＋ 前往应用商店安装应用</el-button>
             </div>
           </div>
           <div v-if="selectedRows.length" class="batch-bar">
@@ -89,8 +73,7 @@
             <el-button size="small" type="danger" plain :loading="batchBusy" @click="batchControl('delete')">批量删除</el-button>
             <el-button link size="small" @click="selectionRef?.clearSelection()">清空选择</el-button>
             <span class="batch-force">
-              <el-checkbox v-model="batchForceDelete" size="small">强制删除运行中容器 (-f)</el-checkbox>
-              <span class="muted hint">{{ batchForceDelete ? "运行中的容器会被立即停止并删除" : "默认仅删除已停止容器，运行中的会失败" }}</span>
+              <el-checkbox v-model="batchForceDelete" size="small">强制删除 (-f)</el-checkbox>
             </span>
           </div>
           <el-table ref="selectionRef" v-loading="loading" :data="filteredRows" empty-text="该机器没有容器或尚未采集" stripe @selection-change="onSelectionChange">
@@ -122,22 +105,20 @@
                 <span v-else class="muted">无</span>
               </template>
             </el-table-column>
-            <el-table-column label="启动时间（UTC）" min-width="160"><template #default="{ row }">{{ utc(row.started_at) }}</template></el-table-column>
+            <el-table-column label="启动时间（UTC）" min-width="160"><template #default="{ row }"><span class="mono">{{ utc(row.started_at) }}</span></template></el-table-column>
             <el-table-column prop="restart_count" label="重启" width="60" align="right" />
-            <el-table-column label="操作" width="340" fixed="right">
+            <el-table-column label="操作" width="220" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.state !== 'running'" link type="success" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'start')">启动</el-button>
                 <el-button v-if="row.state === 'running'" link type="warning" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'stop')">停止</el-button>
                 <el-button link type="primary" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'restart')">重启</el-button>
-                <el-button link type="primary" size="small" @click="openInteractiveTerminal(row)">交互终端</el-button>
                 <el-dropdown trigger="click" @command="(cmd: string) => onRowCommand(cmd, row)">
                   <el-button link size="small">更多 ▾</el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item v-if="row.state === 'running'" command="pause">暂停</el-dropdown-item>
                       <el-dropdown-item v-if="row.state === 'paused'" command="unpause">恢复</el-dropdown-item>
-                      <el-dropdown-item command="logs">实时日志</el-dropdown-item>
-                      <el-dropdown-item command="follow">实时跟踪日志</el-dropdown-item>
+                      <el-dropdown-item command="logs">日志</el-dropdown-item>
                       <el-dropdown-item command="inspect">详情 Inspect</el-dropdown-item>
                       <el-dropdown-item command="shell">进入容器 Shell</el-dropdown-item>
                       <el-dropdown-item command="tty">打开交互终端 (TTY)</el-dropdown-item>
@@ -155,8 +136,8 @@
           <template v-if="snapshot.truncated"> · 快照被截断，仅显示采集到的 {{ rows.length }} 个容器；请缩小范围或稍后重试</template>
         </p>
         <div v-else-if="!loading && !error" class="card empty-container-card">
-          <el-empty description="选择在线服务器查看容器快照或前往应用商店一键部署">
-            <el-button type="primary" @click="activeTab = 'store'; onTabChange('store')">前往应用商店一键部署</el-button>
+          <el-empty description="选择在线服务器查看容器快照">
+            <el-button type="primary" @click="activeTab = 'store'; onTabChange('store')">前往应用商店</el-button>
           </el-empty>
         </div>
       </el-tab-pane>
@@ -275,7 +256,6 @@
     </el-tabs>
 
     <el-dialog v-model="logShow" title="Docker 安装进度" width="560px" class="log-dialog">
-      <p class="muted dialog-note">后台安装日志（/tmp/docker-install.log）：</p>
       <el-input v-model="logText" type="textarea" :rows="12" readonly class="log-textarea mono" />
       <template #footer>
         <el-button :loading="logBusy" @click="showProgress">刷新</el-button>

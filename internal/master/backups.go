@@ -480,14 +480,6 @@ func (a *App) handleRestoreBackup(c *gin.Context) {
 	go func() { time.Sleep(time.Second); os.Exit(0) }()
 }
 
-// safeJoin retained for existing callers; file operations use snapshotPath instead.
-func safeJoin(dir, name string) string {
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
-		return filepath.Join(dir, "invalid")
-	}
-	return filepath.Join(dir, name)
-}
-
 type backupListItem struct {
 	Backup
 	Available bool `json:"available"`

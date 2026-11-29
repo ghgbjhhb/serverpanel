@@ -5,47 +5,39 @@
       <el-button @click="exportCSV">导出 CSV</el-button>
     </template>
   </PageHead>
-  <div class="asset-summary">
-    <div class="card"><span class="muted">已登记 / 全部节点</span><h2>{{ assets.length }} / {{ nodes.length }}</h2></div>
-    <div class="card"><span class="muted">30 天内到期 / 已过期</span><h2>{{ dueCount }} / {{ expiredCount }}</h2></div>
-    <div class="card fx-card">
-      <div class="fx-head">
-        <span class="muted">折合月费用 (CNY)</span>
-        <el-popover placement="bottom-end" :width="280" trigger="click">
-          <template #reference>
-            <el-button link size="small" type="primary" class="fx-btn">汇率 1 USD={{ fxRates.USD }}</el-button>
-          </template>
-          <div class="fx-pop">
-            <div class="fx-pop-head">
-              <span>折算汇率（对 CNY）</span>
-              <el-button link size="small" type="primary" @click="resetRates">恢复默认</el-button>
-            </div>
-            <div class="fx-rates">
-              <div v-for="currency in activeFxCurrencies" :key="currency" class="fx-rate">
-                <label>{{ currency }}</label>
-                <el-input-number v-model="fxRates[currency]" :min="0" :max="1000000" :step="0.1" :precision="2" size="small" controls-position="right" @change="saveRates" />
-              </div>
-            </div>
+  <div class="asset-bar card">
+    <span>登记 <b class="mono">{{ assets.length }}</b>/{{ nodes.length }}</span>
+    <span>30 天内到期 <b class="mono">{{ dueCount }}</b></span>
+    <span>逾期 <b class="mono">{{ expiredCount }}</b></span>
+    <span>月费 <b class="mono">¥ {{ money(fxTotals.month) }}</b></span>
+    <el-popover placement="bottom-end" :width="280" trigger="click">
+      <template #reference>
+        <el-button link size="small" type="primary" class="fx-btn">汇率 1 USD={{ fxRates.USD }}</el-button>
+      </template>
+      <div class="fx-pop">
+        <div class="fx-pop-head">
+          <span>折算汇率（对 CNY）</span>
+          <el-button link size="small" type="primary" @click="resetRates">恢复默认</el-button>
+        </div>
+        <div class="fx-rates">
+          <div v-for="currency in activeFxCurrencies" :key="currency" class="fx-rate">
+            <label>{{ currency }}</label>
+            <el-input-number v-model="fxRates[currency]" :min="0" :max="1000000" :step="0.1" :precision="2" size="small" controls-position="right" @change="saveRates" />
           </div>
-        </el-popover>
+        </div>
       </div>
-      <h2 class="fx-total">¥ {{ money(fxTotals.month) }}</h2>
-      <div class="fx-meta">
-        <span>年费用 ¥ {{ money(fxTotals.month * 12) }}</span>
-        <span v-if="breakdownText" class="fx-breakdown" :title="breakdownText">· {{ breakdownText }}</span>
-      </div>
-    </div>
+    </el-popover>
+    <span v-if="breakdownText" class="fx-breakdown" :title="breakdownText">{{ breakdownText }}</span>
   </div>
   <div class="card">
-    <p class="muted" style="font-size:13px;margin-top:0">费用已按参考汇率统一折合人民币汇总（默认 1 USD = 6.80 CNY，可点击卡片右上角调整汇率）；到期日按 UTC 日期计算，续期后自动顺延并更新告警。</p>
     <el-input v-model="query" clearable placeholder="搜索节点或供应商" style="width:240px;max-width:100%;margin-bottom:12px" />
     <el-table :data="rows" v-loading="loading" row-key="id">
       <el-table-column label="服务器" min-width="185" show-overflow-tooltip><template #default="{row}">{{ row.name }}</template></el-table-column>
       <el-table-column label="供应商" min-width="130" show-overflow-tooltip><template #default="{row}">{{ row.asset?.provider || '—' }}</template></el-table-column>
-      <el-table-column label="续费价格" min-width="150"><template #default="{row}"><span :title="rowCnyHint(row.asset)">{{ row.asset ? money(row.asset.price)+' '+row.asset.currency+' / '+row.asset.cycle_months+'月' : '—' }}</span></template></el-table-column>
+      <el-table-column label="续费价格" min-width="150"><template #default="{row}"><span class="mono" :title="rowCnyHint(row.asset)">{{ row.asset ? money(row.asset.price)+' '+row.asset.currency+' / '+row.asset.cycle_months+'月' : '—' }}</span></template></el-table-column>
       <el-table-column label="到期日" width="125"><template #default="{row}">{{ row.asset?.renewal_date || '—' }}</template></el-table-column>
       <el-table-column label="剩余时间" width="110"><template #default="{row}"><el-tag v-if="row.days!==null" size="small" :type="row.days<0?'danger':row.days<=30?'warning':'success'">{{ row.days<0?'逾期 '+(-row.days)+'天':row.days+' 天' }}</el-tag><span v-else>—</span></template></el-table-column>
-      <el-table-column label="带宽" width="110"><template #default="{row}">{{ row.asset?.bandwidth_mbps ? row.asset.bandwidth_mbps+' Mbps' : '—' }}</template></el-table-column>
+      <el-table-column label="带宽" width="110"><template #default="{row}"><span v-if="row.asset?.bandwidth_mbps" class="mono">{{ row.asset.bandwidth_mbps }} Mbps</span><span v-else>—</span></template></el-table-column>
       <el-table-column label="提醒" width="100"><template #default="{row}">{{ row.asset?.reminder_days ? '提前 '+row.asset.reminder_days+'天' : '关闭' }}</template></el-table-column>
       <el-table-column label="操作" width="210" class-name="asset-actions"><template #default="{row}">
         <el-button link type="primary" @click="edit(row)">编辑</el-button>
@@ -215,49 +207,26 @@ async function remove(row:AssetRow){
 onMounted(load);
 </script>
 <style scoped>
-.asset-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-  margin-bottom: 16px;
-  align-items: stretch;
-}
-.asset-summary > .card {
-  border: 1px solid var(--card-border);
-  box-shadow: var(--card-shadow);
-  padding: 16px 18px;
-}
-.asset-summary h2 {
-  margin: 8px 0 6px;
-  font-size: 22px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-  line-height: 1.2;
-}
-.asset-summary .muted { font-size: 12px; line-height: 1.5; }
-.fx-card { display: flex; flex-direction: column; }
-.fx-head {
+/* 顶部紧凑单行统计条：替代大号 KPI 装饰卡 */
+.asset-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.fx-btn { font-size: 12px; padding: 0; }
-.fx-total { color: var(--brand); }
-.fx-meta {
-  display: flex;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 6px 18px;
+  margin-bottom: 16px;
+  padding: 10px 18px;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
+.asset-bar b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.fx-btn { font-size: 12px; padding: 0; margin-left: auto; }
 .fx-breakdown {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+  color: var(--ink-3);
 }
 .fx-pop-head {
   display: flex;

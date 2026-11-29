@@ -1,13 +1,8 @@
 <template>
   <div>
-    <StatusBanner v-if="s && s.status !== 'online'" level="error" title="机器离线" detail="上线后才能管理文件" />
-    <template v-else-if="s">
-      <div v-if="!filesCap" class="card">
-        <el-alert type="info" :closable="false" show-icon title="该节点未报告文件管理能力" description="请检查 Agent 版本和节点支持情况。" />
-      </div>
-      <template v-else>
-        <div
-          class="card file-manager-card"
+    <template v-if="s && filesCap">
+      <div
+        class="card file-manager-card"
           :class="{ 'is-dragging-over': isDraggingOver }"
           @dragenter.prevent.stop="onDragEnter"
           @dragover.prevent.stop="onDragOver"
@@ -21,13 +16,7 @@
                 <div class="drag-icon-pulse">
                   <UploadCloud class="drag-icon" />
                 </div>
-                <div class="drag-title">释放鼠标，立即上传到当前目录</div>
                 <div class="drag-path mono">{{ path || '/' }}</div>
-                <div class="drag-features">
-                  <span class="drag-badge">📁 完整文件夹递归解析</span>
-                  <span class="drag-badge">📄 多文件批量队列</span>
-                  <span class="drag-badge">⚡ 自动保持目录层级</span>
-                </div>
               </div>
             </div>
           </transition>
@@ -39,40 +28,43 @@
                 <a @click.prevent="goTo(prefix(i))">{{ seg }}</a>
               </el-breadcrumb-item>
             </el-breadcrumb>
-            <span class="grow"></span>
-            <el-checkbox v-model="showHidden" size="small">显示隐藏文件</el-checkbox>
-            <el-input v-model="searchQuery" placeholder="当前目录筛选..." clearable size="small" style="width:160px" />
+            <el-input v-model="pathInput" class="path-input mono" size="small" :placeholder="windows ? 'D:\\' : '/var/log'" @keyup.enter="goTo(pathInput)" />
+            <el-checkbox v-model="showHidden" size="small" title="显示隐藏文件">隐藏</el-checkbox>
+            <el-input v-model="searchQuery" placeholder="筛选文件…" clearable size="small" class="filter-input" />
             <el-dropdown trigger="click" @command="onSearchCommand">
               <el-button size="small">
                 搜索 <ChevronDown :size="12" style="margin-left:4px;" />
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="name">全目录递归搜索（按文件名）</el-dropdown-item>
-                  <el-dropdown-item command="content">全目录递归搜索（按文件内容）</el-dropdown-item>
+                  <el-dropdown-item command="name">按文件名</el-dropdown-item>
+                  <el-dropdown-item command="content">按内容</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button size="small" :disabled="!segs.length" @click="goUp">上一级</el-button>
             <el-button size="small" @click="refresh">刷新</el-button>
-            <el-button size="small" @click="promptMkdir">新建目录</el-button>
-            <el-button size="small" @click="promptNewFile">新建文件</el-button>
-            <el-button size="small" @click="openTerminalHere" title="在新终端标签中打开当前目录">
-              <TerminalSquare :size="14" style="margin-right:4px;" />在终端打开此目录
-            </el-button>
-            <el-dropdown v-if="canArchive" trigger="click" @command="onArchiveCommand">
+            <el-dropdown trigger="click" @command="handleMoreCommand">
               <el-button size="small">
-                打包压缩 <ChevronDown :size="12" style="margin-left:4px;" />
+                更多 <ChevronDown :size="12" style="margin-left:4px;" />
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="tar.gz">打包当前目录为 tar.gz（不含子目录）</el-dropdown-item>
-                  <el-dropdown-item command="zip">打包当前目录为 zip（不含子目录）</el-dropdown-item>
+                  <el-dropdown-item command="up" :disabled="!segs.length">上一级</el-dropdown-item>
+                  <el-dropdown-item command="mkdir">新建目录</el-dropdown-item>
+                  <el-dropdown-item command="newfile">新建文件</el-dropdown-item>
+                  <el-dropdown-item command="terminal">在终端打开此目录</el-dropdown-item>
+                  <el-dropdown-item v-if="canArchive" command="tar.gz">tar.gz</el-dropdown-item>
+                  <el-dropdown-item v-if="canArchive" command="zip">zip</el-dropdown-item>
+                  <el-dropdown-item v-if="windows && driveLetters.length" divided>盘符：{{ driveLetters.join(' ') }}</el-dropdown-item>
+                  <el-dropdown-item v-for="q in quickLinks" :key="q" :command="`goto:${q}`">{{ q }}</el-dropdown-item>
+                  <el-dropdown-item v-for="b in visibleBookmarks" :key="b" :command="`bookmark:${b}`">
+                    ★ {{ b }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="addBookmark" divided>＋收藏当前目录</el-dropdown-item>
+                  <el-dropdown-item v-for="b in visibleBookmarks" :key="`del:${b}`" :command="`delBookmark:${b}`">移除收藏：{{ b }}</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-
-            <!-- 多选文件与文件夹上传下拉按钮 -->
             <el-dropdown trigger="click" @command="handleUploadCommand">
               <el-button size="small" type="primary">
                 <UploadCloud :size="14" style="margin-right:4px;" />上传
@@ -107,35 +99,6 @@
               style="display: none;"
               @change="onFolderInputChange"
             />
-          </div>
-
-          <div class="path-bar">
-            <el-input v-model="pathInput" :placeholder="windows ? '输入绝对路径，如 D:\\' : '输入绝对路径，如 /var/log'" @keyup.enter="goTo(pathInput)">
-              <template #append><el-button @click="goTo(pathInput)">前往</el-button></template>
-            </el-input>
-            <div v-if="windows && driveLetters.length" class="drive-switcher">
-              <span class="drive-label">盘符:</span>
-              <el-button
-                v-for="d in driveLetters"
-                :key="d"
-                size="small"
-                :type="path.toUpperCase().startsWith(d) ? 'primary' : 'default'"
-                plain
-                @click="goTo(d + '\\')"
-              >{{ d }}</el-button>
-            </div>
-          </div>
-          <div class="quick-bar">
-            <span class="quick-label">快捷:</span>
-            <span v-for="q in quickLinks" :key="q" class="qpill" @click="goTo(q)">{{ q }}</span>
-            <template v-if="visibleBookmarks.length">
-              <span class="quick-label" style="margin-left:6px">收藏:</span>
-              <span v-for="b in visibleBookmarks" :key="b" class="qpill bookmark" @click="goTo(b)">
-                {{ b }}
-                <button class="bdel" title="移除收藏" @click.stop="removeBookmark(b)">×</button>
-              </span>
-            </template>
-            <button class="bookmark-add" @click="addBookmark">+ 收藏当前</button>
           </div>
 
           <el-table
@@ -460,7 +423,6 @@
             </div>
           </div>
         </transition>
-      </template>
     </template>
     <div v-else class="card"><el-empty description="加载中…" /></div>
   </div>
@@ -1585,6 +1547,18 @@ async function remove(row: FileEntry) {
     else ElMessage.success("已删除");
     refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "删除失败")); }
+}
+
+function handleMoreCommand(command: string) {
+  if (command === "up") goUp();
+  else if (command === "mkdir") void promptMkdir();
+  else if (command === "newfile") void promptNewFile();
+  else if (command === "terminal") openTerminalHere();
+  else if (command === "tar.gz" || command === "zip") void onArchiveCommand(command);
+  else if (command === "addBookmark") addBookmark();
+  else if (command.startsWith("goto:")) goTo(command.slice(5));
+  else if (command.startsWith("bookmark:")) goTo(command.slice(9));
+  else if (command.startsWith("delBookmark:")) removeBookmark(command.slice(12));
 }
 
 function handleUploadCommand(command: string) {

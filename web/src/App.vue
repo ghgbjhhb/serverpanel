@@ -22,33 +22,25 @@
         <template #reference>
           <button class="nav interface-trigger" :title="`${interfaceLabel}：${interfaceSummary}`" :aria-label="`查看${interfaceLabel}`">
             <Network class="nico" />
-            <span v-if="!collapsed || isMobile" class="interface-preview">
-              <span class="interface-label">{{ interfaceLabel }}</span>
-              <span class="interface-value">{{ interfaceSummary }}</span>
-            </span>
+            <span v-if="!collapsed || isMobile" class="interface-preview">{{ interfaceSummary }}</span>
           </button>
         </template>
         <div class="interface-popover">
           <strong>{{ interfaceLabel }}</strong>
-          <p class="interface-hint">Master 的公网地址；如经过 NAT，出口地址可能与访问地址不同。</p>
+          <p class="interface-hint">面板出口地址，经 NAT 时可能与访问地址不同。</p>
           <ul v-if="interfaceState === 'ready' && interfaceIPs.length" class="interface-list">
             <li v-for="ip in interfaceIPs" :key="ip"><code>{{ ip }}</code></li>
           </ul>
           <p v-else class="interface-hint">{{ interfaceSummary }}</p>
           <button v-if="interfaceState === 'error' || (interfaceState === 'ready' && !interfaceIPs.length)" class="interface-retry" @click="loadInterfaceIPs">重试</button>
+          <div class="interface-foot">
+            <button class="interface-retry" :title="theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
+              <component :is="theme === 'dark' ? Sun : Moon" class="foot-icon" />{{ theme === 'dark' ? '浅色' : '深色' }}
+            </button>
+            <code class="foot-version">{{ buildVersion }}</code>
+          </div>
         </div>
       </el-popover>
-      <button class="nav" :title="theme === 'dark' ? '浅色' : '深色'" @click="toggleTheme">
-        <component :is="theme === 'dark' ? Sun : Moon" class="nico" />
-        <span v-if="!collapsed || isMobile" class="nlabel">{{ theme === "dark" ? "浅色" : "深色" }}</span>
-      </button>
-      <button class="nav" title="退出" @click="logout">
-        <LogOut class="nico" /><span v-if="!collapsed || isMobile" class="nlabel">退出</span>
-      </button>
-      <div class="side-version" :class="{ compact: collapsed && !isMobile }" :title="`构建版本 ${buildVersion}`">
-        <span v-if="!collapsed || isMobile">版本</span>
-        <code>{{ buildVersion }}</code>
-      </div>
     </aside>
     <div class="body">
       <header class="top">
@@ -76,9 +68,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
-  Activity, BarChart2, Bell, CircleUserRound, Container, DatabaseBackup, FileTerminal, Globe, LayoutDashboard,
-  LogOut, Moon, Network, ScrollText, Server, Settings as SettingsIcon,
-  ShieldAlert, Sun
+  Activity, BarChart2, Bell, CircleUserRound, ClipboardList, Container, DatabaseBackup, Globe,
+  HardDrive, LayoutDashboard, ListTodo, Moon, Network, ScrollText, Server, Settings as SettingsIcon,
+  ShieldAlert, Sun, Waypoints, Wrench, Workflow
 } from "lucide-vue-next";
 import { api } from "./api";
 import { prefetchOnIntent } from "./utils/routePrefetch";
@@ -134,7 +126,7 @@ const navs: { label: string; items: NavItem[] }[] = [
   ] },
   { label: "网络", items: [
     { path: "/network", label: "转发总览", icon: Network },
-    { path: "/frp", label: "内网穿透", icon: FileTerminal },
+    { path: "/frp", label: "内网穿透", icon: Waypoints },
     { path: "/sites", label: "我的服务", icon: Globe }
   ] },
   { label: "监控", items: [
@@ -145,12 +137,12 @@ const navs: { label: string; items: NavItem[] }[] = [
     { path: "/ops-logs", label: "日志中心", icon: ScrollText }
   ] },
   { label: "运维", items: [
-    { path: "/tasks", label: "任务中心", icon: ScrollText },
-    { path: "/automation", label: "自动化任务", icon: FileTerminal },
-    { path: "/assets", label: "VPS 资产", icon: Server },
-    { path: "/audit", label: "操作审计", icon: ScrollText },
+    { path: "/tasks", label: "任务中心", icon: ListTodo },
+    { path: "/automation", label: "自动化任务", icon: Workflow },
+    { path: "/assets", label: "VPS 资产", icon: HardDrive },
+    { path: "/audit", label: "操作审计", icon: ClipboardList },
     { path: "/backups", label: "数据备份", icon: DatabaseBackup },
-    { path: "/maintenance", label: "维护与通知", icon: SettingsIcon }
+    { path: "/maintenance", label: "维护与通知", icon: Wrench }
   ] },
   { label: "", items: [
     { path: "/settings", label: "设置", icon: SettingsIcon }
@@ -169,7 +161,7 @@ const crumbs: Record<string, string> = {
 };
 const crumb = computed(() => {
   if (route.path.startsWith("/servers/")) return "服务器 / 详情";
-  return crumbs[route.path] || "多服务器统一管理面板";
+  return crumbs[route.path] || "";
 });
 function prefetchNav(path: string, e?: PointerEvent) {
   prefetchOnIntent(path, e?.pointerType);
@@ -260,49 +252,18 @@ onUnmounted(() => {
 .side.mini .nav { justify-content: center; padding: 9px 0; }
 .nico { width: 18px; height: 18px; flex-shrink: 0; }
 .nlabel { flex: 1; }
-.badge { font-style: normal; font-size: 11px; background: var(--bad); color: #fff; border-radius: 99px; padding: 0 7px; line-height: 18px; }
+.badge { font-style: normal; font-size: 11px; background: var(--bad); color: var(--bad-ink); border-radius: 99px; padding: 0 7px; line-height: 18px; }
 .sp { flex: 1; }
 .interface-trigger { min-width: 0; padding: 9px 10px; gap: 9px; }
-.interface-preview { display: flex; flex-direction: column; gap: 2px; min-width: 0; line-height: 1.35; }
-.interface-label { font-size: 11px; color: var(--ink-3); letter-spacing: .01em; }
-.interface-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.interface-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 .interface-popover { min-width: 0; }
 .interface-hint { color: var(--ink-3); font-size: 12px; line-height: 1.5; margin: 8px 0; }
 .interface-list { max-height: 180px; overflow: auto; list-style: none; margin: 8px 0 0; padding: 0; }
 .interface-list li { padding: 3px 0; overflow-wrap: anywhere; }
-.interface-retry { border: 0; background: none; color: var(--brand); cursor: pointer; padding: 2px 0; }
-.side-version {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 12px 10px 4px;
-  border-top: 1px solid var(--card-border);
-  color: var(--ink-3);
-  font-size: 11px;
-}
-.side-version code {
-  color: var(--ink-2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--hover);
-  padding: 1px 6px;
-  border-radius: 5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.side.mini .side-version {
-  justify-content: center;
-  padding: 10px 0 0;
-}
-.side.mini .side-version code {
-  font-size: 9px;
-  letter-spacing: -.03em;
-}
+.interface-retry { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--brand); cursor: pointer; padding: 2px 0; font-size: 12px; }
+.interface-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--card-border); }
+.foot-icon { width: 14px; height: 14px; }
+.foot-version { color: var(--ink-3); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .body { flex: 1; min-width: 0; }
 .top {
   display: flex; align-items: center; gap: 12px; padding: 12px 32px;
@@ -326,7 +287,7 @@ main { padding: 24px 32px 48px; width: 100%; box-sizing: border-box; }
 }
 .user:hover { background: color-mix(in srgb, var(--hover) 85%, var(--surface)); color: var(--ink); }
 .burger { display: none; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 4px 10px; cursor: pointer; color: var(--ink); }
-.mask { position: fixed; inset: 0; background: #0006; z-index: 9; }
+.mask { position: fixed; inset: 0; background: var(--mask); z-index: 9; }
 @media (max-width: 860px) {
   .side { position: fixed; left: 0; z-index: 10; height: 100vh; margin-left: -228px; }
   .side.open { margin-left: 0; }

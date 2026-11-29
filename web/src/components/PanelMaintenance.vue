@@ -1,7 +1,6 @@
 <template>
   <div class="card">
     <h3>面板自诊断</h3>
-    <p class="muted">检查 Master、数据库、磁盘、Agent、DNS、SSL 和 MCP 网关。</p>
     <el-button :loading="checking" @click="diagnose">开始检查</el-button>
     <div v-if="checks.length" style="margin-top:12px">
       <div v-for="check in checks" :key="check.name" style="padding:8px 0;border-bottom:1px solid var(--el-border-color-lighter)">
@@ -18,10 +17,9 @@
     <h3>面板升级</h3>
     <p class="muted">当前版本：{{ upgrade?.current_version || '—' }}</p>
     <template v-if="upgrade?.supported">
-      <p class="muted" style="font-size:12px;line-height:1.7">上传可信来源的 tar.gz 发布包（根目录包含 master 和 dist/，不超过 64 MiB）。升级前创建数据库快照；健康检查失败恢复原程序和前端，不自动覆盖数据库。</p>
       <el-form label-width="84px" @submit.prevent>
         <el-form-item label="新版本"><el-input v-model="version" placeholder="例如 0.8.19" :disabled="busy" /></el-form-item>
-        <el-form-item label="发布包"><input type="file" accept=".gz,.tgz" :disabled="busy" @change="selectPackage" style="max-width:100%" /></el-form-item>
+        <el-form-item label="发布包"><input type="file" accept=".gz,.tgz" title="tar.gz 发布包，不超过 64 MiB" :disabled="busy" @change="selectPackage" style="max-width:100%" /></el-form-item>
         <el-form-item>
           <el-button type="primary" :disabled="busy || !pkg || !version.trim()" :loading="uploading" @click="startUpgrade">开始升级</el-button>
           <el-button @click="refreshUpgrade">刷新状态</el-button>

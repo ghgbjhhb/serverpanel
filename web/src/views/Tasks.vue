@@ -23,7 +23,7 @@
       <el-select v-model="state" clearable placeholder="全部状态" style="width:150px">
         <el-option v-for="value in states" :key="value" :value="value" :label="stateLabel(value)" />
       </el-select>
-      <span class="muted" style="font-size:12px">最近 100 项；保留 7 天。远端命令状态以最近一次查询为准。</span>
+      <span class="muted" style="font-size:12px">保留 7 天</span>
     </div>
     <el-table :data="filtered" v-loading="loading" row-key="id">
       <el-table-column label="类型" width="125"><template #default="{ row }">{{ kinds[row.kind] || row.kind }}</template></el-table-column>

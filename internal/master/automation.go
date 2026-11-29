@@ -79,6 +79,31 @@ func (a *App) handleAutomationList(c *gin.Context) {
 	c.JSON(200, gin.H{"items": rules})
 }
 
+// auditAutomationWrite 补记一条带业务摘要的自动化写操作审计：只含规则名与
+// 节点数，绝不写入脚本全文或恢复服务参数。auditMiddleware 仍记录通用请求行，
+// 本函数在其之上提供可检索的规范语义动作。
+func (a *App) auditAutomationWrite(c *gin.Context, action, name string, nodeCount int) {
+	uid, _ := c.Get("uid")
+	var userID uint
+	if u, ok := uid.(uint); ok {
+		userID = u
+	}
+	status := "ok"
+	if c.Writer.Status() >= 400 {
+		status = "fail"
+	}
+	detail := fmt.Sprintf("name=%s nodes=%d", name, nodeCount)
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Create(&AuditLog{
+			UserID: userID, ServerID: "", Action: action,
+			Target: c.Request.URL.Path, IP: c.ClientIP(),
+			Status: status, Detail: detail, CreatedAt: time.Now(),
+		}).Error
+	}); err != nil {
+		logHub("automation audit: " + err.Error())
+	}
+}
+
 func (a *App) handleAutomationSave(c *gin.Context) {
 	var req automationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -118,6 +143,7 @@ func (a *App) handleAutomationSave(c *gin.Context) {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
 		}
+		a.auditAutomationWrite(c, "automation.create", rule.Name, len(rule.ServerIDs))
 		c.JSON(201, rule)
 		return
 	}
@@ -131,6 +157,7 @@ func (a *App) handleAutomationSave(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "任务不存在或正在执行"})
 		return
 	}
+	a.auditAutomationWrite(c, "automation.update", rule.Name, len(rule.ServerIDs))
 	c.JSON(200, gin.H{"ok": true})
 }
 
@@ -144,10 +171,16 @@ func (a *App) handleAutomationDisable(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "任务不存在"})
 		return
 	}
+	var rule AutomationRule
+	if err := a.DB.Select("name", "server_ids").First(&rule, "id = ?", c.Param("id")).Error; err == nil {
+		a.auditAutomationWrite(c, "automation.disable", rule.Name, len(rule.ServerIDs))
+	}
 	c.JSON(200, gin.H{"ok": true})
 }
 
 func (a *App) handleAutomationDelete(c *gin.Context) {
+	var rule AutomationRule
+	_ = a.DB.Select("name", "server_ids").First(&rule, "id = ?", c.Param("id")).Error
 	result := a.DB.Where("id = ? AND running = ? AND enabled = ?", c.Param("id"), false, false).Delete(&AutomationRule{})
 	if result.Error != nil {
 		c.JSON(500, gin.H{"error": result.Error.Error()})
@@ -157,11 +190,14 @@ func (a *App) handleAutomationDelete(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "请先停用并等待当前执行结束"})
 		return
 	}
+	a.auditAutomationWrite(c, "automation.delete", rule.Name, len(rule.ServerIDs))
 	c.JSON(200, gin.H{"ok": true})
 }
 
 // Fixed interval scheduling: no backlog replay, no overlapping rule runs.
 // Durable claim and next_run are written before any remote command starts.
+// The ticker dispatches each claimed rule into its own goroutine so a slow
+// rule can never block the next tick (or other due rules).
 func (a *App) StartAutomation() {
 	a.DB.Model(&AutomationRule{}).Where("running = ?", true).Updates(map[string]any{"running": false, "last_result": "Master 重启，上次结果未确认"})
 	go func() {
@@ -171,21 +207,50 @@ func (a *App) StartAutomation() {
 			if upgradeBusy() || migrationInProgress(readMigrationStatus(migrationRoot).Phase) {
 				continue
 			}
-			a.runDueAutomation(now)
+			a.dispatchDueAutomations(now)
 		}
 	}()
 }
 
+// dispatchDueAutomations 认领所有到期规则并逐条异步执行。认领（状态/去重）
+// 在调用方同步完成，避免多个 tick 争抢同一规则；每条规则的远程执行独立成
+// goroutine，慢任务不会阻塞后续 ticker。
+func (a *App) dispatchDueAutomations(now time.Time) {
+	var rules []AutomationRule
+	if err := a.DB.Where("enabled = ? AND running = ? AND next_run <= ?", true, false, now).Order("next_run ASC").Find(&rules).Error; err != nil {
+		return
+	}
+	for i := range rules {
+		if a.claimAutomation(&rules[i], now) {
+			rule := rules[i]
+			go a.finishAutomation(rule)
+		}
+	}
+}
+
+// claimAutomation 原子认领一条到期规则；仅更新状态/时间，不执行任何远程命令。
+func (a *App) claimAutomation(rule *AutomationRule, now time.Time) bool {
+	next := now.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
+	claim := a.DB.Model(&AutomationRule{}).Where("id = ? AND enabled = ? AND running = ? AND next_run = ?", rule.ID, true, false, rule.NextRun).Updates(map[string]any{"running": true, "last_run": now, "next_run": next, "last_result": "执行中"})
+	return claim.Error == nil && claim.RowsAffected == 1
+}
+
+// runDueAutomation 认领最早的一条到期规则并同步执行完毕；供测试与手动触发
+// 使用，保持原有同步语义。
 func (a *App) runDueAutomation(now time.Time) {
 	var rule AutomationRule
 	if err := a.DB.Where("enabled = ? AND running = ? AND next_run <= ?", true, false, now).Order("next_run ASC").First(&rule).Error; err != nil {
 		return
 	}
-	next := now.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
-	claim := a.DB.Model(&AutomationRule{}).Where("id = ? AND enabled = ? AND running = ? AND next_run = ?", rule.ID, true, false, rule.NextRun).Updates(map[string]any{"running": true, "last_run": now, "next_run": next, "last_result": "执行中"})
-	if claim.Error != nil || claim.RowsAffected != 1 {
+	if !a.claimAutomation(&rule, now) {
 		return
 	}
+	a.finishAutomation(rule)
+}
+
+// finishAutomation 执行一条已认领的规则：单规则内 4 节点并发上限，收口后更新
+// running/last_result/next_run。
+func (a *App) finishAutomation(rule AutomationRule) {
 	var wg sync.WaitGroup
 	targets := make(chan string)
 	results := make(chan string, len(rule.ServerIDs))
@@ -218,7 +283,7 @@ func (a *App) runDueAutomation(now time.Time) {
 		}
 	}
 	finished := time.Now()
-	next = finished.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
+	next := finished.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
 	summary := fmt.Sprintf("成功 %d · 正常 %d · 失败 %d · 跳过 %d", done, healthy, failed, skipped)
 	if err := a.DB.Model(&AutomationRule{}).Where("id = ?", rule.ID).Updates(map[string]any{"running": false, "last_result": summary, "next_run": next}).Error; err != nil {
 		logHub("automation: " + err.Error())

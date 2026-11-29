@@ -2,7 +2,6 @@
   <PageHead title="维护设置" desc="每日快照、异地备份与告警通道配置">
     <template #actions>
       <el-button :disabled="loading" @click="load">刷新</el-button>
-      <el-button :loading="testingNotify" :disabled="loading || !ready" @click="testNotification(testChannel)">测试通知通道</el-button>
       <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存设置</el-button>
     </template>
   </PageHead>
@@ -34,7 +33,6 @@
       <el-alert
         v-if="cfg.offsite_enabled && !offsiteRemoteReady"
         title="异地备份尚不可用：rclone 远端未配置或目标目录不存在"
-        description="请在 Master 服务器上配置对应的 rclone remote 并验证连接，再刷新此页。启用开关不代表备份已成功。"
         type="warning"
         :closable="false"
         show-icon
@@ -135,7 +133,6 @@
       </el-form>
       <p class="muted">证书状态：{{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
       <p class="muted">数据磁盘：<code>{{ health.disk_path }}</code> · 已用 {{ health.disk_percent == null ? '无法读取' : health.disk_percent.toFixed(1) + '%' }}</p>
-      <p class="muted">雪崩抑制已启用：单周期失联 ≥3 台节点时，自动合并为 1 条集群告警，抑制消息轰炸。</p>
     </div>
     <div class="card">
       <h3>最近通知记录</h3>
@@ -272,9 +269,9 @@ async function testNotification(channel: string = testChannel.value) {
 onMounted(load);
 </script>
 <style scoped>
-.card { margin-bottom:16px; margin-top:16px; }
+/* 全局 .card 无外边距，本页卡片为平铺兄弟节点，保留单侧间距统一节奏 */
+.card + .card { margin-top: 16px; }
 .el-input { max-width:520px; margin-right:12px; }
-.muted { font-size:13px; }
 code { overflow-wrap:anywhere; }
 .notify-results { margin:6px 0 0; padding-left:18px; line-height:1.9; }
 .notify-results li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }

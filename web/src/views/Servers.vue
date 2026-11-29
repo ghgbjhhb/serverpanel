@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="服务器" desc="服务器列表与在线健康状态管理">
+  <PageHead title="服务器">
     <template #icon><ServerIcon class="hicon" /></template>
     <template #actions>
       <div class="filters">
@@ -11,7 +11,15 @@
         <el-select v-model="grp" placeholder="全部组" clearable filterable class="filter-group">
           <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
         </el-select>
-        <el-button @click="openMCPDialog"><Bot :size="15" style="margin-right:4px" />MCP 接入</el-button>
+        <el-dropdown trigger="click" @command="onFilterMore">
+          <el-button aria-label="更多">更多 ▾</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="mcp">MCP 接入</el-dropdown-item>
+              <el-dropdown-item command="export">批量导出链接</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button type="primary" @click="add" :loading="adding">＋ 添加服务器</el-button>
       </div>
     </template>
@@ -35,24 +43,21 @@
         </el-button>
       </div>
       <div class="batch-actions">
-        <el-button v-if="!selectedServers.some(isWindows)" type="success" size="small" @click="openBatchExecDialog">
-          <Play :size="14" style="margin-right: 4px" />批量命令执行
+        <el-button v-if="!selectedServers.some(isWindows)" type="primary" size="small" @click="openBatchExecDialog">
+          <Play :size="14" class="btn-icon" />批量命令
         </el-button>
-        <el-button v-if="!selectedServers.some(isWindows)" type="primary" size="small" @click="openBatchShareDialog">
-          <Terminal :size="14" style="margin-right: 4px" />批量导出 AI 终端链接
-        </el-button>
-        <el-button type="warning" plain size="small" :loading="batchBusy === 'restart'" :disabled="!!batchBusy" @click="batchRestartAgent">
-          <RotateCw :size="14" style="margin-right: 4px" />批量重启 Agent
-        </el-button>
-        <el-button type="primary" plain size="small" :loading="batchBusy === 'reapply'" :disabled="!!batchBusy" @click="batchReapply">
-          <RefreshCw :size="14" style="margin-right: 4px" />批量重推配置
-        </el-button>
-        <el-button size="small" @click="openBatchGroupDialog">
-          <FolderInput :size="14" style="margin-right: 4px" />批量改分组
-        </el-button>
-        <el-button type="danger" size="small" plain @click="batchDelete">
-          <Trash2 :size="14" style="margin-right: 4px" />批量删除
-        </el-button>
+        <el-dropdown trigger="click" @command="onBatchMore">
+          <el-button size="small" aria-label="批量更多操作">更多 ▾</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="!selectedServers.some(isWindows)" command="restart" :disabled="!!batchBusy">重启 Agent</el-dropdown-item>
+              <el-dropdown-item command="reapply" :disabled="!!batchBusy">重推配置</el-dropdown-item>
+              <el-dropdown-item command="group">改分组</el-dropdown-item>
+              <el-dropdown-item v-if="!selectedServers.some(isWindows)" command="share">导出 AI 终端链接</el-dropdown-item>
+              <el-dropdown-item divided command="delete">删除</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
   </transition>
@@ -62,8 +67,7 @@
       ref="tableRef"
       :data="visibleRows"
       row-key="id"
-      class="click-rows"
-      style="width:100%"
+      class="server-table click-rows"
       v-loading="loading"
       @row-click="onRowClick"
       @selection-change="handleSelectionChange"
@@ -76,21 +80,22 @@
       <el-table-column type="selection" :reserve-selection="true" width="45" />
       <el-table-column label="状态" width="90" sortable :sort-method="(a: Server, b: Server) => a.status.localeCompare(b.status)">
         <template #default="{ row }">
-          <span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span>
-          <span v-if="hasAlert(row)" class="alert-dot" :title="alertReason(row)">告警</span>
+          <span class="st" :class="hasAlert(row) ? 'alert-st' : (row.status === 'online' ? 'ok' : 'bad')" :title="hasAlert(row) ? alertReason(row) : undefined">
+            {{ hasAlert(row) ? '告警' : (row.status === 'online' ? '在线' : '离线') }}
+          </span>
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="170" sortable :sort-method="(a: Server, b: Server) => (a.name || a.id).localeCompare(b.name || b.id)">
         <template #default="{ row }">
           <span class="nm" :title="row.name || row.hostname || row.id" @click.stop="startRename(row)">{{ row.name || row.hostname || '—' }}</span>
           <el-button link size="small" class="renbtn row-icon-btn" title="重命名" @click.stop="startRename(row)">✎</el-button>
-          <el-tag v-if="isOutdated(row)" size="small" type="warning" class="tag-outdated" title="旧版本 Agent，已计划后台自动静默升级">自动升级中</el-tag>
+          <el-tag v-if="isOutdated(row)" size="small" type="info" class="tag-outdated mono" title="旧版本 Agent，已计划后台自动静默升级">升级中</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="group" label="分组" width="100" show-overflow-tooltip sortable />
       <el-table-column label="IP" min-width="150">
         <template #default="{ row }">
-          <span class="nowrap ip-row">
+          <span class="nowrap ip-row mono">
             {{ serverAddress(row) || '—' }}
             <el-button v-if="serverAddress(row)" link size="small" class="copybtn row-icon-btn" title="复制 IP" @click.stop="copyIp(serverAddress(row))">⎘</el-button>
           </span>
@@ -109,11 +114,12 @@
       </el-table-column>
       <el-table-column label="磁盘" width="140" sortable :sort-method="(a: Server, b: Server) => diskPct(a) - diskPct(b)">
         <template #default="{ row }">
-          <span :title="diskTitle(row)"><Meter :val="diskPct(row)" /></span>
+          <span class="mono" :title="diskTitle(row)"><Meter :val="diskPct(row)" /></span>
         </template>
       </el-table-column>
+      <el-table-column label="备注" min-width="140" prop="note" show-overflow-tooltip />
       <el-table-column label="心跳" width="120" sortable :sort-method="(a: Server, b: Server) => (new Date(a.last_heartbeat || 0).getTime()) - (new Date(b.last_heartbeat || 0).getTime())">
-        <template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
+        <template #default="{ row }"><span class="muted mono" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
       </el-table-column>
       <el-table-column label="操作" width="200" fixed="right" class-name="ops-cell">
         <template #default="{ row }">
@@ -140,7 +146,7 @@
       </el-table-column>
     </el-table>
     <div v-if="shown.length > pageSize" class="server-pagination">
-      <span class="muted">共 {{ shown.length }} 台，当前显示 {{ visibleRows.length }} 台 · 跨页选择保留</span>
+      <span class="muted">共 {{ shown.length }} 台</span>
       <el-pagination
         v-model:current-page="currentPage"
         v-model:page-size="pageSize"
@@ -167,15 +173,13 @@
 
   <!-- 一键接入命令展示弹窗 -->
   <el-dialog v-model="show" title="一键接入命令" width="560px">
-    <p class="muted">Linux：在目标机以 root 执行：</p>
     <el-input v-model="cmd" type="textarea" :rows="3" readonly />
-    <el-button size="small" @click="copyStr(cmd)">复制 Linux 命令</el-button>
-    <p class="muted">Windows：以管理员身份打开 PowerShell 并执行：</p>
+    <el-button size="small" class="cmd-copy" @click="copyStr(cmd)">复制</el-button>
     <template v-if="windowsCmd">
-      <el-input v-model="windowsCmd" type="textarea" :rows="3" readonly />
-      <el-button size="small" @click="copyStr(windowsCmd)">复制 Windows 命令</el-button>
+      <el-input v-model="windowsCmd" type="textarea" :rows="3" readonly class="cmd-windows" />
+      <el-button size="small" class="cmd-copy" @click="copyStr(windowsCmd)">复制</el-button>
     </template>
-    <el-alert v-else title="当前主控未提供 Windows 安装命令，请升级主控后获取。" type="info" :closable="false" />
+    <p v-else class="muted cmd-hint">Windows 暂不支持，请升级主控</p>
     <template #footer>
       <el-button type="primary" :disabled="!newId" @click="enter">进入这台</el-button>
     </template>
@@ -183,21 +187,21 @@
 
   <!-- 面板级 MCP 接入 -->
   <el-dialog v-model="mcpShow" title="MCP 接入" width="700px" @open="loadMCPLinks">
-    <p class="muted" style="margin-top:0">按工具范围生成 MCP 链接；项目只读链接仅能访问指定服务器和目录。</p>
-    <div style="display:flex; gap:10px; align-items:flex-end; margin:16px 0">
-      <el-form-item label="名称" style="margin-bottom:0; flex:1">
+    <p class="muted mcp-tip">按工具范围生成链接，项目只读仅限指定目录。</p>
+    <div class="mcp-form-row">
+      <el-form-item label="名称" class="mcp-form-name">
         <el-input v-model="mcpLabel" maxlength="60" placeholder="如 ChatGPT / Cursor" />
       </el-form-item>
-      <el-form-item label="工具范围" style="margin-bottom:0; width:170px">
-        <el-select v-model="mcpScope" style="width:100%">
+      <el-form-item label="工具范围" class="mcp-form-scope">
+        <el-select v-model="mcpScope" class="mcp-full">
           <el-option label="全量（运维）" value="full" />
           <el-option label="远程调试（编程）" value="debug" />
           <el-option label="只读（试用）" value="readonly" />
           <el-option label="项目只读" value="project" />
         </el-select>
       </el-form-item>
-      <el-form-item label="有效期" style="margin-bottom:0; width:150px">
-        <el-select v-model="mcpTTL" style="width:100%">
+      <el-form-item label="有效期" class="mcp-form-ttl">
+        <el-select v-model="mcpTTL" class="mcp-full">
           <el-option label="1 天" :value="86400" />
           <el-option label="7 天" :value="604800" />
           <el-option label="30 天" :value="2592000" />
@@ -208,25 +212,25 @@
       </el-form-item>
       <el-button type="primary" :loading="mcpGenerating" :disabled="mcpScope === 'project' && (!mcpProjectServer || !mcpProjectRoot.trim())" @click="generateMCPLink">生成链接</el-button>
     </div>
-    <div v-if="mcpScope === 'project'" style="margin-bottom:16px">
+    <div v-if="mcpScope === 'project'" class="mcp-project">
       <el-form-item label="项目服务器">
-        <el-select v-model="mcpProjectServer" filterable placeholder="选择一台服务器" style="width:100%">
+        <el-select v-model="mcpProjectServer" filterable placeholder="选择一台服务器" class="mcp-full">
           <el-option v-for="node in servers" :key="node.id" :value="node.id" :label="node.name || node.id" />
         </el-select>
       </el-form-item>
       <el-form-item label="项目根目录"><el-input v-model="mcpProjectRoot" placeholder="Linux 或 Windows 绝对路径" /></el-form-item>
-      <p class="muted" style="font-size:12px">需要 Agent 0.8.6 或更新版本。仅允许列出节点、检查状态、浏览目录和读取文件（单文件不超过 5 MiB），不能执行命令或修改文件。</p>
+      <p class="muted mcp-tip">需较新版本 Agent，仅允许读取文件，只读。</p>
     </div>
 
-    <div v-if="mcpURL" class="card" style="padding:14px; margin-bottom:16px">
-      <div style="font-weight:600; margin-bottom:8px">新 MCP 链接</div>
+    <div v-if="mcpURL" class="card mcp-new-link">
+      <div class="mcp-section-title">新 MCP 链接</div>
       <el-input :model-value="mcpURL" readonly>
         <template #append><el-button @click="copyStr(mcpURL)">复制</el-button></template>
       </el-input>
-      <div class="muted" style="font-size:12px; margin-top:8px">明文链接只在创建时显示一次；当前公网基址会自动写入链接。</div>
+      <div class="muted mcp-tip">明文链接仅显示一次。</div>
     </div>
 
-    <div style="font-weight:600; margin-bottom:8px">已创建链接</div>
+    <div class="mcp-section-title">已创建链接</div>
     <el-table :data="mcpLinks" size="small" max-height="260px" v-loading="mcpLoading">
       <el-table-column prop="label" label="名称" min-width="120" />
       <el-table-column label="范围" width="100">
@@ -281,7 +285,7 @@
 
   <!-- 批量修改分组弹窗 -->
   <el-dialog v-model="batchGroupShow" title="批量修改分组" width="420px">
-    <div style="margin-bottom: 12px; font-size: 13px; color: var(--ink-2);">
+    <div class="batch-group-hint">
       将选中的 <b>{{ selectedServers.length }}</b> 台服务器统一修改至以下分组：
     </div>
     <el-select
@@ -290,7 +294,7 @@
       allow-create
       default-first-option
       placeholder="输入或选择分组名称"
-      style="width: 100%"
+      class="mcp-full"
       clearable
     >
       <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
@@ -327,7 +331,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Server as ServerIcon, Terminal, FolderInput, Trash2, Bot, Play, RefreshCw, RotateCw } from "lucide-vue-next";
+import { Server as ServerIcon, Play } from "lucide-vue-next";
 import {
   api, ago, copyText, createMCPLink, errMsg, fmtTime, listMCPLinks, memPct, revokeMCPLink,
   type AlertItem, type MCPLink, type Server
@@ -372,6 +376,19 @@ const mcpGenerating = ref(false);
 function openMCPDialog() {
   mcpURL.value = "";
   mcpShow.value = true;
+}
+
+function onFilterMore(cmd: string) {
+  if (cmd === "mcp") openMCPDialog();
+  else if (cmd === "export") openBatchShareDialog();
+}
+
+function onBatchMore(cmd: string) {
+  if (cmd === "restart") void batchRestartAgent();
+  else if (cmd === "reapply") void batchReapply();
+  else if (cmd === "group") openBatchGroupDialog();
+  else if (cmd === "share") openBatchShareDialog();
+  else if (cmd === "delete") void batchDelete();
 }
 
 async function loadMCPLinks() {
@@ -1173,7 +1190,7 @@ onUnmounted(() => { window.clearInterval(clock); });
   backdrop-filter: blur(8px);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .18);
+  box-shadow: var(--card-shadow-hover);
 }
 /* 保持稳定的末尾滚动空间，最后一行也不会被浮动操作栏遮住。 */
 .batch-left {
@@ -1200,6 +1217,23 @@ onUnmounted(() => { window.clearInterval(clock); });
   align-items: center;
   gap: 8px;
 }
+.st.alert-st { background: var(--bad-bg); color: var(--bad); }
+.btn-icon { margin-right: 4px; }
+.server-table { width: 100%; }
+.cmd-copy { margin-top: 6px; }
+.cmd-windows { margin-top: 10px; }
+.cmd-hint { margin: 8px 0 0; font-size: 12px; }
+/* MCP 弹窗与批量分组：紧凑表单，去内联样式 */
+.mcp-tip { margin: 0 0 12px; font-size: 12px; }
+.mcp-form-row { display: flex; gap: 10px; align-items: flex-end; margin: 16px 0; }
+.mcp-form-name { flex: 1; margin-bottom: 0; }
+.mcp-form-scope { width: 170px; margin-bottom: 0; }
+.mcp-form-ttl { width: 150px; margin-bottom: 0; }
+.mcp-full { width: 100%; }
+.mcp-project { margin-bottom: 16px; }
+.mcp-new-link { padding: 14px; margin-bottom: 16px; }
+.mcp-section-title { font-weight: 600; margin-bottom: 8px; }
+.batch-group-hint { margin-bottom: 12px; font-size: 13px; color: var(--ink-2); }
 
 @media (max-width: 860px) {
   .filters { display: flex; flex-wrap: wrap; gap: 8px; }

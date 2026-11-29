@@ -1,5 +1,5 @@
 <template>
-  <PageHead title="内网穿透" desc="基于 FRP 的内网服务公网穿透与映射">
+  <PageHead title="内网穿透">
     <template #icon><Cable class="hicon" /></template>
     <template #actions><el-button type="primary" @click="openAdd">＋ 新建映射</el-button></template>
   </PageHead>
@@ -15,8 +15,15 @@
         <el-button size="small" :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('start')">启动</el-button>
         <el-button size="small" :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('restart')">重启</el-button>
         <el-button size="small" type="danger" plain :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('stop')">停止</el-button>
-        <el-button size="small" type="warning" plain :loading="rollbackBusy" :disabled="!sid || !!rollbackBusy" @click="rollback">回滚上一版配置</el-button>
-        <el-button size="small" @click="loadStatus">刷新状态</el-button>
+        <el-dropdown trigger="click">
+          <el-button size="small">更多 ▾</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item divided :disabled="!sid || rollbackBusy" @click="rollback">回滚配置</el-dropdown-item>
+              <el-dropdown-item @click="loadStatus">刷新状态</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
     <div class="status-grid">
@@ -27,19 +34,20 @@
       <div class="status-item"><span class="label">服务状态</span>
         <span class="value" :class="serviceClass">{{ frpcInfo.service || "—" }}</span>
       </div>
-      <div class="status-item"><span class="label">MainPID</span><span class="value mono">{{ frpcInfo.pid || "—" }}</span></div>
+      <div class="status-item"><span class="label">进程 PID</span><span class="value mono">{{ frpcInfo.pid || "—" }}</span></div>
     </div>
     <template v-if="!frpcInfo.installed">
       <el-alert class="install-alert" type="warning" :closable="false"
-        title="尚未安装 frpc：请先在目标机器安装 frpc 并注册 systemd 服务，再下发映射配置。" />
+        title="尚未安装 frpc，请先安装 frpc 并注册服务。" />
       <div class="install-actions">
-        <el-button size="small" type="primary" :loading="installBusy" @click="openInstall">查看安装命令</el-button>
+        <el-button size="small" @click="openInstall">查看安装命令</el-button>
       </div>
     </template>
-    <div v-if="frpcInfo.logs" class="log-block">
-      <div class="log-title">最近 20 行日志</div>
-      <pre class="mono">{{ frpcInfo.logs }}</pre>
-    </div>
+    <el-collapse v-if="frpcInfo.logs" class="log-collapse">
+      <el-collapse-item title="查看最近日志" name="logs">
+        <pre class="mono">{{ frpcInfo.logs }}</pre>
+      </el-collapse-item>
+    </el-collapse>
   </div>
 
   <div class="card">
@@ -47,7 +55,6 @@
       <el-select v-if="!singleMode" v-model="sid" clearable placeholder="筛选服务器（全部）" style="width:200px" @change="load">
         <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
       </el-select>
-      <span v-else class="muted single-hint">单机模式：仅展示当前机器的映射</span>
       <el-button :disabled="!sid" :loading="pushing" @click="push">下发到该机器</el-button>
       <el-button :disabled="!selection.length" :loading="batchBusy" @click="batchAction('enable')">批量启用</el-button>
       <el-button :disabled="!selection.length" :loading="batchBusy" @click="batchAction('disable')">批量禁用</el-button>

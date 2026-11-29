@@ -11,6 +11,9 @@
   --side-bg: #ffffff; --top-bg: #ffffff; --hover: #f1f5f9;
   --term-bg: #090d16; --term-fg: #e2e8f0;
   --el-table-head-bg: rgba(241, 245, 249, 0.6);
+  --input-bg: #ffffff; --control-bg: #f8fafc; --control-bg-hover: #e2e8f0; --control-border: #e2e8f0;
+  --row-border: rgba(0, 0, 0, 0.035); --mask: rgba(0, 0, 0, 0.4);
+  --bad-ink: #ffffff;
   color-scheme: light;
 }
 
@@ -28,6 +31,9 @@
   --side-bg: #0f1526; --top-bg: #0f1526; --hover: #1e2840;
   --term-bg: #05080f; --term-fg: #dbe4f3;
   --el-table-head-bg: rgba(15, 23, 42, 0.45);
+  --input-bg: #0f1830; --control-bg: #0f172a; --control-bg-hover: #233159; --control-border: #475569;
+  --row-border: rgba(255, 255, 255, 0.045); --mask: rgba(0, 0, 0, 0.4);
+  --bad-ink: #0b0f19;
   color-scheme: dark;
 }
 
@@ -129,39 +135,72 @@ body {
 [data-theme="dark"] .el-table,
 html.dark .el-table,
 [data-theme="dark"] .el-table th.el-table__cell,
+html.dark .el-table th.el-table__cell,
 [data-theme="dark"] .el-table tr,
+html.dark .el-table tr,
 [data-theme="dark"] .el-table__expanded-cell { background: var(--surface); color: var(--ink); }
 [data-theme="dark"] .el-table--border th.el-table__cell,
-[data-theme="dark"] .el-table td.el-table__cell { border-color: var(--border); }
-[data-theme="dark"] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell { background: var(--hover); }
+html.dark .el-table--border th.el-table__cell,
+[data-theme="dark"] .el-table td.el-table__cell,
+html.dark .el-table td.el-table__cell { border-color: var(--border); }
+[data-theme="dark"] .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
+html.dark .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell { background: var(--hover); }
 [data-theme="dark"] .el-pagination button,
-[data-theme="dark"] .el-pagination .el-pager li { background: var(--surface); color: var(--ink-2); }
-[data-theme="dark"] .el-pagination .el-pager li.is-active { color: var(--brand); }
+[data-theme="dark"] .el-pagination .el-pager li,
+html.dark .el-pagination button,
+html.dark .el-pagination .el-pager li { background: var(--surface); color: var(--ink-2); }
+[data-theme="dark"] .el-pagination .el-pager li.is-active,
+html.dark .el-pagination .el-pager li.is-active { color: var(--brand); }
 [data-theme="dark"] .el-input__wrapper,
 [data-theme="dark"] .el-select__wrapper,
 [data-theme="dark"] .el-textarea__inner,
-[data-theme="dark"] .el-input-number .el-input__wrapper { background: #0f1830; color: var(--ink); box-shadow: 0 0 0 1px var(--border) inset; }
+[data-theme="dark"] .el-input-number .el-input__wrapper,
+html.dark .el-input__wrapper,
+html.dark .el-select__wrapper,
+html.dark .el-textarea__inner,
+html.dark .el-input-number .el-input__wrapper { background: var(--input-bg); color: var(--ink); box-shadow: 0 0 0 1px var(--border) inset; }
 [data-theme="dark"] .el-dialog,
-[data-theme="dark"] .el-message-box { background: var(--surface); color: var(--ink); }
-[data-theme="dark"] .el-dialog__title { color: var(--ink); }
+[data-theme="dark"] .el-message-box,
+html.dark .el-dialog,
+html.dark .el-message-box { background: var(--surface); color: var(--ink); }
+[data-theme="dark"] .el-dialog__title,
+html.dark .el-dialog__title { color: var(--ink); }
 [data-theme="dark"] .el-dropdown-menu,
 [data-theme="dark"] .el-select__popper.el-popper,
-[data-theme="dark"] .el-popper.is-light { background: var(--surface); border-color: var(--border); color: var(--ink); }
+[data-theme="dark"] .el-popper.is-light,
+html.dark .el-dropdown-menu,
+html.dark .el-select__popper.el-popper,
+html.dark .el-popper.is-light { background: var(--surface); border-color: var(--border); color: var(--ink); }
 [data-theme="dark"] .el-dropdown-menu__item,
-[data-theme="dark"] .el-select-dropdown__item { color: var(--ink-2); }
+[data-theme="dark"] .el-select-dropdown__item,
+html.dark .el-dropdown-menu__item,
+html.dark .el-select-dropdown__item { color: var(--ink-2); }
 [data-theme="dark"] .el-dropdown-menu__item:hover,
-[data-theme="dark"] .el-select-dropdown__item:hover { background: var(--hover); }
+[data-theme="dark"] .el-select-dropdown__item:hover,
+html.dark .el-dropdown-menu__item:hover,
+html.dark .el-select-dropdown__item:hover { background: var(--hover); }
 [data-theme="dark"] .el-collapse,
 [data-theme="dark"] .el-collapse-item__header,
-[data-theme="dark"] .el-collapse-item__wrap { background: transparent; border-color: var(--border); color: var(--ink); }
+[data-theme="dark"] .el-collapse-item__wrap,
+html.dark .el-collapse,
+html.dark .el-collapse-item__header,
+html.dark .el-collapse-item__wrap { background: transparent; border-color: var(--border); color: var(--ink); }
 [data-theme="dark"] .el-descriptions__label,
 [data-theme="dark"] .el-descriptions__cell,
 [data-theme="dark"] .el-radio-button__inner,
-[data-theme="dark"] .el-form-item__label { color: var(--ink-2); }
-[data-theme="dark"] .el-radio-button__inner { background: var(--surface); box-shadow: 0 0 0 1px var(--border) inset; }
-[data-theme="dark"] .el-radio-button__orig-radio:checked + .el-radio-button__inner { background: var(--brand-bg); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
-[data-theme="dark"] .el-empty__description { color: var(--ink-3); }
-[data-theme="dark"] .el-divider { border-color: var(--border); }
+[data-theme="dark"] .el-form-item__label,
+html.dark .el-descriptions__label,
+html.dark .el-descriptions__cell,
+html.dark .el-radio-button__inner,
+html.dark .el-form-item__label { color: var(--ink-2); }
+[data-theme="dark"] .el-radio-button__inner,
+html.dark .el-radio-button__inner { background: var(--surface); box-shadow: 0 0 0 1px var(--border) inset; }
+[data-theme="dark"] .el-radio-button__orig-radio:checked + .el-radio-button__inner,
+html.dark .el-radio-button__orig-radio:checked + .el-radio-button__inner { background: var(--brand-bg); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
+[data-theme="dark"] .el-empty__description,
+html.dark .el-empty__description { color: var(--ink-3); }
+[data-theme="dark"] .el-divider,
+html.dark .el-divider { border-color: var(--border); }
 
 /* 全局去线留白：柔化表格与控件边缘 */
 .el-table {
@@ -175,11 +214,11 @@ html.dark .el-table,
   border-bottom: 1px solid var(--border) !important;
 }
 .el-table td.el-table__cell {
-  border-bottom: 1px solid rgba(0, 0, 0, 0.035) !important;
+  border-bottom: 1px solid var(--row-border) !important;
 }
 [data-theme="dark"] .el-table td.el-table__cell,
 html.dark .el-table td.el-table__cell {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.045) !important;
+  border-bottom: 1px solid var(--row-border) !important;
 }
 .el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
   background-color: var(--hover) !important;
@@ -227,8 +266,8 @@ html.dark .el-table__body tr.hover-row td.el-table-fixed-column--right {
 /* 复选框 / 单选框 / 开关 */
 [data-theme="dark"] .el-checkbox__inner,
 html.dark .el-checkbox__inner {
-  background-color: #0f172a !important;
-  border-color: #475569 !important;
+  background-color: var(--control-bg) !important;
+  border-color: var(--control-border) !important;
 }
 [data-theme="dark"] .el-checkbox__input.is-checked .el-checkbox__inner,
 [data-theme="dark"] .el-checkbox__input.is-indeterminate .el-checkbox__inner,
@@ -242,44 +281,44 @@ html.dark .el-checkbox__inner:hover { border-color: var(--brand) !important; }
 [data-theme="dark"] .el-checkbox__label,
 html.dark .el-checkbox__label { color: var(--ink-2) !important; }
 [data-theme="dark"] .el-radio__inner,
-html.dark .el-radio__inner { background-color: #0f172a !important; border-color: #475569 !important; }
+html.dark .el-radio__inner { background-color: var(--control-bg) !important; border-color: var(--control-border) !important; }
 [data-theme="dark"] .el-radio__input.is-checked .el-radio__inner,
 html.dark .el-radio__input.is-checked .el-radio__inner { background-color: var(--brand) !important; border-color: var(--brand) !important; }
 [data-theme="dark"] .el-switch__core,
-html.dark .el-switch__core { background-color: #334155 !important; border-color: #475569 !important; }
+html.dark .el-switch__core { background-color: var(--control-bg) !important; border-color: var(--control-border) !important; }
 [data-theme="dark"] .el-switch.is-checked .el-switch__core,
 html.dark .el-switch.is-checked .el-switch__core { background-color: var(--brand) !important; border-color: var(--brand) !important; }
 
-/* 标签：深色半透明底 + 高对比文字，告别刺眼白底 */
+/* 标签：深色半透明底 + 高对比文字，色源统一走语义变量派生。 */
 [data-theme="dark"] .el-tag,
 html.dark .el-tag {
-  background-color: rgba(129, 140, 248, 0.14) !important;
-  border-color: rgba(129, 140, 248, 0.3) !important;
-  color: #a5b4fc !important;
+  background-color: color-mix(in srgb, var(--brand) 14%, transparent) !important;
+  border-color: color-mix(in srgb, var(--brand) 30%, transparent) !important;
+  color: var(--brand) !important;
 }
 [data-theme="dark"] .el-tag--warning,
 html.dark .el-tag--warning {
-  background-color: rgba(251, 191, 36, 0.14) !important;
-  border-color: rgba(251, 191, 36, 0.3) !important;
-  color: #fbbf24 !important;
+  background-color: color-mix(in srgb, var(--warn) 14%, transparent) !important;
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent) !important;
+  color: var(--warn) !important;
 }
 [data-theme="dark"] .el-tag--success,
 html.dark .el-tag--success {
-  background-color: rgba(74, 222, 128, 0.13) !important;
-  border-color: rgba(74, 222, 128, 0.3) !important;
-  color: #4ade80 !important;
+  background-color: color-mix(in srgb, var(--ok) 13%, transparent) !important;
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent) !important;
+  color: var(--ok) !important;
 }
 [data-theme="dark"] .el-tag--danger,
 html.dark .el-tag--danger {
-  background-color: rgba(248, 113, 113, 0.13) !important;
-  border-color: rgba(248, 113, 113, 0.3) !important;
-  color: #f87171 !important;
+  background-color: color-mix(in srgb, var(--bad) 13%, transparent) !important;
+  border-color: color-mix(in srgb, var(--bad) 30%, transparent) !important;
+  color: var(--bad) !important;
 }
 [data-theme="dark"] .el-tag--info,
 html.dark .el-tag--info {
-  background-color: rgba(148, 163, 184, 0.13) !important;
-  border-color: rgba(148, 163, 184, 0.28) !important;
-  color: #cbd5e1 !important;
+  background-color: color-mix(in srgb, var(--info) 13%, transparent) !important;
+  border-color: color-mix(in srgb, var(--info) 28%, transparent) !important;
+  color: var(--info) !important;
 }
 [data-theme="dark"] .el-tag--light,
 [data-theme="dark"] .el-tag--plain,
@@ -291,14 +330,14 @@ html.dark .el-tag--plain { color: inherit !important; }
 [data-theme="dark"] .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--danger):not(.el-button--warning):not(.el-button--info):not(.el-button--text),
 html.dark .el-button--default,
 html.dark .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--danger):not(.el-button--warning):not(.el-button--info):not(.el-button--text) {
-  background-color: #19233c !important;
-  border-color: #2a3858 !important;
+  background-color: var(--control-bg) !important;
+  border-color: var(--control-border) !important;
   color: var(--ink-2) !important;
 }
 [data-theme="dark"] .el-button--default:hover,
 html.dark .el-button--default:hover {
-  background-color: #233159 !important;
-  border-color: #3b4d75 !important;
+  background-color: var(--control-bg-hover) !important;
+  border-color: color-mix(in srgb, var(--brand) 40%, transparent) !important;
   color: var(--ink) !important;
 }
 
@@ -356,65 +395,6 @@ html.dark .el-loading-mask {
 [data-theme="dark"] .el-loading-text,
 html.dark .el-loading-text { color: var(--ink-2) !important; }
 
-/* 原有其余适配继续保留，并扩展到 html.dark */
-[data-theme="dark"] .el-table th.el-table__cell,
-html.dark .el-table th.el-table__cell { background: var(--el-table-head-bg) !important; color: var(--ink-2); }
-[data-theme="dark"] .el-table--border th.el-table__cell,
-[data-theme="dark"] .el-table td.el-table__cell,
-html.dark .el-table--border th.el-table__cell,
-html.dark .el-table td.el-table__cell { border-color: var(--border); }
-[data-theme="dark"] .el-pagination .el-pager li.is-active,
-html.dark .el-pagination .el-pager li.is-active { color: var(--brand) !important; }
-[data-theme="dark"] .el-input__wrapper,
-[data-theme="dark"] .el-select__wrapper,
-[data-theme="dark"] .el-textarea__inner,
-[data-theme="dark"] .el-input-number .el-input__wrapper,
-html.dark .el-input__wrapper,
-html.dark .el-select__wrapper,
-html.dark .el-textarea__inner,
-html.dark .el-input-number .el-input__wrapper { background: #0f1830; color: var(--ink); box-shadow: 0 0 0 1px var(--border) inset; }
-[data-theme="dark"] .el-dialog,
-[data-theme="dark"] .el-message-box,
-html.dark .el-dialog,
-html.dark .el-message-box { background: var(--surface); color: var(--ink); }
-[data-theme="dark"] .el-dialog__title,
-html.dark .el-dialog__title { color: var(--ink); }
-[data-theme="dark"] .el-dropdown-menu,
-[data-theme="dark"] .el-select__popper.el-popper,
-[data-theme="dark"] .el-popper.is-light,
-html.dark .el-dropdown-menu,
-html.dark .el-select__popper.el-popper,
-html.dark .el-popper.is-light { background: var(--surface); border-color: var(--border); color: var(--ink); }
-[data-theme="dark"] .el-dropdown-menu__item,
-[data-theme="dark"] .el-select-dropdown__item,
-html.dark .el-dropdown-menu__item,
-html.dark .el-select-dropdown__item { color: var(--ink-2); }
-[data-theme="dark"] .el-dropdown-menu__item:hover,
-[data-theme="dark"] .el-select-dropdown__item:hover,
-html.dark .el-dropdown-menu__item:hover,
-html.dark .el-select-dropdown__item:hover { background: var(--hover); }
-[data-theme="dark"] .el-collapse,
-[data-theme="dark"] .el-collapse-item__header,
-[data-theme="dark"] .el-collapse-item__wrap,
-html.dark .el-collapse,
-html.dark .el-collapse-item__header,
-html.dark .el-collapse-item__wrap { background: transparent; border-color: var(--border); color: var(--ink); }
-[data-theme="dark"] .el-descriptions__label,
-[data-theme="dark"] .el-descriptions__cell,
-[data-theme="dark"] .el-radio-button__inner,
-[data-theme="dark"] .el-form-item__label,
-html.dark .el-descriptions__label,
-html.dark .el-descriptions__cell,
-html.dark .el-radio-button__inner,
-html.dark .el-form-item__label { color: var(--ink-2); }
-[data-theme="dark"] .el-radio-button__inner,
-html.dark .el-radio-button__inner { background: var(--surface); box-shadow: 0 0 0 1px var(--border) inset; }
-[data-theme="dark"] .el-radio-button__orig-radio:checked + .el-radio-button__inner,
-html.dark .el-radio-button__orig-radio:checked + .el-radio-button__inner { background: var(--brand-bg); color: var(--brand); box-shadow: 0 0 0 1px var(--brand) inset; }
-[data-theme="dark"] .el-empty__description,
-html.dark .el-empty__description { color: var(--ink-3); }
-[data-theme="dark"] .el-divider,
-html.dark .el-divider { border-color: var(--border); }
 .el-button {
   font-weight: 500;
   border-radius: 8px;

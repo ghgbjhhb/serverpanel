@@ -1,8 +1,8 @@
 <template>
-  <PageHead title="端口转发" desc="基于 realm 的高性能端口转发与中继">
+  <PageHead title="端口转发">
     <template #icon><ArrowLeftRight class="hicon" /></template>
     <template #actions>
-      <el-button @click="openAdd" type="primary">＋ 新增转发</el-button>
+      <el-button type="primary" @click="openAdd">＋ 新增转发</el-button>
       <el-button :loading="instBusy" @click="installRealm">安装 realm</el-button>
       <el-button v-if="installing" @click="showProgress">安装进度</el-button>
     </template>
@@ -22,21 +22,27 @@
     </div>
     <div class="status-grid">
       <div class="status-item"><span class="k">安装状态</span><span class="v">{{ installed ? "已安装" : "未安装" }}</span></div>
-      <div class="status-item"><span class="k">版本号</span><span class="v">{{ status.version || "—" }}</span></div>
-      <div class="status-item"><span class="k">MainPID</span><span class="v">{{ status.mainPid || "—" }}</span></div>
-      <div class="status-item"><span class="k">监听端口</span><span class="v">{{ status.ports.length ? status.ports.join(", ") : "—" }}</span></div>
+      <div class="status-item"><span class="k">版本号</span><span class="v mono">{{ status.version || "—" }}</span></div>
+      <div class="status-item"><span class="k">进程 PID</span><span class="v mono">{{ status.mainPid || "—" }}</span></div>
+      <div class="status-item"><span class="k">监听端口</span><span class="v mono">{{ status.ports.length ? status.ports.join(", ") : "—" }}</span></div>
     </div>
     <div class="status-actions">
       <template v-if="installed">
         <el-button size="small" type="success" :disabled="svcBusy !== ''" :loading="svcBusy === 'start'" @click="serviceAction('start')">启动</el-button>
         <el-button size="small" type="warning" :disabled="svcBusy !== ''" :loading="svcBusy === 'restart'" @click="serviceAction('restart')">重启</el-button>
         <el-button size="small" type="danger" :disabled="svcBusy !== ''" :loading="svcBusy === 'stop'" @click="serviceAction('stop')">停止</el-button>
-        <el-button size="small" @click="logVisible = !logVisible">{{ logVisible ? "收起最近日志" : "查看最近日志" }}</el-button>
-        <el-button size="small" type="info" plain @click="openReinstall">重装 realm</el-button>
+        <el-dropdown trigger="click">
+          <el-button size="small">更多 ▾</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item @click="logVisible = !logVisible">{{ logVisible ? "收起日志" : "查看日志" }}</el-dropdown-item>
+              <el-dropdown-item divided @click="openReinstall">重装 realm</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </template>
       <template v-else>
-        <el-alert type="warning" :closable="false" show-icon title="检测到 realm 未安装，点击下方按钮一键安装后即可使用端口转发。" />
-        <el-button type="primary" :loading="instBusy" @click="installRealm">一键安装 realm</el-button>
+        <el-button :loading="instBusy" @click="installRealm">安装 realm</el-button>
       </template>
     </div>
     <div v-if="installed && logVisible" class="log-box">
@@ -78,7 +84,7 @@
               <el-tag size="small" type="success" effect="plain">已放行</el-tag>
             </template>
             <template v-else-if="portAllowed(row.listen_addr) === false">
-              <el-tooltip content="该端口未在防火墙的已启用 allow 规则中，外部可能无法访问" placement="top">
+              <el-tooltip content="该端口未在防火墙放行规则中，外部可能无法访问" placement="top">
                 <el-tag size="small" type="warning" effect="plain">未放行</el-tag>
               </el-tooltip>
               <el-button link type="primary" size="small" :loading="fwBusyPort === portOf(row.listen_addr)" :disabled="busy || !!fwBusyPort" @click="allowPort(row)">放行端口</el-button>
@@ -104,7 +110,7 @@
       </el-table-column>
       <el-table-column label="操作" width="190" align="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" :disabled="busy || !!testBusyId" :loading="testBusyId === row.id" @click="testRule(row)">测速/连通</el-button>
+          <el-button link type="primary" size="small" :disabled="busy || !!testBusyId" :loading="testBusyId === row.id" @click="testRule(row)">拨测</el-button>
           <el-button link type="primary" size="small" :disabled="busy" @click="openEdit(row)">编辑</el-button>
           <el-button link type="danger" size="small" :disabled="busy" @click="remove(row)">删除</el-button>
         </template>
@@ -147,7 +153,7 @@
   </el-dialog>
 
   <el-dialog v-model="logShow" title="realm 安装进度" width="560px">
-    <p class="muted">后台安装日志（/tmp/realm-install.log）：</p>
+    <p class="muted">安装日志</p>
     <el-input v-model="logText" type="textarea" :rows="12" readonly />
     <template #footer><el-button :loading="logBusy" @click="showProgress">刷新</el-button></template>
   </el-dialog>
@@ -568,15 +574,16 @@ onMounted(() => { void load(); void refreshStatus(); void loadFirewallRules(); }
 .status-card { margin-bottom: 14px; padding: 14px 16px; }
 .status-head { display: flex; align-items: center; justify-content: space-between; }
 .status-title { display: flex; align-items: center; gap: 8px; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: #909399; }
-.dot.s-active { background: #67c23a; }
-.dot.s-inactive { background: #909399; }
-.dot.s-failed { background: #f56c6c; }
-.dot.s-not_installed { background: #e6a23c; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-3); }
+.dot.s-active { background: var(--ok); }
+.dot.s-inactive { background: var(--ink-3); }
+.dot.s-failed { background: var(--bad); }
+.dot.s-not_installed { background: var(--warn); }
 .status-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
 .status-item { display: flex; flex-direction: column; gap: 4px; }
 .status-item .k { color: var(--el-text-color-secondary); font-size: 12px; }
 .status-item .v { font-size: 14px; font-weight: 500; }
+.status-item .v.mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .status-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .log-box { margin-top: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; padding: 8px; }
 .log-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 6px; }

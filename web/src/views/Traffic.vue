@@ -1,5 +1,6 @@
 <template>
-  <PageHead title="流量报表" desc="网卡流量吞吐全网透视、单机深度统计与历史趋势分析">
+  <div class="traffic-page">
+  <PageHead title="流量报表">
     <template #icon><Activity class="hicon" /></template>
     <template #actions>
       <el-radio-group v-model="viewMode" size="small" @change="onModeChange">
@@ -21,70 +22,34 @@
 
   <!-- ==================== 视图一：全网流量总览 (OVERVIEW) ==================== -->
   <template v-if="viewMode === 'overview'">
-    <!-- 全网宏观指标卡片 -->
-    <div class="traffic-kpis">
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap brand">
-          <ArrowUpDown :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">今日全网总吞吐 (UTC)</div>
-          <div class="kpi-value text-brand">{{ fmtBytes(clusterTodayTotal) }}</div>
-          <div class="kpi-desc">
-            <span class="sub-pill down">↓ {{ fmtBytes(clusterTodayRx) }}</span>
-            <span class="sub-pill up">↑ {{ fmtBytes(clusterTodayTx) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap ok">
-          <HardDrive :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">本月全网总吞吐 (UTC)</div>
-          <div class="kpi-value text-ok">{{ fmtBytes(clusterMonthTotal) }}</div>
-          <div class="kpi-desc">
-            <span class="muted">历史累计 {{ fmtBytes(clusterAllTimeTotal) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap warn">
-          <TrendingUp :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">今日消耗最高节点</div>
-          <div class="kpi-value text-warn truncate" :title="topServerToday?.name || '—'">
-            {{ topServerToday?.name || '—' }}
-          </div>
-          <div class="kpi-desc">
-            <span v-if="topServerToday" class="text-warn font-medium">
-              {{ fmtBytes(topServerToday.todayTotal) }} (占比 {{ topServerSharePct }}%)
-            </span>
-            <span v-else class="muted">暂无流量数据</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card kpi-clickable" :class="{ 'kpi-active': overviewStatusFilter === 'alert' }"
-        title="点击直接筛选超额/预警节点，再次点击恢复全部" @click="toggleAlertFilter">
-        <div class="kpi-icon-wrap" :class="alertServersCount > 0 ? 'warn' : 'info'">
-          <Server :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">流量监控与限额</div>
-          <div class="kpi-value" :class="alertServersCount > 0 ? 'text-warn' : 'text-info'">
-            <span v-if="alertServersCount > 0">{{ alertServersCount }} 台超额/预警</span>
-            <span v-else>{{ serversWithTrafficCount }} <span class="unit">/ {{ servers.length }} 台</span></span>
-          </div>
-          <div class="kpi-desc">
-            <span v-if="alertServersCount > 0" class="text-warn font-medium">请关注超额或预警节点</span>
-            <span v-else class="muted">自动接入月度限额巡检保护</span>
-          </div>
-        </div>
-      </div>
+    <!-- 全网宏观统计条 -->
+    <div class="stat-strip">
+      <span class="ss-item">
+        <span class="ss-label">今日</span>
+        <b class="ss-value text-brand mono">{{ fmtBytes(clusterTodayTotal) }}</b>
+        <span class="ss-sub mono">↓ {{ fmtBytes(clusterTodayRx) }} · ↑ {{ fmtBytes(clusterTodayTx) }}</span>
+      </span>
+      <span class="ss-sep"></span>
+      <span class="ss-item">
+        <span class="ss-label">本月</span>
+        <b class="ss-value text-ok mono">{{ fmtBytes(clusterMonthTotal) }}</b>
+        <span class="ss-sub mono">累计 {{ fmtBytes(clusterAllTimeTotal) }}</span>
+      </span>
+      <span class="ss-sep"></span>
+      <span class="ss-item">
+        <span class="ss-label">峰值节点</span>
+        <b class="ss-value text-warn truncate" :title="topServerToday?.name || '—'">{{ topServerToday?.name || '—' }}</b>
+        <span class="ss-sub mono">{{ topServerToday ? `${fmtBytes(topServerToday.todayTotal)} · ${topServerSharePct}%` : '暂无数据' }}</span>
+      </span>
+      <span class="ss-sep"></span>
+      <button type="button" class="ss-item ss-clickable" :class="{ active: overviewStatusFilter === 'alert' }"
+        title="点击筛选超额/预警节点，再次点击恢复全部" @click="toggleAlertFilter">
+        <span class="ss-label">限额预警</span>
+        <b class="ss-value mono" :class="alertServersCount > 0 ? 'text-warn' : 'text-info'">
+          {{ alertServersCount > 0 ? `${alertServersCount} 台` : `${serversWithTrafficCount} / ${servers.length} 台` }}
+        </b>
+        <span class="ss-sub">{{ alertServersCount > 0 ? '点击查看' : '有流量' }}</span>
+      </button>
     </div>
 
     <!-- 全网排行图表 -->
@@ -95,7 +60,7 @@
           <span>今日服务器流量消耗排行 (RX 下行 vs TX 上行)</span>
         </div>
         <div class="chart-actions">
-          <span class="muted tip-text">点击柱状图节点可直接进入单机分析</span>
+          <span class="muted tip-text">点击柱状图节点进入单机分析</span>
         </div>
       </div>
       <div ref="overviewChartRef" style="height: 320px; width: 100%;"></div>
@@ -294,118 +259,31 @@
       </div>
     </div>
 
-    <!-- 单机月度指标卡片 -->
-    <div v-if="dim === 'day' && report" class="traffic-kpis">
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap brand">
-          <ArrowUpDown :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">{{ report.month }} 月总吞吐</div>
-          <div class="kpi-value text-brand">{{ fmtBytes(dayTotalBytes) }}</div>
-          <div class="kpi-desc">
-            <span class="sub-pill down">↓ {{ fmtBytes(Number(report.rx_bytes)) }}</span>
-            <span class="sub-pill up">↑ {{ fmtBytes(Number(report.tx_bytes)) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap ok">
-          <ArrowDown :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">入站接收流量 (RX)</div>
-          <div class="kpi-value text-ok">{{ fmtBytes(Number(report.rx_bytes)) }}</div>
-          <div class="kpi-desc">
-            <span class="font-medium text-ok">占总吞吐 {{ calcRatio(Number(report.rx_bytes), dayTotalBytes) }}%</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap info">
-          <ArrowUp :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">出站发送流量 (TX)</div>
-          <div class="kpi-value text-info">{{ fmtBytes(Number(report.tx_bytes)) }}</div>
-          <div class="kpi-desc">
-            <span class="font-medium text-info">占总吞吐 {{ calcRatio(Number(report.tx_bytes), dayTotalBytes) }}%</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap warn">
-          <Zap :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">单日最高吞吐</div>
-          <div class="kpi-value text-warn">{{ fmtBytes(peakDayBytes) }}</div>
-          <div class="kpi-desc">
-            <span v-if="peakDayLabel" class="muted">峰值于 {{ peakDayLabel }}</span>
-            <span v-else class="muted">暂无峰值</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 单机小时指标卡片 -->
-    <div v-if="dim === 'hour' && hourly" class="traffic-kpis">
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap brand">
-          <ArrowUpDown :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">近 {{ hours }} 小时累计吞吐</div>
-          <div class="kpi-value text-brand">{{ fmtBytes(hourlyTotalBytes) }}</div>
-          <div class="kpi-desc">
-            <span class="sub-pill down">↓ {{ fmtBytes(hourlyRxBytes) }}</span>
-            <span class="sub-pill up">↑ {{ fmtBytes(hourlyTxBytes) }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap ok">
-          <ArrowDown :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">时段入站流量 (RX)</div>
-          <div class="kpi-value text-ok">{{ fmtBytes(hourlyRxBytes) }}</div>
-          <div class="kpi-desc">
-            <span class="font-medium text-ok">占时段 {{ calcRatio(hourlyRxBytes, hourlyTotalBytes) }}%</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap info">
-          <ArrowUp :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">时段出站流量 (TX)</div>
-          <div class="kpi-value text-info">{{ fmtBytes(hourlyTxBytes) }}</div>
-          <div class="kpi-desc">
-            <span class="font-medium text-info">占时段 {{ calcRatio(hourlyTxBytes, hourlyTotalBytes) }}%</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-icon-wrap warn">
-          <Zap :size="20" />
-        </div>
-        <div class="kpi-info">
-          <div class="kpi-title">时段峰值吞吐</div>
-          <div class="kpi-value text-warn">{{ fmtBytes(peakHourBytes) }}</div>
-          <div class="kpi-desc">
-            <span v-if="peakHourLabel" class="muted">峰值于 {{ peakHourLabel }}</span>
-            <span v-else class="muted">暂无峰值</span>
-          </div>
-        </div>
-      </div>
+    <!-- 单机指标统计条（月度 / 小时共用一行） -->
+    <div v-if="(dim === 'day' && report) || (dim === 'hour' && hourly)" class="stat-strip">
+      <span class="ss-item">
+        <span class="ss-label">{{ detailScopeLabel }}总吞吐</span>
+        <b class="ss-value text-brand mono">{{ fmtBytes(detailTotalBytes) }}</b>
+        <span class="ss-sub mono">↓ {{ fmtBytes(detailRxBytes) }} · ↑ {{ fmtBytes(detailTxBytes) }}</span>
+      </span>
+      <span class="ss-sep"></span>
+      <span class="ss-item">
+        <span class="ss-label">接收 RX</span>
+        <b class="ss-value mono" style="color: var(--chart-rx)">{{ fmtBytes(detailRxBytes) }}</b>
+        <span class="ss-sub">占 {{ calcRatio(detailRxBytes, detailTotalBytes) }}%</span>
+      </span>
+      <span class="ss-sep"></span>
+      <span class="ss-item">
+        <span class="ss-label">发送 TX</span>
+        <b class="ss-value mono" style="color: var(--chart-tx)">{{ fmtBytes(detailTxBytes) }}</b>
+        <span class="ss-sub">占 {{ calcRatio(detailTxBytes, detailTotalBytes) }}%</span>
+      </span>
+      <span class="ss-sep"></span>
+      <span class="ss-item">
+        <span class="ss-label">{{ dim === 'day' ? '单日峰值' : '时段峰值' }}</span>
+        <b class="ss-value text-warn mono">{{ fmtBytes(detailPeakBytes) }}</b>
+        <span class="ss-sub mono">{{ detailPeakLabel || '暂无' }}</span>
+      </span>
     </div>
 
     <!-- 单机图表卡片 -->
@@ -431,7 +309,7 @@
         <div class="table-title">
           <span>{{ month }} 每日数据明细</span>
           <span class="count-tag">{{ days.length }} 天</span>
-          <span class="muted header-note">整月观测覆盖率: {{ report.coverage_percent.toFixed(2) }}% ({{ duration(report.observed_seconds) }})</span>
+          <span class="muted header-note" :title="`整月观测覆盖率 ${report.coverage_percent.toFixed(2)}% (${duration(report.observed_seconds)})`">覆盖率 {{ report.coverage_percent.toFixed(0) }}%</span>
         </div>
       </div>
 
@@ -479,20 +357,13 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="观测采样" min-width="160">
+        <el-table-column label="观测" width="150">
           <template #default="{ row }">
-            <span v-if="row.samples" class="text-xs text-ink-3">
-              {{ duration(row.observed_seconds) }} <span class="muted">({{ row.samples }} 次采样)</span>
+            <span v-if="row.samples" class="text-xs text-ink-3" :title="`${row.samples} 次采样`">
+              {{ duration(row.observed_seconds) }}
+              <span class="muted">· {{ row.samples && row.observed_seconds >= 80000 ? '全日' : '部分' }}</span>
             </span>
-            <span v-else class="muted text-xs">暂无采样</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="数据状态" width="120">
-          <template #default="{ row }">
-            <el-tag v-if="row.samples && row.observed_seconds >= 80000" size="small" type="success" effect="light">全日覆盖</el-tag>
-            <el-tag v-else-if="row.samples" size="small" type="warning" effect="light">部分采样</el-tag>
-            <el-tag v-else size="small" type="info" effect="light">无数据</el-tag>
+            <span v-else class="muted text-xs">—</span>
           </template>
         </el-table-column>
       </el-table>
@@ -580,9 +451,7 @@
           controls-position="right"
           style="width: 100%;"
         />
-        <div class="muted font-xs" style="margin-top: 4px;">
-          设为 0 表示不限制；大于 0 时启用限额保护（按下方计费口径统计当前账单周期已用）。
-        </div>
+        <div class="muted font-xs" style="margin-top: 4px;">0 表示不限额</div>
       </el-form-item>
 
       <el-form-item label="预警告警阈值 (%)">
@@ -594,9 +463,7 @@
           show-input
           :disabled="targetCapForm.limitGB <= 0"
         />
-        <div class="muted font-xs" style="margin-top: 4px;">
-          当本期已用达到限额的 {{ targetCapForm.alertPct }}% 时，自动触发系统告警并通过 Telegram/Bark/飞书/企微推送预警消息。达到 100% 触发严重告警。
-        </div>
+        <div class="muted font-xs" style="margin-top: 4px;">超限触发告警推送</div>
       </el-form-item>
 
       <el-form-item label="月流量重置日">
@@ -608,9 +475,7 @@
           controls-position="right"
           style="width: 100%;"
         />
-        <div class="muted font-xs" style="margin-top: 4px;">
-          每月哪一天开启新账期（1–31，默认每月 1 日）。按 UTC 日历计算，遇短月自动月底对齐。
-        </div>
+        <div class="muted font-xs" style="margin-top: 4px;">UTC 日历，短月自动对齐</div>
       </el-form-item>
 
       <el-form-item label="计费口径">
@@ -619,9 +484,7 @@
           <el-option label="仅出站 (TX)" value="tx" />
           <el-option label="取 RX 与 TX 较大值" value="max" />
         </el-select>
-        <div class="muted font-xs" style="margin-top: 4px;">
-          决定当期已用与限额进度按哪种口径统计；商家按单向计费时可改为「仅出站」或「取最大」。
-        </div>
+        <div class="muted font-xs" style="margin-top: 4px;">当期用量统计口径</div>
       </el-form-item>
 
       <el-form-item label="校准已用偏移 (GB)">
@@ -633,9 +496,7 @@
           controls-position="right"
           style="width: 100%;"
         />
-        <div class="muted font-xs" style="margin-top: 4px;">
-          在面板已用基础上额外叠加的 GB（≥ 0）。半途接入面板时可用下方工具与商家后台对齐。
-        </div>
+        <div class="muted font-xs" style="margin-top: 4px;">额外叠加的已用 GB 校准值</div>
         <div class="cap-offset-tool">
           <el-input
             v-model="merchantUsedInput"
@@ -647,7 +508,7 @@
             style="width: 190px;"
           />
           <el-button size="small" @click="calcMerchantOffset">计算偏移</el-button>
-          <span class="muted font-xs">按 max(0, 商家已用 − 面板当期已用) 自动填入</span>
+          <span class="muted font-xs">自动对齐商家后台</span>
         </div>
       </el-form-item>
     </el-form>
@@ -657,6 +518,7 @@
       <el-button type="primary" :loading="savingCap" @click="saveCapLimit">保存配置</el-button>
     </template>
   </el-dialog>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -668,8 +530,8 @@ import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } f
 import { CanvasRenderer } from "echarts/renderers";
 import * as echarts from "echarts/core";
 import {
-  Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart2, Calendar, Clock,
-  Download, HardDrive, Layers, RefreshCw, Server, TrendingUp, Zap
+  Activity, BarChart2, Calendar, Clock,
+  Download, Layers, RefreshCw, Server
 } from "lucide-vue-next";
 import { api, errMsg, fmtBytes } from "../api";
 import PageHead from "../components/PageHead.vue";
@@ -789,6 +651,22 @@ let generation = 0;
 
 // 是否为深色模式
 const isDark = () => document.documentElement.getAttribute("data-theme") === "dark";
+
+/** 读取页面级 CSS 变量，让图表配色与样式表共用一套主题色。 */
+function cssColor(name: string, fallbackVar: string): string {
+  const target = document.querySelector<HTMLElement>(".traffic-page");
+  const value = (target ? getComputedStyle(target).getPropertyValue(name) : "").trim();
+  if (value) return value;
+  return getComputedStyle(document.documentElement).getPropertyValue(fallbackVar).trim() || "#6366f1";
+}
+
+/** 给主题色叠加透明度，生成面积图渐变。 */
+function withAlpha(color: string, alpha: number): string {
+  const hex = color.replace("#", "");
+  if (hex.length !== 6) return color;
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 // ==================== 全网总览计算属性 ====================
 const overviewServers = computed(() => {
@@ -1002,11 +880,6 @@ function exportOverviewCSV() {
 const clusterTodayRx = computed(() => overviewServers.value.reduce((acc, s) => acc + s.todayRx, 0));
 const clusterTodayTx = computed(() => overviewServers.value.reduce((acc, s) => acc + s.todayTx, 0));
 const clusterTodayTotal = computed(() => clusterTodayRx.value + clusterTodayTx.value);
-
-const clusterAllTimeRx = computed(() => {
-  const sumMap = new Map(summaryItems.value.map(i => [i.server_id, i]));
-  return servers.value.reduce((acc, s) => acc + Number(sumMap.get(s.id)?.total_rx_bytes || 0), 0);
-});
 const clusterAllTimeTotal = computed(() => overviewServers.value.reduce((acc, s) => acc + s.allTimeTotal, 0));
 
 const topServerToday = computed(() => {
@@ -1047,11 +920,6 @@ const days = computed(() => {
   });
 });
 
-const dayTotalBytes = computed(() => {
-  if (!report.value) return 0;
-  return Number(report.value.rx_bytes || 0) + Number(report.value.tx_bytes || 0);
-});
-
 const peakDay = computed(() => {
   if (!days.value.length) return null;
   let max = -1;
@@ -1072,7 +940,6 @@ const peakDayLabel = computed(() => peakDay.value?.day || "");
 const hourlyBuckets = computed(() => hourly.value?.buckets || []);
 const hourlyRxBytes = computed(() => hourlyBuckets.value.reduce((acc, b) => acc + Number(b.rx_bytes || 0), 0));
 const hourlyTxBytes = computed(() => hourlyBuckets.value.reduce((acc, b) => acc + Number(b.tx_bytes || 0), 0));
-const hourlyTotalBytes = computed(() => hourlyRxBytes.value + hourlyTxBytes.value);
 
 const peakHour = computed(() => {
   if (!hourlyBuckets.value.length) return null;
@@ -1089,6 +956,14 @@ const peakHour = computed(() => {
 });
 const peakHourBytes = computed(() => peakHour.value ? Number(peakHour.value.rx_bytes || 0) + Number(peakHour.value.tx_bytes || 0) : 0);
 const peakHourLabel = computed(() => peakHour.value ? formatHour(peakHour.value.hour) : "");
+
+// 单机统计条：按当前维度取数，避免模板里重复两套卡片结构。
+const detailScopeLabel = computed(() => dim.value === "day" ? `${report.value?.month ?? ""} 月` : `近 ${hours.value} 小时`);
+const detailRxBytes = computed(() => dim.value === "day" ? Number(report.value?.rx_bytes || 0) : hourlyRxBytes.value);
+const detailTxBytes = computed(() => dim.value === "day" ? Number(report.value?.tx_bytes || 0) : hourlyTxBytes.value);
+const detailTotalBytes = computed(() => detailRxBytes.value + detailTxBytes.value);
+const detailPeakBytes = computed(() => dim.value === "day" ? peakDayBytes.value : peakHourBytes.value);
+const detailPeakLabel = computed(() => dim.value === "day" ? peakDayLabel.value : peakHourLabel.value);
 
 // ==================== 辅助格式化函数 ====================
 function duration(seconds: number): string {
@@ -1247,6 +1122,11 @@ function renderOverviewChart() {
     });
   }
   const dark = isDark();
+  const rxColor = cssColor("--chart-rx", "--brand");
+  const txColor = cssColor("--chart-tx", "--ok");
+  const labelColor = cssColor("--ink-3", "--ink-3");
+  const totalColor = cssColor("--brand", "--brand");
+  const borderColor = cssColor("--border", "--border");
 
   // 排序前 15 台机器展示在图表中
   const sorted = [...overviewServers.value]
@@ -1273,24 +1153,21 @@ function renderOverviewChart() {
         const rx = params.find((p: any) => p.seriesName === "接收 RX")?.value || 0;
         const tx = params.find((p: any) => p.seriesName === "发送 TX")?.value || 0;
         const total = rx + tx;
-        const labelColor = dark ? "#cbd5e1" : "#475569";
-        const totalColor = dark ? "#a5b4fc" : "#4f46e5";
-        const hintColor = dark ? "#94a3b8" : "#64748b";
+        const hintColor = cssColor("--ink-3", "--ink-3");
         return `
           <div style="font-weight: 600; margin-bottom: 6px;">${name}</div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #818cf8;">↓ 接收 (RX):</span>
+            <span style="color: ${rxColor};">↓ 接收 (RX):</span>
             <span style="font-weight: 600;">${fmtBytes(rx)}</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #34d399;">↑ 发送 (TX):</span>
+            <span style="color: ${txColor};">↑ 发送 (TX):</span>
             <span style="font-weight: 600;">${fmtBytes(tx)}</span>
           </div>
-          <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${dark ? '#334155' : '#e2e8f0'};">
+          <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${borderColor};">
             <span style="color: ${labelColor};">今日总吞吐:</span>
             <span style="font-weight: 700; color: ${totalColor};">${fmtBytes(total)}</span>
           </div>
-          <div style="font-size: 11px; color: ${hintColor}; margin-top: 6px;">点击柱体查看单机深度报表</div>
         `;
       }
     },
@@ -1331,14 +1208,14 @@ function renderOverviewChart() {
         type: "bar",
         stack: "total",
         data: rxData,
-        itemStyle: { color: "#6366f1" }
+        itemStyle: { color: rxColor }
       },
       {
         name: "发送 TX",
         type: "bar",
         stack: "total",
         data: txData,
-        itemStyle: { color: "#10b981", borderRadius: [0, 4, 4, 0] }
+        itemStyle: { color: txColor, borderRadius: [0, 4, 4, 0] }
       }
     ]
   }, true);
@@ -1347,6 +1224,13 @@ function renderOverviewChart() {
 function renderDetailChart() {
   if (!detailChart.ensure()) return;
   const dark = isDark();
+  const rxColor = cssColor("--chart-rx", "--brand");
+  const txColor = cssColor("--chart-tx", "--ok");
+  const labelColor = cssColor("--ink-3", "--ink-3");
+  const totalColor = cssColor("--brand", "--brand");
+  const borderColor = cssColor("--border", "--border");
+  // 面积渐变从同一主色派生，避免再写死一组 rgba。
+  const fade = (hex: string, alpha: number) => withAlpha(hex, alpha);
 
   let labels: string[] = [];
   let rxData: number[] = [];
@@ -1380,19 +1264,17 @@ function renderDetailChart() {
         const total = rx + tx;
         const rxPercent = total > 0 ? ((rx / total) * 100).toFixed(1) : "0.0";
         const txPercent = total > 0 ? ((tx / total) * 100).toFixed(1) : "0.0";
-        const labelColor = dark ? "#cbd5e1" : "#475569";
-        const totalColor = dark ? "#a5b4fc" : "#4f46e5";
         return `
           <div style="font-weight: 600; margin-bottom: 6px;">时间: ${title}</div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #818cf8;">↓ 接收 (RX):</span>
+            <span style="color: ${rxColor};">↓ 接收 (RX):</span>
             <span style="font-weight: 600;">${fmtBytes(rx)} (${rxPercent}%)</span>
           </div>
           <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin: 3px 0;">
-            <span style="color: #34d399;">↑ 发送 (TX):</span>
+            <span style="color: ${txColor};">↑ 发送 (TX):</span>
             <span style="font-weight: 600;">${fmtBytes(tx)} (${txPercent}%)</span>
           </div>
-          <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${dark ? '#334155' : '#e2e8f0'};">
+          <div style="font-size: 12px; display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; padding-top: 4px; border-top: 1px dashed ${borderColor};">
             <span style="color: ${labelColor};">总吞吐:</span>
             <span style="font-weight: 700; color: ${totalColor};">${fmtBytes(total)}</span>
           </div>
@@ -1436,11 +1318,11 @@ function renderDetailChart() {
         type: chartType.value,
         data: rxData,
         smooth: !isBar,
-        itemStyle: { color: "#6366f1", borderRadius: isBar ? [4, 4, 0, 0] : undefined },
+        itemStyle: { color: rxColor, borderRadius: isBar ? [4, 4, 0, 0] : undefined },
         areaStyle: !isBar ? {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: "rgba(99, 102, 241, 0.4)" },
-            { offset: 1, color: "rgba(99, 102, 241, 0.02)" }
+            { offset: 0, color: fade(rxColor, 0.4) },
+            { offset: 1, color: fade(rxColor, 0.02) }
           ])
         } : undefined
       },
@@ -1449,11 +1331,11 @@ function renderDetailChart() {
         type: chartType.value,
         data: txData,
         smooth: !isBar,
-        itemStyle: { color: "#10b981", borderRadius: isBar ? [4, 4, 0, 0] : undefined },
+        itemStyle: { color: txColor, borderRadius: isBar ? [4, 4, 0, 0] : undefined },
         areaStyle: !isBar ? {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: "rgba(16, 185, 129, 0.4)" },
-            { offset: 1, color: "rgba(16, 185, 129, 0.02)" }
+            { offset: 0, color: fade(txColor, 0.4) },
+            { offset: 1, color: fade(txColor, 0.02) }
           ])
         } : undefined
       }
@@ -1495,74 +1377,49 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* 统计指标卡片 */
-.traffic-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 18px;
-}
-.kpi-card {
+/* 页面级图表主色：明暗主题只在此映射一次，CSS 与 ECharts 共用。 */
+.traffic-page { --chart-rx: #6366f1; --chart-tx: #10b981; }
+[data-theme="dark"] .traffic-page { --chart-rx: #818cf8; --chart-tx: #34d399; }
+
+/* 紧凑统计条：替代原 4 张大号 KPI 装饰卡 */
+.stat-strip {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: wrap;
+  row-gap: 10px;
+  padding: 12px 18px;
+  margin-bottom: 16px;
   background: var(--surface);
   border: 1px solid var(--card-border);
   border-radius: 12px;
-  padding: 16px 18px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
   box-shadow: var(--card-shadow);
-  transition: transform .2s ease, box-shadow .2s ease;
 }
-.kpi-card:hover {
-  box-shadow: var(--card-shadow-hover);
-}
-.kpi-card.kpi-clickable { cursor: pointer; }
-.kpi-card.kpi-clickable:hover { border-color: var(--brand); }
-.kpi-card.kpi-active { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--card-shadow); }
-.kpi-icon-wrap {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.kpi-icon-wrap.brand { background: var(--brand-bg); color: var(--brand); }
-.kpi-icon-wrap.ok { background: var(--ok-bg); color: var(--ok); }
-.kpi-icon-wrap.warn { background: var(--warn-bg); color: var(--warn); }
-.kpi-icon-wrap.info { background: var(--info-bg); color: var(--info); }
-
-.kpi-info { min-width: 0; flex: 1; }
-.kpi-title { font-size: 13px; color: var(--ink-3); margin-bottom: 4px; font-weight: 500; }
-.kpi-value {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--ink);
-  line-height: 1.2;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  letter-spacing: -0.5px;
-}
-.kpi-value .unit { font-size: 14px; font-weight: normal; color: var(--ink-3); }
-.kpi-desc { font-size: 12px; color: var(--ink-3); margin-top: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-.sub-pill {
+.ss-item {
   display: inline-flex;
-  align-items: center;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  padding: 1px 7px;
-  border-radius: 99px;
-  white-space: nowrap;
-  border: 1px solid transparent;
+  align-items: baseline;
+  gap: 7px;
+  padding: 0 14px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-align: left;
 }
-.sub-pill.down { background: var(--brand-bg); color: var(--brand); border-color: color-mix(in srgb, var(--brand) 20%, transparent); }
-.sub-pill.up { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 20%, transparent); }
+.ss-item:first-child { padding-left: 2px; }
+.ss-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
+.ss-label { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.ss-value { font-size: 15px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.ss-sub { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.ss-clickable { cursor: pointer; border-radius: 8px; transition: background .15s ease; }
+.ss-clickable:hover { background: var(--hover); }
+.ss-clickable.active { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn); }
 
 .text-brand { color: var(--brand); }
 .text-ok { color: var(--ok); }
 .text-warn { color: var(--warn); }
+.text-bad { color: var(--bad); }
 .text-info { color: var(--info); }
 .text-ink { color: var(--ink); }
 
@@ -1711,16 +1568,16 @@ onUnmounted(() => {
   overflow: hidden;
   display: flex;
 }
-.ratio-rx { height: 100%; background: #6366f1; transition: width .3s ease; }
-.ratio-tx { height: 100%; background: #10b981; transition: width .3s ease; }
+.ratio-rx { height: 100%; background: var(--chart-rx); transition: width .3s ease; }
+.ratio-tx { height: 100%; background: var(--chart-tx); transition: width .3s ease; }
 
 .ratio-labels {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
 }
-.rx-text { color: #6366f1; font-weight: 500; }
-.tx-text { color: #10b981; font-weight: 500; }
+.rx-text { color: var(--chart-rx); font-weight: 500; }
+.tx-text { color: var(--chart-tx); font-weight: 500; }
 
 .small-week {
   font-size: 11px;
@@ -1783,20 +1640,12 @@ onUnmounted(() => {
 .font-xs {
   font-size: 11px;
 }
-.text-bad {
-  color: var(--bad, #ef4444);
-}
-.text-warn {
-  color: var(--warn, #f59e0b);
-}
 
-@media (max-width: 1100px) {
-  .traffic-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-width: 640px) {
-  .traffic-kpis { grid-template-columns: 1fr; }
   .filter-bar { flex-direction: column; align-items: stretch; }
   .filter-left { flex-direction: column; align-items: stretch; }
   .table-header { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .ss-sep { display: none; }
+  .ss-item { padding: 0 8px 0 0; }
 }
 </style>

@@ -10,8 +10,24 @@ import { api, ago, type ApplyRecord } from "../api";
 const props = defineProps<{ kind?: string }>();
 const route = useRoute();
 const text = ref("");
-const fail = computed(() => /fail|error/i.test(text.value));
+const fail = computed(() => /失败|fail|error/i.test(text.value));
 const serverId = () => route.params.id as string;
+
+// 模块内部 key → 中文名，避免把 firewall / realm 等术语直接暴露在界面上。
+const kindNames: Record<string, string> = {
+  firewall: "防火墙", realm: "端口转发", frp: "内网穿透", container: "容器",
+  containers: "容器", docker: "容器", logs: "日志", terminal: "终端",
+  system: "系统", dns: "DNS", automation: "自动化", backup: "备份", sites: "站点"
+};
+function kindLabel(kind: string): string {
+  return kindNames[kind.toLowerCase()] || kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+function statusLabel(status: string): string {
+  const s = status.toLowerCase();
+  if (s === "ok" || s === "success") return "成功";
+  if (s === "fail" || s === "error") return "失败";
+  return status;
+}
 
 // 短轮询定时器，写操作后可自动跟进出结果；任何情况下都会清理。
 const pollTimers: number[] = [];
@@ -22,7 +38,7 @@ function clearPoll() {
 
 function formatRecord(rec: ApplyRecord): string {
   const agoText = rec.updated_at ? `（${ago(rec.updated_at)}）` : "";
-  return `${rec.status} ${rec.message || ""}${agoText}`.trim();
+  return `${statusLabel(rec.status)} ${rec.message || ""}${agoText}`.trim();
 }
 
 // 兼容旧数据：没有 by_kind 时，仅当 last_apply 属于当前 kind（或未指定 kind）才展示。
@@ -45,7 +61,7 @@ async function fetchOnce(): Promise<{ text: string; updatedAt?: string }> {
       updatedAt = rec.updated_at;
       display = formatRecord(rec);
     } else if (!props.kind && byKind && typeof byKind === "object") {
-      const parts = Object.entries(byKind).map(([kind, rec]) => `[${kind}] ${formatRecord(rec)}`);
+      const parts = Object.entries(byKind).map(([kind, rec]) => `${kindLabel(kind)}：${formatRecord(rec)}`);
       display = parts.length ? parts.join("；") : legacyText(data?.last_apply || "");
       updatedAt = Object.values(byKind).map(rec => rec?.updated_at).filter(Boolean).sort().pop();
     } else {

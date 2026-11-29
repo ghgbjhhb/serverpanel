@@ -4,7 +4,7 @@
     <template #actions><el-button type="primary" @click="openAdd">＋ 新增转发</el-button><el-button :loading="loading" @click="load">刷新</el-button></template>
   </PageHead>
   <StatusBanner v-if="!loading && failedCount > 0" level="warn" title="部分机器转发配置加载失败"
-    :detail="`${failedCount} 台机器的 realm / frp 配置拉取失败（节点离线或接口异常），列表可能不完整`">
+    :detail="`${failedCount} 台节点配置拉取失败，列表可能不完整`">
     <template #actions><el-button size="small" @click="load">重试</el-button></template>
   </StatusBanner>
   <div class="card" v-loading="loading">
@@ -38,9 +38,7 @@
         <template #default="{ row }"><el-button link type="primary" @click="$router.push(`/servers/${row.server_id}/realm`)">配置</el-button></template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="!loading && !rows.length && failedCount === 0" description="暂无转发配置">
-      <el-button type="primary" @click="openAdd">＋ 新增转发</el-button>
-    </el-empty>
+    <el-empty v-if="!loading && !rows.length && failedCount === 0" description="暂无转发配置" />
   </div>
   <el-dialog v-model="show" title="新增转发" width="440px">
     <el-form :model="ed" :rules="rules" ref="formRef" label-width="70px">
@@ -56,7 +54,6 @@
       <el-form-item label="协议"><el-select v-model="ed.protocol"><el-option value="tcp" /><el-option value="udp" /></el-select></el-form-item>
       <el-form-item label="启用"><el-switch v-model="ed.enabled" /></el-form-item>
     </el-form>
-    <p class="muted">保存后自动下发并应用转发规则。</p>
     <template #footer><el-button type="primary" :loading="busy" @click="save">保存下发</el-button></template>
   </el-dialog>
 </template>

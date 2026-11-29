@@ -1,29 +1,39 @@
 <template>
-  <PageHead title="状态监控" desc="按时间查看已接入服务器的在线情况、三网质量大盘与离线记录">
+  <PageHead title="状态监控">
     <template #icon><Activity class="hicon" /></template>
     <template #actions>
       <el-radio-group v-model="viewMode" size="small" aria-label="监控视图">
-        <el-radio-button label="availability">可用性 · 1 路</el-radio-button>
-        <el-radio-button label="network">三网 · 3 家运营商</el-radio-button>
+        <el-radio-button label="availability">可用性</el-radio-button>
+        <el-radio-button label="network">三网</el-radio-button>
       </el-radio-group>
-      <el-radio-group v-if="viewMode === 'network'" v-model="networkLayout" size="small" @change="setNetworkLayout">
-        <el-radio-button label="matrix"><Table class="button-icon" />矩阵大盘</el-radio-button>
-        <el-radio-button label="cards"><LayoutGrid class="button-icon" />卡片视图</el-radio-button>
-      </el-radio-group>
-      <el-radio-group v-model="range" size="small" @change="changeRange">
-        <el-radio-button label="24h">近 24 小时</el-radio-button>
-        <el-radio-button label="7d">近 7 天</el-radio-button>
-      </el-radio-group>
-      <span class="bucket-control-label">每格</span>
-      <el-radio-group v-model="bucketSize" size="small" @change="() => load()">
-        <el-radio-button label="30s" :disabled="range === '7d'">30 秒</el-radio-button>
-        <el-radio-button label="1m" :disabled="range === '7d'">1 分钟</el-radio-button>
-        <el-radio-button label="10m">10 分钟</el-radio-button>
-        <el-radio-button label="30m">30 分钟</el-radio-button>
-      </el-radio-group>
-      <el-tooltip content="近 7 天数据量较大，使用 10 分钟或 30 分钟粒度；30 秒和 1 分钟粒度可在近 24 小时查看。" placement="bottom">
-        <span class="bucket-help" aria-label="粒度说明">?</span>
-      </el-tooltip>
+      <el-popover placement="bottom-end" :width="260" trigger="click">
+        <template #reference>
+          <el-button size="small" aria-label="更多设置">更多 ▾</el-button>
+        </template>
+        <div class="more-option">
+          <span class="more-label">布局</span>
+          <el-radio-group v-model="networkLayout" size="small" @change="setNetworkLayout">
+            <el-radio-button label="matrix">矩阵</el-radio-button>
+            <el-radio-button label="cards">卡片</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="more-option">
+          <span class="more-label">范围</span>
+          <el-radio-group v-model="range" size="small" @change="changeRange">
+            <el-radio-button label="24h">24 小时</el-radio-button>
+            <el-radio-button label="7d">7 天</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="more-option">
+          <span class="more-label">粒度</span>
+          <el-radio-group v-model="bucketSize" size="small" @change="() => load()">
+            <el-radio-button label="30s" :disabled="range === '7d'">30 秒</el-radio-button>
+            <el-radio-button label="1m" :disabled="range === '7d'">1 分钟</el-radio-button>
+            <el-radio-button label="10m">10 分钟</el-radio-button>
+            <el-radio-button label="30m">30 分钟</el-radio-button>
+          </el-radio-group>
+        </div>
+      </el-popover>
       <el-button :loading="loading" @click="() => load()"><RefreshCw class="button-icon" />刷新</el-button>
     </template>
   </PageHead>
@@ -35,53 +45,23 @@
   <template v-if="report">
     <!-- 可用性视图 -->
     <template v-if="viewMode === 'availability'">
-      <section class="overview" :class="overviewTone">
-        <div class="overview-mark" aria-hidden="true">{{ offlineCount ? "!" : allUnknown ? "…" : "✓" }}</div>
-        <div class="overview-copy">
-          <strong>{{ overviewTitle }}</strong>
-          <span>{{ overviewDescription }}</span>
-        </div>
-        <div class="overview-total">
-          <b>{{ onlineCount }}<small> / {{ report.items.length }}</small></b>
-          <span>台在线</span>
-        </div>
-        <el-button class="overview-action" size="small" type="primary" plain @click="$router.push('/alerts')">
-          <ShieldAlert class="button-icon" />查看离线/告警记录
-        </el-button>
-      </section>
-
-      <section class="summary-grid" aria-label="状态摘要">
-        <article class="summary-card">
-          <span class="summary-dot up"></span>
-          <div><b>{{ onlineCount }}</b><span>在线服务器</span></div>
-        </article>
-        <article class="summary-card">
-          <span class="summary-dot down"></span>
-          <div><b>{{ offlineCount }}</b><span>离线服务器</span></div>
-        </article>
-        <article class="summary-card">
-          <span class="summary-dot unknown"></span>
-          <div><b>{{ unknownCount }}</b><span>尚未接入</span></div>
-        </article>
-        <article class="summary-card">
-          <span class="summary-dot uptime"></span>
-          <div><b>{{ fleetUptime }}</b><span>{{ rangeLabel }}平均可用率</span></div>
-        </article>
+      <section class="summary-strip card" aria-label="状态摘要">
+        <div class="summary-item"><span class="summary-dot up"></span><b class="mono">{{ onlineCount }}</b><span>在线</span></div>
+        <div class="summary-item"><span class="summary-dot down"></span><b class="mono">{{ offlineCount }}</b><span>离线</span></div>
+        <div class="summary-item"><span class="summary-dot unknown"></span><b class="mono">{{ unknownCount }}</b><span>未接入</span></div>
+        <div class="summary-item"><span class="summary-dot uptime"></span><b class="mono">{{ fleetUptime }}</b><span>可用率</span></div>
       </section>
 
       <section class="card history-panel">
         <div class="panel-head">
-          <div>
-            <h2>服务器可用性历史</h2>
-            <p>{{ rangeLabel }} · {{ bucketLabel }} · 每 30 秒自动更新</p>
-          </div>
+          <h2>服务器可用性历史</h2>
           <div class="legend" aria-label="状态颜色说明">
             <span><i class="legend-dot up"></i>在线</span>
             <span><i class="legend-dot down"></i>离线</span>
             <span><i class="legend-dot unknown"></i>无记录</span>
           </div>
           <el-button size="small" type="primary" plain @click="$router.push('/alerts')">
-            <ShieldAlert class="button-icon" />查看离线/告警记录
+            <ShieldAlert class="button-icon" />查看记录
           </el-button>
         </div>
 
@@ -119,11 +99,6 @@
             </div>
           </article>
         </div>
-
-        <footer class="panel-foot">
-          <span>状态按服务器 Agent 连接及离线告警记录统计；短暂断连在离线阈值内会被忽略。</span>
-          <span v-if="report.updated_at">更新于 {{ fmtTime(report.updated_at) }}</span>
-        </footer>
       </section>
     </template>
 
@@ -131,68 +106,58 @@
     <template v-if="viewMode === 'network'">
       <!-- 集群三网大盘概览 KPI -->
       <section class="network-kpi-grid">
-        <article class="network-kpi-card telecom kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
-          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
+        <article class="network-kpi-card kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          @click="toggleAbnormalFilter" title="点击筛选异常节点">
           <div class="kpi-icon-pill telecom">CT</div>
           <div class="kpi-body">
-            <div class="kpi-label">中国电信 · 全网平均</div>
+            <div class="kpi-label">电信</div>
             <div class="kpi-metrics">
-              <span class="kpi-latency"><b>{{ telecomStats.avgLatency }}</b><small>ms</small></span>
+              <span class="kpi-latency mono"><b>{{ telecomStats.avgLatency }}</b><small>ms</small></span>
               <span class="kpi-loss" :class="lossClass(telecomStats.avgLossVal)">丢包 {{ telecomStats.avgLoss }}</span>
             </div>
-            <div class="kpi-hint">
-              <span>{{ telecomStats.count }} 台在线探测</span>
-              <span v-if="telecomStats.badCount" class="kpi-bad-warn">{{ telecomStats.badCount }} 台丢包>5%</span>
-            </div>
+            <div class="kpi-hint"><span v-if="telecomStats.badCount" class="kpi-bad-warn">{{ telecomStats.badCount }} 台异常</span></div>
           </div>
         </article>
 
-        <article class="network-kpi-card unicom kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
-          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
+        <article class="network-kpi-card kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          @click="toggleAbnormalFilter" title="点击筛选异常节点">
           <div class="kpi-icon-pill unicom">CU</div>
           <div class="kpi-body">
-            <div class="kpi-label">中国联通 · 全网平均</div>
+            <div class="kpi-label">联通</div>
             <div class="kpi-metrics">
-              <span class="kpi-latency"><b>{{ unicomStats.avgLatency }}</b><small>ms</small></span>
+              <span class="kpi-latency mono"><b>{{ unicomStats.avgLatency }}</b><small>ms</small></span>
               <span class="kpi-loss" :class="lossClass(unicomStats.avgLossVal)">丢包 {{ unicomStats.avgLoss }}</span>
             </div>
-            <div class="kpi-hint">
-              <span>{{ unicomStats.count }} 台在线探测</span>
-              <span v-if="unicomStats.badCount" class="kpi-bad-warn">{{ unicomStats.badCount }} 台丢包>5%</span>
-            </div>
+            <div class="kpi-hint"><span v-if="unicomStats.badCount" class="kpi-bad-warn">{{ unicomStats.badCount }} 台异常</span></div>
           </div>
         </article>
 
-        <article class="network-kpi-card mobile kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
-          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
+        <article class="network-kpi-card kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          @click="toggleAbnormalFilter" title="点击筛选异常节点">
           <div class="kpi-icon-pill mobile">CM</div>
           <div class="kpi-body">
-            <div class="kpi-label">中国移动 · 全网平均</div>
+            <div class="kpi-label">移动</div>
             <div class="kpi-metrics">
-              <span class="kpi-latency"><b>{{ mobileStats.avgLatency }}</b><small>ms</small></span>
+              <span class="kpi-latency mono"><b>{{ mobileStats.avgLatency }}</b><small>ms</small></span>
               <span class="kpi-loss" :class="lossClass(mobileStats.avgLossVal)">丢包 {{ mobileStats.avgLoss }}</span>
             </div>
-            <div class="kpi-hint">
-              <span>{{ mobileStats.count }} 台在线探测</span>
-              <span v-if="mobileStats.badCount" class="kpi-bad-warn">{{ mobileStats.badCount }} 台丢包>5%</span>
-            </div>
+            <div class="kpi-hint"><span v-if="mobileStats.badCount" class="kpi-bad-warn">{{ mobileStats.badCount }} 台异常</span></div>
           </div>
         </article>
 
         <article class="network-kpi-card summary kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
-          :title="abnormalCount ? '点击筛选异常节点，再次点击恢复全部' : '当前全网三网链路健康'"
-          @click="toggleAbnormalFilter">
-          <div class="kpi-icon-pill summary"><ShieldAlert class="w-4 h-4" /></div>
+          @click="toggleAbnormalFilter" title="点击筛选异常节点">
+          <div class="kpi-icon-pill summary"><ShieldAlert class="kpi-alert-icon" /></div>
           <div class="kpi-body">
-            <div class="kpi-label">三网健康诊断</div>
+            <div class="kpi-label">三网健康</div>
             <div class="kpi-metrics">
-              <span class="kpi-latency">
+              <span class="kpi-latency mono">
                 <b>{{ abnormalCount === 0 ? "全部健康" : `${abnormalCount} 台异常` }}</b>
               </span>
             </div>
             <div class="kpi-hint">
-              <span v-if="abnormalCount === 0" class="text-green-500 font-medium">全网三网链路极佳</span>
-              <span v-else class="kpi-bad-warn">点击筛选可快速定位异常节点</span>
+              <span v-if="abnormalCount === 0" class="kpi-ok-text">链路良好</span>
+              <span v-else class="kpi-bad-warn">点击筛选定位</span>
             </div>
           </div>
         </article>
@@ -226,14 +191,11 @@
       <!-- 模式一：哪吒风格 · 三网高信息密度矩阵全景大盘 (Matrix View) -->
       <section v-if="networkLayout === 'matrix'" class="card matrix-panel">
         <div class="panel-head">
-          <div>
-            <h2>三网延迟与丢包 · 全景矩阵大盘</h2>
-            <p>{{ rangeLabel }} · {{ bucketLabel }}聚合 · 每 20 秒自各服务器发起 ICMP 探测 · 鼠标悬浮查看走势</p>
-          </div>
+          <h2>三网延迟与丢包</h2>
           <div class="network-legend">
-            <span><i class="good"></i>极佳(无丢包)</span>
-            <span><i class="warn"></i>轻微丢包/高延时</span>
-            <span><i class="bad"></i>丢包严重(>5%)</span>
+            <span><i class="good"></i>极佳</span>
+            <span><i class="warn"></i>轻微丢包</span>
+            <span><i class="bad"></i>丢包严重</span>
             <span><i class="empty"></i>无数据</span>
           </div>
         </div>
@@ -243,24 +205,9 @@
             <thead>
               <tr>
                 <th class="th-node">服务器节点</th>
-                <th class="th-carrier telecom">
-                  <div class="th-flex">
-                    <span class="carrier-badge ct">电信</span>
-                    <span>中国电信 (CT)</span>
-                  </div>
-                </th>
-                <th class="th-carrier unicom">
-                  <div class="th-flex">
-                    <span class="carrier-badge cu">联通</span>
-                    <span>中国联通 (CU)</span>
-                  </div>
-                </th>
-                <th class="th-carrier mobile">
-                  <div class="th-flex">
-                    <span class="carrier-badge cm">移动</span>
-                    <span>中国移动 (CM)</span>
-                  </div>
-                </th>
+                <th class="th-carrier telecom">电信</th>
+                <th class="th-carrier unicom">联通</th>
+                <th class="th-carrier mobile">移动</th>
                 <th class="th-status">综合评级</th>
               </tr>
             </thead>
@@ -283,11 +230,11 @@
                 <td v-for="carrier in (['telecom', 'unicom', 'mobile'] as const)" :key="carrier" class="td-carrier">
                   <div v-if="getItemCarrier(item, carrier)" class="carrier-cell-box">
                     <div class="cell-top">
-                      <div class="cell-latency">
+                      <div class="cell-latency mono">
                         <b>{{ metricValue(getItemCarrier(item, carrier)!.latency_ms) }}</b>
                         <span v-if="getItemCarrier(item, carrier)!.latency_ms !== null">ms</span>
                       </div>
-                      <span class="cell-loss" :class="lossClass(getItemCarrier(item, carrier)!.loss_percent)">
+                      <span class="cell-loss mono" :class="lossClass(getItemCarrier(item, carrier)!.loss_percent)">
                         {{ getItemCarrier(item, carrier)!.loss_percent !== null ? (getItemCarrier(item, carrier)!.loss_percent! > 0 ? `丢包 ${getItemCarrier(item, carrier)!.loss_percent!.toFixed(1)}%` : '0% 丢包') : '无数据' }}
                       </span>
                     </div>
@@ -319,23 +266,15 @@
           </table>
         </div>
         <el-empty v-else description="没有符合条件的服务器" />
-
-        <footer class="panel-foot">
-          <span>三网全景矩阵视图：多台服务器一屏纵览各运营商网络状态，点击节点名跳转详情。</span>
-          <span v-if="report.updated_at">更新于 {{ fmtTime(report.updated_at) }}</span>
-        </footer>
       </section>
 
       <!-- 模式二：传统卡片视图 (Cards View) -->
       <section v-else class="card network-panel">
         <div class="panel-head">
-          <div>
-            <h2>三网延迟与丢包 · 详细卡片视图</h2>
-            <p>{{ rangeLabel }} · {{ bucketLabel }}聚合 · 每 20 秒探测一次 · 电信、联通、移动分别统计</p>
-          </div>
+          <h2>三网延迟与丢包 · 卡片</h2>
           <div class="network-legend">
             <span><i class="good"></i>正常</span>
-            <span><i class="warn"></i>延迟偏高或有丢包</span>
+            <span><i class="warn"></i>偏高</span>
             <span><i class="bad"></i>丢包严重</span>
             <span><i class="empty"></i>无数据</span>
           </div>
@@ -375,9 +314,9 @@
                   <span class="network-target" :title="network.target">{{ network.target || "等待 Agent 上报" }}</span>
                   <span>{{ network.sampled_at ? fmtTime(network.sampled_at) : "尚无探测记录" }}</span>
                 </div>
-                <p v-if="network.error && !network.sent" class="probe-error">Agent 无法发起 ICMP 探测：{{ network.error }}</p>
+                <p v-if="network.error && !network.sent" class="probe-error" :title="network.error">当前节点暂不支持三网探测</p>
               </article>
-              <div v-if="!item.network?.length" class="network-empty">该 Agent 尚未支持三网探测，请升级 Agent 后等待首次采样。</div>
+              <div v-if="!item.network?.length" class="network-empty">该节点暂不支持三网探测，请升级 Agent。</div>
             </div>
           </article>
         </div>

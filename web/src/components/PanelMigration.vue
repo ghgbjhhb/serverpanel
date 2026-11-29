@@ -1,7 +1,7 @@
 <template>
   <div class="card">
     <h3>面板迁移</h3>
-    <p class="muted" style="margin-top:0;font-size:13px">仅迁移 Server Panel 程序、完整数据库、历史备份、配置、Agent 和 MCP。其他业务不会被迁移。</p>
+    <p class="muted" style="margin-top:0;font-size:13px">仅迁移面板自身程序、数据与 Agent，不动其他业务。</p>
     <el-form label-width="92px" @submit.prevent>
       <el-form-item label="目标服务器">
         <el-select v-model="form.target_id" filterable placeholder="选择在线 Linux 服务器" style="width:100%" :disabled="running">
@@ -18,7 +18,11 @@
         <el-form-item label="证书路径"><el-input v-model="form.cert_file" placeholder="目标机 fullchain.pem 绝对路径" :disabled="running" /></el-form-item>
         <el-form-item label="私钥路径"><el-input v-model="form.key_file" placeholder="目标机 privkey.pem 绝对路径" :disabled="running" /></el-form-item>
       </template>
-      <p class="muted" style="font-size:12px;line-height:1.7;margin:0 0 14px">默认沿用域名；证书须覆盖旧域名和新域名。目标需有可访问的公网 IP，所需端口不能被其他业务占用。切换 DNS 后将自动停止旧 Master，完整传输最终数据；旧文件保留，不关机、不删除其他服务。</p>
+      <el-collapse style="margin:0 0 14px">
+        <el-collapse-item title="迁移须知" name="notes">
+          <p class="muted" style="font-size:12px;line-height:1.7;margin:0">默认沿用域名；证书须覆盖旧域名和新域名。目标需有可访问的公网 IP，所需端口不能被其他业务占用。切换 DNS 后将自动停止旧 Master，完整传输最终数据；旧文件保留，不关机、不删除其他服务。</p>
+        </el-collapse-item>
+      </el-collapse>
       <el-form-item>
         <el-button type="primary" :loading="busy" :disabled="running || !form.target_id || !form.domain" @click="start">开始迁移</el-button>
         <el-button :loading="refreshing" @click="refresh()">刷新状态</el-button>

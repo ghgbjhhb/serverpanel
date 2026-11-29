@@ -6,7 +6,6 @@
     </template>
   </PageHead>
   <div class="card">
-    <p class="muted" style="margin-top:0;font-size:13px">按分钟间隔执行，离线节点跳过，不补跑历史任务。每条规则最多同时执行 4 台节点，停用后不再下发新命令；已发出的命令允许完成。</p>
     <el-table :data="rules" v-loading="loading" row-key="id">
       <el-table-column prop="name" label="任务" min-width="155" show-overflow-tooltip />
       <el-table-column label="类型" width="120"><template #default="{row}">{{ row.kind==='recovery'?'服务自恢复':'定时命令' }}</template></el-table-column>
@@ -22,7 +21,7 @@
         <el-button link type="danger" :disabled="row.enabled||row.running" @click="remove(row)">删除</el-button>
       </template></el-table-column>
     </el-table>
-    <p class="muted" style="font-size:12px">执行结果可在 <router-link to="/tasks">任务中心</router-link> 查看。服务正常时不重复写入执行日志。</p>
+    <p class="muted" style="font-size:12px">执行结果可在 <router-link to="/tasks">任务中心</router-link> 查看。</p>
   </div>
   <el-dialog v-model="visible" :title="form.id?'编辑任务':'新建任务'" width="min(650px,95vw)">
     <el-form label-width="94px" @submit.prevent>
@@ -42,12 +41,11 @@
       <el-form-item v-if="form.kind==='command'" label="执行脚本">
         <el-input v-model="form.script" type="textarea" :rows="7" :placeholder="form.platform==='linux'?'Bash 脚本':'PowerShell 脚本'" />
       </el-form-item>
-      <el-form-item v-else label="服务名称">
+      <el-form-item v-else label="服务名称" title="仅 stopped/failed 时拉起，按所设间隔重试">
         <el-input v-model="form.service" :placeholder="form.platform==='linux'?'例如 nginx.service':'例如 Spooler（服务键名）'" maxlength="128" />
-        <p class="muted" style="font-size:12px;line-height:1.6;margin:4px 0">仅在服务明确停止或失败时启动恢复，其他状态不强制重启。下一次尝试按所设间隔进行，不会连续重启。</p>
       </el-form-item>
-      <el-form-item label="间隔（分钟）"><el-input-number v-model="form.interval_minutes" :min="5" :max="43200" :step="5" /></el-form-item>
-      <el-form-item label="启用"><el-switch v-model="form.enabled" /><span class="muted" style="margin-left:8px">保存后在下个间隔开始执行</span></el-form-item>
+      <el-form-item label="间隔（分钟）" title="按分钟间隔执行；离线节点跳过且不补跑，单规则并发上限 4 台"><el-input-number v-model="form.interval_minutes" :min="5" :max="43200" :step="5" /></el-form-item>
+      <el-form-item label="启用"><el-switch v-model="form.enabled" /></el-form-item>
     </el-form>
     <template #footer><el-button @click="visible=false">取消</el-button><el-button type="primary" :loading="saving" :disabled="!form.name.trim()||!form.server_ids.length" @click="save">保存</el-button></template>
   </el-dialog>

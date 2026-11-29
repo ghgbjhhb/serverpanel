@@ -1,9 +1,10 @@
 <template>
-  <PageHead title="防火墙规则" desc="安全规则与端口放行管理">
+  <PageHead title="防火墙规则">
     <template #icon><ShieldHalf class="hicon" /></template>
     <template #actions>
+      <el-button type="primary" :disabled="!online" @click="openAdd">＋ 添加规则</el-button>
       <el-popconfirm title="重载将全量下发规则到 Agent，继续？" @confirm="reload">
-        <template #reference><el-button :disabled="!online" :loading="busy">重载下发</el-button></template>
+        <template #reference><el-button :disabled="!online" :loading="busy">下发规则</el-button></template>
       </el-popconfirm>
     </template>
   </PageHead>
@@ -14,8 +15,8 @@
     <div class="status-head">
       <strong>{{ isWindowsMode ? 'Windows Defender 防火墙实时状态' : '主机防火墙实时状态' }}</strong>
       <div class="status-tools">
-        <el-tag v-if="live" :type="live.engine === 'none' ? 'info' : 'primary'" effect="dark" size="small">{{ engineLabel }}</el-tag>
-        <el-tag v-if="live" :type="live.active ? 'success' : 'danger'" effect="dark" size="small">{{ live.active ? '● 运行中' : '○ 已停止' }}</el-tag>
+        <el-tag v-if="live" type="info" size="small">{{ engineLabel }}</el-tag>
+        <el-tag v-if="live" :type="live.active ? 'success' : 'danger'" size="small">{{ live.active ? '运行中' : '已停止' }}</el-tag>
         <el-button size="small" :disabled="systemBusy || !online" :loading="statusLoading" @click="refreshStatus">
           <el-icon><RefreshCw /></el-icon>&nbsp;刷新状态
         </el-button>
@@ -26,7 +27,7 @@
         <template v-if="isWindowsMode">
           <div class="stat"><span class="muted">配置档</span><strong>{{ windowsProfilesLabel }}</strong></div>
           <div class="stat"><span class="muted">保护端口</span><strong>RDP 3389 / SSH 22</strong></div>
-          <div class="stat"><span class="muted">已启用规则</span><strong>{{ live.rules.length }}</strong></div>
+          <div class="stat"><span class="muted">已启用规则</span><strong class="mono">{{ live.rules.length }}</strong></div>
           <div class="stat"><span class="muted">入站默认行为</span><strong :class="live.default_in === 'allow' ? 'bad' : 'ok'">{{ policyLabel(live.default_in) }}</strong></div>
           <div class="stat stat-time"><span class="muted">上次检测</span><strong>{{ observedLabel }}</strong></div>
         </template>
@@ -34,28 +35,27 @@
           <div class="stat"><span class="muted">默认入站</span><strong :class="live.default_in === 'deny' || live.default_in === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_in) }}</strong></div>
           <div class="stat"><span class="muted">默认出站</span><strong :class="live.default_out === 'deny' || live.default_out === 'reject' ? 'bad' : 'ok'">{{ policyLabel(live.default_out) }}</strong></div>
           <div class="stat"><span class="muted">SSH 保护端口</span><strong>{{ live.ssh_ports?.length ? live.ssh_ports.map(p => `SSH: ${p}`).join('，') : '未探测到' }}</strong></div>
-          <div class="stat"><span class="muted">实时规则数</span><strong>{{ live.rules.length }}</strong></div>
+          <div class="stat"><span class="muted">实时规则数</span><strong class="mono">{{ live.rules.length }}</strong></div>
           <div class="stat stat-time"><span class="muted">上次检测</span><strong>{{ observedLabel }}</strong></div>
         </template>
       </div>
       <div v-if="live.error" class="status-error"><el-alert :title="`巡检提示：${live.error}`" type="warning" :closable="false" show-icon /></div>
-      <div v-if="inspectMode === 'fallback'" class="status-error"><el-alert title="旧版 Agent 不支持 inspect 接口，已通过兼容脚本回退探测" type="info" :closable="false" show-icon /></div>
-      <div v-if="isWindowsMode" class="status-error">
-        <el-alert type="info" :closable="false" show-icon title="Windows 节点通过防火墙结构化规则纳管；系统级启停与默认策略请使用 netsh / Windows Defender 防火墙面板操作。" />
-      </div>
+      <div v-if="inspectMode === 'fallback'" class="status-error"><el-alert title="当前节点暂不支持，请升级 Agent" type="info" :closable="false" show-icon /></div>
       <div class="status-actions">
         <template v-if="canControl && !isWindowsMode">
           <el-button v-if="!live.active" type="success" size="small" :loading="systemBusy" @click="systemAction('start')">启用防火墙</el-button>
-          <template v-else>
-            <el-button type="danger" plain size="small" :loading="systemBusy" @click="systemAction('stop')">停止防火墙</el-button>
-            <el-button size="small" :loading="systemBusy" @click="systemAction('reload')">重载防火墙</el-button>
-          </template>
-          <el-divider direction="vertical" />
-          <el-button size="small" :loading="policyBusy" :disabled="!online" @click="toggleDefaultPolicy">
-            切换默认入站策略（当前 {{ policyLabel(live.default_in) }} → {{ live.default_in === 'deny' || live.default_in === 'reject' ? '允许' : '拒绝' }}）
-          </el-button>
+          <el-button v-else type="danger" plain size="small" :loading="systemBusy" @click="systemAction('stop')">停止防火墙</el-button>
+          <el-dropdown trigger="click">
+            <el-button size="small">更多 ▾</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="live.active" @click="systemAction('reload')">重载防火墙</el-dropdown-item>
+                <el-dropdown-item @click="toggleDefaultPolicy">切换默认入站</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </template>
-        <el-button v-else-if="isWindowsMode" size="small" disabled>Windows 引擎：仅支持结构化规则增删改与漂移对比</el-button>
+        <el-button v-else-if="isWindowsMode" size="small" disabled>系统级操作请前往主机</el-button>
         <el-button v-else size="small" disabled>主机不可控（离线或未检测到受支持引擎）</el-button>
       </div>
       <el-collapse class="raw-collapse">
@@ -88,7 +88,7 @@
             <template #default="{ row, $index }">
               <div class="order-cell">
                 <el-button link size="small" :disabled="busy || $index === 0" title="上移" @click="moveRule(row, -1)">▲</el-button>
-                <span>{{ row.priority ?? $index + 1 }}</span>
+                <span class="mono">{{ row.priority ?? $index + 1 }}</span>
                 <el-button link size="small" :disabled="busy || $index === rows.length - 1" title="下移" @click="moveRule(row, 1)">▼</el-button>
               </div>
             </template>
@@ -97,7 +97,7 @@
             <template #default="{ row }">{{ row.protocol === 'icmp' ? 'ICMP' : row.protocol }}</template>
           </el-table-column>
           <el-table-column label="端口" width="120">
-            <template #default="{ row }">{{ row.protocol === 'icmp' ? '— (Ping)' : (row.port_start === row.port_end ? row.port_start : `${row.port_start} - ${row.port_end}`) }}</template>
+            <template #default="{ row }"><span class="mono">{{ row.protocol === 'icmp' ? '— (Ping)' : (row.port_start === row.port_end ? row.port_start : `${row.port_start} - ${row.port_end}`) }}</span></template>
           </el-table-column>
           <el-table-column prop="source" label="来源" min-width="130">
             <template #default="{ row }">{{ row.source || '所有来源 (0.0.0.0/0)' }}</template>
@@ -128,29 +128,28 @@
         <el-empty v-if="!loading && !rows.length" description="暂无面板规则" />
       </el-tab-pane>
       <el-tab-pane :label="`主机实际规则 (${live?.rules.length || 0})`" name="host">
-        <div class="host-note">
-          <el-alert type="info" :closable="false" show-icon title="以下为主机实时读取的规则；“未纳管”表示主机已有但面板库中不存在，可勾选后一键导入。" />
-        </div>
         <el-table :data="live?.rules || []" v-loading="statusLoading" @selection-change="onHostSelect">
           <el-table-column type="selection" width="42" :selectable="hostSelectable" />
-          <el-table-column prop="number" label="编号" width="70" />
+          <el-table-column prop="number" label="编号" width="70"><template #default="{ row }"><span class="mono">{{ row.number }}</span></template></el-table-column>
           <el-table-column prop="action" label="动作" width="90">
             <template #default="{ row }"><el-tag size="small" :type="['allow', 'accept'].includes(row.action) ? 'success' : 'danger'">{{ row.action }}</el-tag></template>
           </el-table-column>
           <el-table-column prop="protocol" label="协议" width="80" />
-          <el-table-column prop="port" label="端口" width="110"><template #default="{ row }">{{ row.port || '—' }}</template></el-table-column>
+          <el-table-column prop="port" label="端口" width="110"><template #default="{ row }"><span class="mono">{{ row.port || '—' }}</span></template></el-table-column>
           <el-table-column prop="source" label="来源" min-width="120"><template #default="{ row }">{{ row.source || 'any' }}</template></el-table-column>
           <el-table-column prop="comment" label="备注" min-width="120" />
           <el-table-column label="纳管状态" width="110">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.managed || isCovered(row) ? 'success' : 'warning'">{{ row.managed || isCovered(row) ? '已纳管' : '未纳管' }}</el-tag>
+              <el-tooltip content="未纳管：主机已有但面板库中不存在，可勾选后导入" placement="top">
+                <el-tag size="small" :type="row.managed || isCovered(row) ? 'success' : 'warning'">{{ row.managed || isCovered(row) ? '已纳管' : '未纳管' }}</el-tag>
+              </el-tooltip>
             </template>
           </el-table-column>
           <el-table-column prop="raw" label="原始规则" min-width="180" show-overflow-tooltip />
         </el-table>
         <el-empty v-if="!statusLoading && !live?.rules.length" description="未读取到主机实时规则" />
         <div class="host-footer">
-          <el-button type="primary" size="small" :disabled="!hostSelected.length" :loading="busy" @click="doImport">导入选中规则（{{ hostSelected.length }}）</el-button>
+          <el-button size="small" :disabled="!hostSelected.length" :loading="busy" @click="doImport">导入选中规则（{{ hostSelected.length }}）</el-button>
           <span v-if="unmanagedRules.length" class="muted">共 {{ unmanagedRules.length }} 条未纳管规则</span>
         </div>
       </el-tab-pane>
@@ -160,6 +159,11 @@
   <!-- 编辑规则弹窗 -->
   <el-dialog v-model="editVisible" :title="editForm.id ? '编辑规则' : '添加规则'" width="620px" destroy-on-close>
     <el-form :model="editForm" :rules="editRules" ref="editFormRef" label-width="80px">
+      <el-form-item v-if="!editForm.id" label="常用预设">
+        <el-select v-model="selectedPreset" placeholder="快速选择端口模板" clearable style="width:100%" @change="applyPreset">
+          <el-option v-for="p in presets" :key="p.label" :label="p.label" :value="p.label" />
+        </el-select>
+      </el-form-item>
       <el-form-item label="协议" prop="protocol">
         <el-select v-model="editForm.protocol" style="width:100%" @change="onEditProtocol">
           <el-option value="tcp" label="TCP" /><el-option value="udp" label="UDP" />
@@ -183,36 +187,6 @@
       <el-button type="primary" :loading="busy" @click="saveEdit">保存并下发</el-button>
     </template>
   </el-dialog>
-
-  <!-- 添加规则区（含快捷预设） -->
-  <div class="card add-card">
-    <div class="add-head">
-      <strong>添加放行规则</strong>
-      <div class="preset-box">
-        <span class="muted">常用预设：</span>
-        <el-select v-model="selectedPreset" placeholder="快速选择端口模板" clearable size="small" style="width:220px" @change="applyPreset">
-          <el-option v-for="p in presets" :key="p.label" :label="p.label" :value="p.label" />
-        </el-select>
-      </div>
-    </div>
-    <el-form :inline="true" :model="f" :rules="rules" ref="formRef" class="rule-form">
-      <el-form-item prop="protocol">
-        <el-select v-model="f.protocol" style="width:120px" @change="onAddProtocol">
-          <el-option value="tcp" label="TCP" /><el-option value="udp" label="UDP" />
-          <el-option value="tcp/udp" label="TCP/UDP" /><el-option value="icmp" label="ICMP (Ping)" />
-        </el-select>
-      </el-form-item>
-      <template v-if="f.protocol !== 'icmp'">
-        <el-form-item prop="port_start"><el-input v-model.number="f.port_start" placeholder="起始端口" style="width:105px" /></el-form-item>
-        <el-form-item prop="port_end"><el-input v-model.number="f.port_end" placeholder="结束端口" style="width:105px" /></el-form-item>
-      </template>
-      <span v-else class="icmp-note">ICMP 无需端口</span>
-      <el-form-item prop="source"><el-input v-model="f.source" placeholder="来源 IP/CIDR，空=所有来源" style="width:180px" /></el-form-item>
-      <el-form-item prop="action"><el-select v-model="f.action" style="width:100px"><el-option value="allow" label="放行" /><el-option value="deny" label="拒绝" /></el-select></el-form-item>
-      <el-form-item><el-input v-model="f.comment" placeholder="备注" style="width:150px" maxlength="60" /></el-form-item>
-      <el-form-item><el-button type="primary" :loading="busy" @click="add">添加规则</el-button></el-form-item>
-    </el-form>
-  </div>
 </template>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
@@ -443,7 +417,6 @@ async function toggleDefaultPolicy() {
 
 /* ============ 面板规则 CRUD / 排序 / 批量 ============ */
 const hint = ref<{ load: () => void; pollAfterWrite: () => void } | null>(null);
-const formRef = ref<FormInstance>();
 const editFormRef = ref<FormInstance>();
 const rows = ref<FirewallRule[]>([]);
 const loading = ref(false);
@@ -453,7 +426,6 @@ const selected = ref<FirewallRule[]>([]);
 const hostSelected = ref<FirewallLiveRule[]>([]);
 const editVisible = ref(false);
 const editForm = ref<FirewallRule>({ protocol: "tcp", port_start: 22, port_end: 22, source: "", action: "allow", comment: "", enabled: true });
-const f = ref<FirewallRule>({ protocol: "tcp", port_start: 22, port_end: 22, source: "", action: "allow", comment: "", enabled: true });
 
 interface PortPreset { label: string; protocol: string; port_start: number; port_end: number; comment: string }
 const presets: PortPreset[] = [
@@ -473,26 +445,20 @@ const selectedPreset = ref("");
 function applyPreset(label: string) {
   const p = presets.find(x => x.label === label);
   if (!p) return;
-  f.value.protocol = p.protocol;
-  f.value.port_start = p.port_start;
-  f.value.port_end = p.port_end;
-  f.value.comment = p.comment;
-  f.value.action = label.startsWith("禁止") ? "deny" : "allow";
+  editForm.value.protocol = p.protocol;
+  editForm.value.port_start = p.port_start;
+  editForm.value.port_end = p.port_end;
+  editForm.value.comment = p.comment;
+  editForm.value.action = label.startsWith("禁止") ? "deny" : "allow";
 }
-function onAddProtocol() { if (f.value.protocol === "icmp") { f.value.port_start = 0; f.value.port_end = 0; } else if (f.value.port_start === 0) { f.value.port_start = 22; f.value.port_end = 22; } }
 function onEditProtocol() { if (editForm.value.protocol === "icmp") { editForm.value.port_start = 0; editForm.value.port_end = 0; } else if (editForm.value.port_start === 0) { editForm.value.port_start = 22; editForm.value.port_end = 22; } }
 
 const portRule = (r: unknown, v: unknown, cb: (e?: Error) => void) => {
-  const proto = (r as { protocol?: string })?.protocol ?? f.value.protocol;
+  const proto = (r as { protocol?: string })?.protocol ?? editForm.value.protocol;
   if (proto === "icmp") { cb(); return; }
   const n = v as number;
   if (!Number.isInteger(n) || n < 1 || n > 65535) cb(new Error("端口 1-65535"));
   else cb();
-};
-const rules = {
-  port_start: [{ validator: portRule, trigger: "blur" }],
-  port_end: [{ validator: portRule, trigger: "blur" }],
-  source: [{ max: 64, message: "来源过长", trigger: "blur" }],
 };
 const editRules = {
   port_start: [{ validator: portRule, trigger: "blur" }],
@@ -555,6 +521,12 @@ async function toggle(row: FirewallRule) {
 
 function openEdit(row: FirewallRule) {
   editForm.value = { ...row };
+  selectedPreset.value = "";
+  editVisible.value = true;
+}
+function openAdd() {
+  editForm.value = { protocol: "tcp", port_start: 22, port_end: 22, source: "", action: "allow", comment: "", enabled: true };
+  selectedPreset.value = "";
   editVisible.value = true;
 }
 async function saveEdit() {
@@ -565,6 +537,7 @@ async function saveEdit() {
   if (payload.port_end < payload.port_start) { ElMessage.warning("结束端口不能小于起始端口"); return; }
   if (!await confirmDanger(payload)) return;
   const serverId = sid();
+  if (route.params.id !== serverId) { ElMessage.warning("服务器已切换，取消保存防火墙规则"); return; }
   busy.value = true;
   try {
     const { data } = payload.id
@@ -574,25 +547,6 @@ async function saveEdit() {
     handleWriteResult(data, payload.id ? "规则已更新并下发" : "规则已添加并下发");
     void load();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "保存失败")); }
-  finally { busy.value = false; }
-}
-
-async function add() {
-  const serverId = sid();
-  const ok = await formRef.value?.validate().catch(() => false);
-  if (!ok) return;
-  const draft = { ...f.value };
-  if (draft.protocol === "icmp") { draft.port_start = 0; draft.port_end = 0; }
-  if (draft.port_end < draft.port_start) { ElMessage.warning("结束端口不能小于起始端口"); return; }
-  if (!await confirmDanger(draft)) return;
-  if (route.params.id !== serverId) { ElMessage.warning("服务器已切换，取消添加防火墙规则"); return; }
-  busy.value = true;
-  try {
-    const { data } = await api.post<{ pushed?: boolean; push_error?: string }>(`/servers/${serverId}/firewall/rules`, draft);
-    handleWriteResult(data, "规则已添加并下发");
-    selectedPreset.value = "";
-    void load();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "添加失败")); }
   finally { busy.value = false; }
 }
 
@@ -753,16 +707,11 @@ onUnmounted(() => epoch.invalidate());
 .status-error { margin: 8px 0; }
 .status-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
 .raw-collapse { margin-top: 8px; }
-.firewall-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; font: 12px/1.55 monospace; padding: 12px; background: var(--hover); border-radius: 8px; }
+.firewall-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; font-size: 12px; line-height: 1.55; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; padding: 12px; background: var(--surface); border: 1px solid var(--card-border); border-radius: 8px; }
 .table-card { margin-bottom: 20px; }
 .order-cell { display: flex; align-items: center; justify-content: center; gap: 2px; }
-.host-note { margin-bottom: 12px; }
 .host-footer { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
-.icmp-note { color: var(--muted); font-size: 12px; padding: 6px 0; }
-.add-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px; }
-.add-head strong { font-size: 14px; color: var(--ink); }
-.preset-box { display: flex; align-items: center; gap: 8px; }
-.rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.rule-form :deep(.el-form-item) { margin-bottom: 12px; margin-right: 12px; }
-.muted { color: var(--muted); }
+.icmp-note { color: var(--ink-3); font-size: 12px; padding: 6px 0; }
+.muted { color: var(--ink-3); }
+.mono { font-variant-numeric: tabular-nums; }
 </style>

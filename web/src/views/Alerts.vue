@@ -16,7 +16,7 @@
   </PageHead>
   <el-alert v-if="mutedUntil" type="warning" :closable="false" show-icon style="margin-bottom:14px">
     <template #title>
-      维护静默中（至 {{ fmtTime(mutedUntil) }}）：期间不触发新告警，恢复判定不受影响。
+      维护静默至 {{ fmtTime(mutedUntil) }}
       <el-button size="small" style="margin-left:12px" @click="setMute(null)">立即解除静默</el-button>
     </template>
   </el-alert>
@@ -44,14 +44,19 @@
         </template>
       </el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
-      <el-table-column label="操作" width="250" class-name="alert-actions">
+      <el-table-column label="操作" width="180" class-name="alert-actions">
         <template #default="{ row }">
           <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
-          <el-button v-if="isUpgradeAlert(row)" link type="primary" :loading="retryId === row.id" @click="retryUpgrade(row)">重试升级</el-button>
           <el-button v-if="row.status === 'firing'" link type="info" @click="ack(row)">忽略</el-button>
-          <el-button link type="primary" size="small" @click="copyAiPrompt(row)">
-            <Bot :size="13" style="margin-right: 3px; vertical-align: middle;" />丢给 AI 排障
-          </el-button>
+          <el-dropdown trigger="click" @command="(cmd: string) => onAction(cmd, row)">
+            <el-button link type="primary">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="isUpgradeAlert(row)" command="retry">重试升级</el-dropdown-item>
+                <el-dropdown-item command="ai">AI 排障</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </template>
       </el-table-column>
     </el-table>
@@ -68,22 +73,20 @@
       <el-form-item label="去抖次数" title="连续 N 次超限才告警、连续 N 次恢复才解除">
         <el-input-number v-model="cfg.alert_streak" :min="1" :max="10" />
       </el-form-item>
-      <el-form-item label="证书阈值(天)" title="站点证书剩余天数低于此值告警">
+      <el-form-item label="证书阈值(天)" title="各节点监控清单中站点 TLS 证书的剩余天数阈值（面板自身证书阈值在「维护」页设置）">
         <el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" />
-        <span class="field-hint">作用于各节点监控清单中的站点 TLS 证书（Master 自身证书阈值在「维护」页设置）</span>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" :loading="cfgBusy" @click="saveCfg">保存规则</el-button>
         <el-button :disabled="!!mutedUntil" @click="setMute(hoursFromNow(2))">静默 2 小时</el-button>
       </el-form-item>
     </el-form>
-    <p class="muted">规则保存后全局生效；运维前可「静默 2 小时」暂停告警通知。</p>
   </div>
 </template>
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ShieldAlert, Bot } from "lucide-vue-next";
+import { ShieldAlert, ArrowDown } from "lucide-vue-next";
 import { api, copyText, errMsg, fmtTime, ago, type AlertItem } from "../api";
 import { runExecAndWait } from "../utils/installScripts";
 import PageHead from "../components/PageHead.vue";
@@ -217,6 +220,11 @@ async function ack(row: AlertItem) {
   try { await api.post(`/alerts/${row.id}/ack`); load(); }
   catch (e: unknown) { ElMessage.error(errMsg(e, "忽略失败")); }
 }
+// 操作列收敛后的统一分发：更多菜单内动作走这里。
+function onAction(cmd: string, row: AlertRow) {
+  if (cmd === "retry") retryUpgrade(row);
+  else if (cmd === "ai") void copyAiPrompt(row);
+}
 async function retryUpgrade(row: AlertRow) {
   if (!isUpgradeAlert(row)) return;
   retryId.value = row.id;
@@ -348,8 +356,6 @@ onUnmounted(() => window.clearInterval(timer));
 :deep(.el-table .go) { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 /* 非节点实体（面板主控 / 集群告警）只做静态标识，不可点击跳转 */
 :deep(.el-table .tag-static) { display: inline-block; padding: 0 7px; border-radius: 4px; font-size: 12px; line-height: 20px; color: var(--el-text-color-secondary); background: var(--el-fill-color-light); }
-/* 表单字段补充说明：inline 表单下与控件并排，空间不足自动换行 */
-.field-hint { max-width: 360px; margin-left: 10px; font-size: 12px; line-height: 1.5; color: var(--el-text-color-secondary); }
 /* 操作按钮间距均匀、不折行 */
 :deep(.el-table .alert-actions .cell) { white-space: nowrap; }
 :deep(.el-table .alert-actions .cell .el-button + .el-button) { margin-left: 10px; }
