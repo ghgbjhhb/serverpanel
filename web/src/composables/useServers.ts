@@ -1,5 +1,5 @@
 // 共享服务器数据：缓存 + 可见性暂停 + 错误收敛，代替各页各自轮询 /servers。
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { api, type Server } from "../api";
 import { createRequestEpoch } from "../utils/requestEpoch";
 
@@ -125,22 +125,26 @@ function stopEntry(id: string, entry: ServerEntry) {
 /** useServer 单机详情：15s 刷新 + 切机重载，对外签名 { server, error, reload } 不变。 */
 export function useServer(getId: () => string) {
   // 每个组件持有自己的 activeId：切换路由时各组件分别退订旧 ID、订阅新 ID。
+  // entry 必须用 shallowRef：否则 setup 首轮 computed 求值为 null 时不会收集任何响应式依赖，
+  // onMounted 后写入 entry / entry.data 也无法触发组件重新渲染。
   const activeId = ref("");
-  let entry: ServerEntry | null = null;
-  const server = computed(() => entry?.data.value ?? null);
-  const error = computed(() => entry?.error.value ?? false);
+  const entry = shallowRef<ServerEntry | null>(null);
+  const server = computed(() => entry.value?.data.value ?? null);
+  const error = computed(() => entry.value?.error.value ?? false);
 
   function attach(id: string) {
     if (!id) return;
     const nextEntry = entryFor(id);
-    if (nextEntry === entry) return;
-    const old = entry;
+    if (nextEntry === entry.value) return;
+    const old = entry.value;
     const oldID = activeId.value;
     activeId.value = id;
-    entry = nextEntry;
+    entry.value = nextEntry;
     nextEntry.refs++;
     startEntry(id, nextEntry);
-    void loadEntry(id, nextEntry);
+    if (nextEntry.refs === 1 || !nextEntry.data.value) {
+      void loadEntry(id, nextEntry);
+    }
     if (old) {
       old.refs--;
       if (old.refs === 0) stopEntry(oldID, old);
@@ -148,10 +152,11 @@ export function useServer(getId: () => string) {
   }
 
   function detach() {
-    if (!entry) return;
-    entry.refs--;
-    if (entry.refs === 0) stopEntry(activeId.value, entry);
-    entry = null;
+    const current = entry.value;
+    if (!current) return;
+    current.refs--;
+    if (current.refs === 0) stopEntry(activeId.value, current);
+    entry.value = null;
   }
 
   // 切机立即重载：沿用旧数据会让详情头最长 15s 还停留在上一台。
@@ -167,6 +172,6 @@ export function useServer(getId: () => string) {
   return {
     server,
     error,
-    reload: () => { if (entry) void loadEntry(activeId.value, entry); }
+    reload: () => { if (entry.value) void loadEntry(activeId.value, entry.value); }
   };
 }
