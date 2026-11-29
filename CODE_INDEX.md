@@ -1,6 +1,6 @@
 # CODE_INDEX — 服务器管理面板代码索引
 
-> 刷新日期：2026-11-19。索引基于当前工作区源码；最新已提交版本为 `0.8.15`，工作区正在准备 `Master 0.8.16`、`Agent 0.8.4`，协议版本仍为 `1`。
+> 刷新日期：2026-11-29。索引基于提交 `aa27a58` 的源码；`MasterVersion` 为 `0.9.0`，`proto.AgentVersion` 为 `0.8.6`，协议版本为 `1`。
 >
 > 目的：为功能定位、跨端改动和排障提供一条可追踪的导航路径，而不是替代实现细节。发生跨层变更时，请同步更新本文件、相应测试和 `ARCHITECTURE.md`。
 
@@ -34,7 +34,7 @@ Vue 3 浏览器
 | Agent 命令处理 | `internal/agent/agent.go` 的读循环 | `exec.go`、`fileops.go`、`logs.go`、`pty.go` 等能力文件 |
 | 页面、路由、登录跳转 | `web/src/main.ts` | `App.vue`、`api.ts`、各 `views/*.vue` |
 | 共享类型、统一请求鉴权 | `web/src/types.ts`、`web/src/api.ts` | 各页面与 `composables/` |
-| MCP 远程管理能力 | `internal/master/mcp.go` | `mcp_jobs.go`、`mcp_deploy.go`、`mcp_transfer.go` |
+| MCP 远程管理能力 | `internal/master/mcp.go` | `mcp_links.go`、`mcp_transport.go`、`mcp_tools.go`、`mcp_jobs.go`、`mcp_windows_jobs.go`、`mcp_deploy.go`、`mcp_transfer.go`、`mcp_project.go` |
 
 ## 3. 目录地图
 
@@ -86,9 +86,11 @@ Dockerfile.agent          Agent 的多阶段镜像
 ### 4.4 MCP 管理链路
 
 - 面板用户在 Web 端创建、查看和撤销 MCP 链接：`web/src/api.ts` → `mcp-links` 路由 → `MCPLink` 模型。
-- `internal/master/mcp.go` 实现 JSON-RPC、Streamable HTTP 会话、Bearer 或 URL token 鉴权、作用域过滤及 legacy SSE 双端点兼容。
-- MCP 工具调用复用 `runMCPCommand` / `CmdExecStream` 和 Agent 回执流；多个服务器可用 ID、IP、组或标签解析。
-- 长任务由 `mcp_jobs.go` 管理与长轮询；构建发布位于 `mcp_deploy.go`；带校验、断点和目录打包的跨服务器传输位于 `mcp_transfer.go`。
+- `internal/master/mcp.go` 保留核心辅助：服务器引用/DNS/IP 解析、文件读写、`runMCPCommand` 经 `CmdExecStream` 执行、上下文 diff 生成与语法校验。
+- `mcp_links.go` 管理链接的创建/列出/撤销、作用域（`full`/`debug`/`readonly`/`project`）过滤、HMAC 签名的会话令牌与 `Mcp-Session-Id` 校验。
+- `mcp_transport.go` 负责 JSON-RPC 2.0 编解码、批量请求、协议协商、Streamable HTTP 与 legacy SSE 双端点兼容，以及限流、CORS 和诊断中间件。
+- `mcp_tools.go` 用 `mcpToolHandlers` 分发表承载 14 个工具处理函数（列出/检查服务器、执行命令、作业、构建发布、项目概览、目录/文件操作、搜索、Git、传输、服务检查）。
+- 长任务由 `mcp_jobs.go` 与 `mcp_windows_jobs.go` 管理与增量日志读取；构建发布位于 `mcp_deploy.go`；带校验、断点和目录打包的跨服务器传输位于 `mcp_transfer.go`；`mcp_project.go` 负责 project 作用域的路径约束与文件访问。
 - MCP 的用户可见 API 与管理面 API 分离：管理面走 JWT 的 `/api/v1/mcp-links`，远端客户端走 `/api/v1/mcp` 或携带链接 token 的子路径。
 
 ## 5. Master：`internal/master/`
@@ -103,7 +105,7 @@ Dockerfile.agent          Agent 的多阶段镜像
 | `hub.go` | 在线 Agent 注册、下行消息、实时指标快照、终端/日志/执行输出的订阅与 fan-out |
 | `agent_ws.go` | Agent 认证、WebSocket 生命周期、`Envelope` 分发、浏览器 WS 中继 |
 | `rendezvous.go` | 基于 trace 的异步操作等待、结果缓存、并发槽与过期回收 |
-| `sync.go`、`agent_features.go` | Agent 重连后的配置重推，以及按版本和能力决定是否启用功能 |
+| `sync.go`、`agent_features.go` | Agent 重连后的配置重推，以及按版本和能力决定是否启用功能；重推通过 `modules.ServerSyncer` 可选接口委托给各业务模块 |
 
 ### 5.2 身份与服务器管理
 
@@ -113,7 +115,7 @@ Dockerfile.agent          Agent 的多阶段镜像
 | TOTP 与恢复码 | `mfa.go` |
 | 登录验证码、限流 | `captcha.go`、`ratelimit.go` |
 | Agent token 生命周期 | `tokens.go` |
-| 服务器 CRUD、管理员操作、引用解析 | `handlers.go`、`servers_admin.go`、`server_refs.go` |
+| 服务器 CRUD、管理员操作、引用解析 | `handlers.go`、`servers_admin.go`、`server_refs.go`；删除机器时由 `modules.ServerCleaner` 在事务内清理模块数据 |
 | 临时分享执行链接 | `sharelink.go` |
 | 终端或日志的短期 WS 凭据与审计 | `wsticket.go`、`terminal_audit.go` |
 
@@ -126,8 +128,8 @@ Dockerfile.agent          Agent 的多阶段镜像
 | 容器只读快照 | `docker_view_api.go` |
 | Agent 重启、升级、安装脚本与下载 | `agent_admin.go`、`auto_upgrade.go`、`scripts_serve.go` |
 | Windows 服务控制与面板公网 IP | `service_control_api.go`、`interface_ips.go`、`public_ip_lookup.go`（公网出口检测带缓存，NAT 出口地址可能与访问地址不同） |
-| 防火墙、Realm、FRP、监控清单同步 | `sync.go` + `internal/modules/*` |
-| 指标历史、流量与带宽 | `traffic.go`、`bandwidth.go` |
+| 防火墙、Realm、FRP、监控清单同步 | `sync.go` + `internal/modules/*`（`ServerSyncer`/`ServerCleaner` 可选生命周期接口解耦重推与删除清理） |
+| 指标历史、流量与带宽 | `traffic.go`（重启后分页批量回填、逐页事务与锁）、`bandwidth.go` |
 | 告警、通知、维护和定时清理 | `alerts.go`、`ops_settings.go`、`janitor.go` |
 | 数据库备份、恢复、异地备份 | `backups.go`、`backup_replace_*.go`、`offsite_*` |
 | 公共状态页和网络探测 | `public_status.go`、`status_monitor.go`、`network_probe.go` |
@@ -137,11 +139,22 @@ Dockerfile.agent          Agent 的多阶段镜像
 
 | 文件 | 职责 |
 |---|---|
-| `mcp.go` | MCP 链接、协议协商、会话、工具定义与调用、命令执行、文件编辑/搜索/Git 等核心路由 |
-| `mcp_jobs.go` | 异步任务创建、状态查询、增量日志与长轮询 |
+| `mcp.go` | 核心辅助：服务器引用解析、文件读写、命令执行（`runMCPCommand` / `CmdExecStream`）、diff 与语法校验 |
+| `mcp_links.go` | `MCPLink` 模型、CRUD、作用域过滤、HMAC 会话与链接令牌鉴权 |
+| `mcp_transport.go` | JSON-RPC 2.0、批量请求、协议协商、Streamable HTTP / legacy SSE 传输及限流、CORS 中间件 |
+| `mcp_tools.go` | `mcpToolHandlers` 分发表与 14 个 `mcpTool*` 工具处理函数（`tools/call` 派发） |
+| `mcp_jobs.go`、`mcp_windows_jobs.go` | 异步任务创建、状态查询、增量日志与长轮询（含 Windows 作业目录与窗口读取） |
 | `mcp_deploy.go` | 在构建机和目标机之间协调构建与发布 |
 | `mcp_transfer.go` | 并行分块、校验、断点恢复、目录打包的跨 Agent 文件传输 |
-| `mcp_protocol_test.go` | MCP 会话、作用域、批量、SSE、传输和编辑行为的回归覆盖 |
+| `mcp_project.go` | project 作用域的相对路径约束与机器内文件访问 |
+| `mcp_windows_support.go` | Windows 路径校验、PowerShell 命令、项目概览/搜索/Git/服务检查辅助 |
+| `mcp_protocol_test.go`、`mcp_project_test.go`、`mcp_windows_jobs_test.go` | MCP 会话、作用域、批量、SSE、项目约束与作业行为的回归覆盖 |
+
+### 5.5 可插拔业务模块：`internal/modules/`
+
+- `module.go` 定义 `Module`（`Name` + `RegisterRoutes`），并提供可选生命周期接口 `ServerSyncer.PushServer` 与 `ServerCleaner.DeleteServerData`；firewall / realm / frp / watchlist 均已实现两者。
+- `sync.go` 的 `pushAgentConfig` 遍历已注册模块并断言 `ServerSyncer`，`servers_admin.go` 的删除流程断言 `ServerCleaner` 在同一事务内清理模块数据；Master 不再在核心路径里硬编码各模块的推送与清理逻辑。
+- 新模块实现 `modules.Module` 后在 `cmd/master/main.go` 注册；是否参与重推/删除取决于其实现的接口。
 
 ## 6. Agent：`internal/agent/`
 
@@ -154,7 +167,7 @@ Dockerfile.agent          Agent 的多阶段镜像
 | `command.go`、`exec.go`、`exec_stream.go`、`exec_group_*`、`output_window.go` | 受限并发的命令执行、流式输出、超时与跨平台进程终止 |
 | `pty.go`、`pty_unix.go`、`pty_windows.go` | 终端会话与跨平台实现：Unix PTY、Windows ConPTY，以及会话数量和空闲回收 |
 | `logs.go` | journal/file 日志读取与 follow 流控制 |
-| `fileops.go` | list/read/write/mkdir/rename/delete/stat/hash/chunk/replace/chmod；走 Go 文件 API，不经 shell。当前工作区 Agent 原生单次内容或分块上限为 5 MiB；普通面板文件 API 仍在 Master 侧限制为 2 MiB，较大文件应走 MCP 分块流程 |
+| `fileops.go` | list/read/write/mkdir/rename/delete/stat/hash/chunk/replace/chmod；走 Go 文件 API，不经 shell。Agent 原生单次内容或分块上限为 5 MiB；普通面板文件 API 仍在 Master 侧限制为 2 MiB，较大文件应走 MCP 分块流程 |
 | `docker_view.go` | Docker 只读摘要，不返回敏感的环境变量或挂载信息 |
 | `firewall.go`、`realm.go`、`frp.go` | 防火墙、Realm、FRP 配置的落盘、校验、重载与回滚 |
 | `services.go`、`certs.go` | systemd 服务状态及 TLS 证书有效期探测 |
@@ -180,9 +193,12 @@ Dockerfile.agent          Agent 的多阶段镜像
 | `App.vue`、`style.css` | 全局布局、导航、主题和基础样式 |
 | `api.ts` | Axios 基址、JWT 注入、401 处理、刷新 token、WS ticket、MCP 链接和备份下载 |
 | `types.ts` | 前端与后端数据形状的共享 TypeScript 定义 |
-| `composables/useServers.ts` | 服务器列表/单机数据的共享缓存与轮询生命周期 |
+| `composables/useServers.ts` | 服务器列表/单机数据共享缓存与轮询生命周期：`inFlight` 合并并发刷新，按 serverID 维护带引用计数的快照缓存与 15s 定时器 |
 | `composables/useTheme.ts`、`useTimezone.ts`、`sharedAlerts.ts` | 跨页 UI 状态 |
-| `utils/` | 格式化、审计文案、请求去重、预取、服务器选择、终端结果和 Docker 操作辅助函数 |
+| `composables/useECharts.ts`、`usePolling.ts` | ECharts 实例复用与 `ResizeObserver` 自适应；通用轮询与页面可见性暂停 |
+| `components/ServerPicker.vue`、`ServerRenameDialog.vue` | 共享服务器选择器与重命名弹窗 |
+| `data/storeApps.ts` | 应用商店精选应用模板数据（与 `DockerStore.vue` 视图解耦） |
+| `utils/` | 格式化、审计文案、请求去重、预取、服务器选择/地址（`serverAddress.ts` 优先 IPv4、回退 IPv6）、保存脚本（`savedScripts.ts`）、终端结果和 Docker 操作辅助函数 |
 
 ### 8.2 页面按领域定位
 
@@ -249,7 +265,7 @@ make all          # 后端检查 + 前端 typecheck/build
 
 ## 11. 与旧索引相比的重点更新
 
-- 当前索引补入了 0.8.x 的 MCP 网关、作用域链接、异步作业、legacy SSE 和可恢复跨服务器传输。
-- 协议覆盖 Agent 流式执行、网络探测、扩展文件操作；工作区中文件分块上限已升级至 5 MiB。
-- CI 现已包含 Race、`govulncheck`、前端 Node 测试和浏览器 e2e，不再是旧文档描述的最小 vet/test/typecheck 流程。
-- 仍以源码和测试为准：本地未提交的版本与文件上限改动尚未成为发布基线。
+- 本次按 `aa27a58` 更新到已发布的 `Master 0.9.0` / `Agent 0.8.6`（协议 1）：MCP 从单文件拆分为链接/作用域、传输中间件、工具分发表与多个作业/部署/传输/项目文件，14 个工具由 `mcpToolHandlers` 统一派发。
+- 业务模块通过 `ServerSyncer`/`ServerCleaner` 生命周期接口解耦 `sync.go` 与 `servers_admin.go`；`traffic.go` 支持重启后的分页批量回填。
+- 前端新增 ECharts/轮询组合式函数、服务器选择/重命名组件、应用商店模板数据与地址/脚本工具；`useServers.ts` 以 `inFlight` 合并并发请求并按 serverID 引用计数缓存。
+- 索引仍以源码和测试为准；协议流式执行、5 MiB Agent 文件上限及 CI 的 Race / `govulncheck` / e2e 覆盖均已进入当前基线。
