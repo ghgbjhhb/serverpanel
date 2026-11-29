@@ -133,7 +133,7 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 	if metricKeep <= 0 {
 		metricKeep = 7 * 24 * time.Hour
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	metricCutoff := now.Add(-metricKeep)
 	probeCutoff := now.Add(-7 * 24 * time.Hour)
 
@@ -143,23 +143,21 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 		return err
 	}
 	if dstMetricCount == 0 && src.Migrator().HasTable(&ServerMetric{}) {
-		var total int64
-		src.Model(&ServerMetric{}).Where("created_at >= ?", metricCutoff).Count(&total)
-		const batch = 1000
-		for offset := int64(0); offset < total; offset += batch {
+		const batch = 2000
+		var lastID uint
+		for {
 			var rows []ServerMetric
-			// 独立只读变量 + Limit/Offset：不触碰外层任何事务句柄。
 			if err := src.Model(&ServerMetric{}).
-				Where("created_at >= ?", metricCutoff).
-				Order("id ASC").Offset(int(offset)).Limit(batch).Find(&rows).Error; err != nil {
+				Where("id > ? AND created_at >= ?", lastID, metricCutoff).
+				Order("id ASC").Limit(batch).Find(&rows).Error; err != nil {
 				return err
 			}
 			if len(rows) == 0 {
 				break
 			}
-			// INSERT OR IGNORE 保幂等（ID 冲突跳过）。
+			lastID = rows[len(rows)-1].ID
 			if err := retrySQLiteWrite(func() error {
-				return dst.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, batch).Error
+				return dst.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 500).Error
 			}); err != nil {
 				return err
 			}
@@ -171,21 +169,21 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 		return err
 	}
 	if dstProbeCount == 0 && src.Migrator().HasTable(&NetworkProbeSample{}) {
-		var total int64
-		src.Model(&NetworkProbeSample{}).Where("sampled_at >= ?", probeCutoff).Count(&total)
-		const batch = 1000
-		for offset := int64(0); offset < total; offset += batch {
+		const batch = 2000
+		var lastID uint
+		for {
 			var rows []NetworkProbeSample
 			if err := src.Model(&NetworkProbeSample{}).
-				Where("sampled_at >= ?", probeCutoff).
-				Order("id ASC").Offset(int(offset)).Limit(batch).Find(&rows).Error; err != nil {
+				Where("id > ? AND sampled_at >= ?", lastID, probeCutoff).
+				Order("id ASC").Limit(batch).Find(&rows).Error; err != nil {
 				return err
 			}
 			if len(rows) == 0 {
 				break
 			}
+			lastID = rows[len(rows)-1].ID
 			if err := retrySQLiteWrite(func() error {
-				return dst.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, batch).Error
+				return dst.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 500).Error
 			}); err != nil {
 				return err
 			}
