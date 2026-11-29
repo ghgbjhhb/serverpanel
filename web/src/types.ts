@@ -21,6 +21,9 @@ export interface Server {
   mem_total: number; boot_time: number; status: string;
   group?: string; tags?: string[]; note?: string; last_apply?: string;
   traffic_limit_gb?: number; traffic_alert_pct?: number;
+  traffic_reset_day?: number;
+  traffic_billing_mode?: "rx_tx" | "tx" | "max" | string;
+  traffic_offset_gb?: number;
   last_heartbeat: string; last_metrics?: LiveMetrics;
   capabilities?: Record<string, boolean | undefined>;
   probes?: Record<string, ProbeSummary>;

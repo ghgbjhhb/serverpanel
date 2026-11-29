@@ -40,7 +40,7 @@ func (a *App) janitorOnce() {
 	cut24h := now.Add(-24 * time.Hour)
 	cut7d := now.Add(-7 * 24 * time.Hour)
 	if err := retrySQLiteWrite(func() error {
-		return a.DB.Exec(`
+		return a.metricsDB().Exec(`
 			DELETE FROM network_probe_samples
 			WHERE sampled_at < ? AND sampled_at >= ?
 			  AND id NOT IN (
@@ -55,9 +55,15 @@ func (a *App) janitorOnce() {
 	}
 	// 清理 7 天前的三网探针采样（最长仅支持 7 天视图），防止数据无限膨胀拖慢查询
 	if err := retrySQLiteWrite(func() error {
-		return a.DB.Where("sampled_at < ?", cut7d).Delete(&NetworkProbeSample{}).Error
+		return a.metricsDB().Where("sampled_at < ?", cut7d).Delete(&NetworkProbeSample{}).Error
 	}); err != nil {
 		logHub("janitor probe retention: " + err.Error())
+	}
+	// 独立时序库开启 auto_vacuum(INCREMENTAL) 后，每周期温和回收空页，防止长跑膨胀。
+	if a.MetricsDB != nil && a.MetricsDB != a.DB {
+		if err := a.metricsDB().Exec("PRAGMA incremental_vacuum(2000)").Error; err != nil {
+			logHub("janitor metrics incremental_vacuum: " + err.Error())
+		}
 	}
 	// 已恢复告警保留 90 天供回溯，firing/acked 永不清理。
 	if err := retrySQLiteWrite(func() error {

@@ -14,32 +14,43 @@ import (
 // An indexed (server_id, carrier, sampled_at) seek avoids decoding thousands of
 // 15-minute history rows on every /servers and /public/status refresh.
 func (a *App) GetLatestProbes() map[string]map[string]ProbeSummary {
-	return a.getLatestProbesSince(time.Now().Add(-15 * time.Minute))
+	return a.getLatestProbesSince(time.Now().UTC().Add(-15 * time.Minute))
 }
 
 func (a *App) getLatestProbesSince(since time.Time) map[string]map[string]ProbeSummary {
+	since = since.UTC()
 	var rows []NetworkProbeSample
+	// servers 在主库、探针在时序库，不能跨 sqlite 文件 JOIN：先取有效 server ID，
+	// 再从 metricsDB 查最新样本，最后按 ID 集合过滤（语义等同旧的 JOIN servers）。
+	var serverIDs []string
+	if err := a.DB.Model(&Server{}).Pluck("id", &serverIDs).Error; err != nil {
+		logHub("latest network probes server query failed")
+		return map[string]map[string]ProbeSummary{}
+	}
+	valid := make(map[string]bool, len(serverIDs))
+	for _, id := range serverIDs {
+		valid[id] = true
+	}
 	// Three explicitly supported carriers, 1 indexed lookup each per server.
 	// SQLite's existing idx_probe_sid_carrier_at is a covering seek for this
 	// correlated subquery; ROW_NUMBER() scans/sorts much more history.
 	const query = `
-SELECT p.* FROM servers AS s
-CROSS JOIN (
-    SELECT 'telecom' AS carrier UNION ALL
-    SELECT 'unicom' UNION ALL
-    SELECT 'mobile'
-) AS carriers
-JOIN network_probe_samples AS p ON p.id = (
+SELECT p.* FROM network_probe_samples AS p
+WHERE p.id = (
     SELECT id FROM network_probe_samples
-    WHERE server_id = s.id AND carrier = carriers.carrier AND sampled_at >= ?
+    WHERE server_id = p.server_id AND carrier = p.carrier AND sampled_at >= ?
     ORDER BY sampled_at DESC, id DESC LIMIT 1
-)`
-	if err := a.DB.Raw(query, since).Scan(&rows).Error; err != nil {
+)
+AND p.carrier IN ('telecom','unicom','mobile')`
+	if err := a.metricsDB().Raw(query, since).Scan(&rows).Error; err != nil {
 		logHub("latest network probes query failed")
 		return map[string]map[string]ProbeSummary{}
 	}
 	res := make(map[string]map[string]ProbeSummary, len(rows)/3)
 	for _, r := range rows {
+		if !valid[r.ServerID] {
+			continue
+		}
 		if res[r.ServerID] == nil {
 			res[r.ServerID] = make(map[string]ProbeSummary, 3)
 		}

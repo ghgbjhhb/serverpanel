@@ -82,7 +82,7 @@ func (a *App) QueryBandwidth(hours int, serverID string, now time.Time) (Bandwid
 	// even if Master runs in UTC while prior data was saved as +08:00.
 	// julianday() below validates actual intervals across any mixed offsets.
 	var newest ServerMetric
-	err := a.DB.Select("created_at").Order("id DESC").Take(&newest).Error
+	err := a.metricsDB().Select("created_at").Order("id DESC").Take(&newest).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return BandwidthTrend{}, err
 	}
@@ -90,7 +90,7 @@ func (a *App) QueryBandwidth(hours int, serverID string, now time.Time) (Bandwid
 	if err == nil && !newest.CreatedAt.IsZero() {
 		seek = after.In(newest.CreatedAt.Location())
 	}
-	if err := a.DB.Raw(bandwidthSQL, seek, serverID, serverID, start).
+	if err := a.metricsDB().Raw(bandwidthSQL, seek, serverID, serverID, start).
 		Scan(&rows).Error; err != nil {
 		return BandwidthTrend{}, err
 	}

@@ -9,9 +9,26 @@
       <span class="muted">{{ item.currency }} · 折合月费用</span><h2>{{ money(item.month) }}</h2>
       <span class="muted">折合年费用 {{ money(item.month*12) }}</span>
     </div>
+    <div class="card fx-card">
+      <div class="fx-head" @click="fxCollapsed = !fxCollapsed">
+        <span class="muted">参考汇率折算总览（非精确账目）</span>
+        <el-button link size="small" type="primary">{{ fxCollapsed ? '展开 ▾' : '收起 ▴' }}</el-button>
+      </div>
+      <template v-if="!fxCollapsed">
+        <h2>¥ {{ money(fxTotals.month) }}</h2>
+        <span class="muted">参考折合月费 · 折合年费 ¥ {{ money(fxTotals.month*12) }}</span>
+        <div class="fx-rates">
+          <span v-for="currency in fxCurrencies" :key="currency" class="fx-rate">
+            <label>{{ currency }}</label>
+            <el-input-number v-model="fxRates[currency]" :min="0" :max="1000000" :step="0.01" :precision="3" size="small" controls-position="right" @change="saveRates" />
+          </span>
+        </div>
+        <el-button link size="small" type="primary" @click="resetRates">恢复默认汇率</el-button>
+      </template>
+    </div>
   </div>
   <div class="card">
-    <p class="muted" style="font-size:13px;margin-top:0">各币种分别汇总，不进行汇率换算。到期日按 UTC 日期计算；续费后手动更新到期日。到期通知使用现有告警渠道。</p>
+    <p class="muted" style="font-size:13px;margin-top:0">各币种分别汇总，不进行汇率换算（精确账目）。参考汇率折算仅为补充，不作为结算依据。到期日按 UTC 日期计算，续期后自动顺延并更新告警。</p>
     <el-input v-model="query" clearable placeholder="搜索节点或供应商" style="width:240px;max-width:100%;margin-bottom:12px" />
     <el-table :data="rows" v-loading="loading" row-key="id">
       <el-table-column label="服务器" min-width="185" show-overflow-tooltip><template #default="{row}">{{ row.name }}</template></el-table-column>
@@ -21,7 +38,11 @@
       <el-table-column label="剩余时间" width="110"><template #default="{row}"><el-tag v-if="row.days!==null" size="small" :type="row.days<0?'danger':row.days<=30?'warning':'success'">{{ row.days<0?'逾期 '+(-row.days)+'天':row.days+' 天' }}</el-tag><span v-else>—</span></template></el-table-column>
       <el-table-column label="带宽" width="110"><template #default="{row}">{{ row.asset?.bandwidth_mbps ? row.asset.bandwidth_mbps+' Mbps' : '—' }}</template></el-table-column>
       <el-table-column label="提醒" width="100"><template #default="{row}">{{ row.asset?.reminder_days ? '提前 '+row.asset.reminder_days+'天' : '关闭' }}</template></el-table-column>
-      <el-table-column label="操作" width="145"><template #default="{row}"><el-button link type="primary" @click="edit(row)">编辑</el-button><el-button v-if="row.asset" link type="danger" @click="remove(row)">清除</el-button></template></el-table-column>
+      <el-table-column label="操作" width="210"><template #default="{row}">
+        <el-button link type="primary" @click="edit(row)">编辑</el-button>
+        <el-button v-if="row.asset?.renewal_date" link type="success" @click="renew(row)">续期 +{{ row.asset.cycle_months }}月</el-button>
+        <el-button v-if="row.asset" link type="danger" @click="remove(row)">清除</el-button>
+      </template></el-table-column>
     </el-table>
   </div>
   <el-dialog v-model="visible" :title="'资产资料 · '+selectedName" width="min(580px,95vw)">
@@ -40,12 +61,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, errMsg, type Server } from "../api";
+import { api, errMsg } from "../api";
+import { useServers } from "../composables/useServers";
 import PageHead from "../components/PageHead.vue";
 
 interface Asset {server_id:string;provider:string;currency:string;price:number;cycle_months:number;renewal_date:string;reminder_days:number;bandwidth_mbps:number}
 interface AssetRow {id:string;name:string;asset?:Asset;days:number|null}
-const nodes=ref<Server[]>([]);
+const { servers: nodes, refresh: refreshServers } = useServers();
 const assets=ref<Asset[]>([]);
 const query=ref("");
 const loading=ref(false);
@@ -64,6 +86,32 @@ const costs=computed(()=>{
   for(const asset of assets.value)totals.set(asset.currency,(totals.get(asset.currency)||0)+asset.price/asset.cycle_months);
   return [...totals].map(([currency,month])=>({currency,month})).sort((a,b)=>a.currency.localeCompare(b.currency));
 });
+// 参考汇率只是补充展示；精确账目仍按上方各币种独立汇总。
+const defaultRates:Record<string,number>={CNY:1,USD:7.25,HKD:0.93,EUR:7.85,GBP:9.15,JPY:0.048,SGD:5.35};
+const rateKey="asset_fx_rates_v1";
+function loadRates():Record<string,number>{
+  try{
+    const saved=JSON.parse(localStorage.getItem(rateKey)||"{}") as Record<string,number>;
+    const rates={...defaultRates};
+    for(const [currency,value] of Object.entries(saved||{})){
+      if(typeof value==="number"&&Number.isFinite(value)&&value>=0)rates[currency]=value;
+    }
+    return rates;
+  }catch{return {...defaultRates};}
+}
+const fxCurrencies=["USD","HKD","EUR","GBP","JPY","SGD","CNY"];
+const fxRates=ref<Record<string,number>>(loadRates());
+// 多种币种时自动展开；也可随时手动折叠/展开调整。
+const fxCollapsed=ref(new Set(costs.value.map(item=>item.currency)).size<=1);
+function saveRates(){
+  try{localStorage.setItem(rateKey,JSON.stringify(fxRates.value));}catch{/* 存储不可用时仅保留本次会话 */ }
+}
+function resetRates(){fxRates.value={...defaultRates};saveRates();}
+const fxTotals=computed(()=>{
+  let month=0;
+  for(const item of costs.value)month+=item.month*(fxRates.value[item.currency]??1);
+  return {month};
+});
 const rows=computed<AssetRow[]>(()=>{
   const byId=new Map(assets.value.map(asset=>[asset.server_id,asset]));
   const q=query.value.trim().toLowerCase();
@@ -74,8 +122,8 @@ const rows=computed<AssetRow[]>(()=>{
 async function load(){
   loading.value=true;
   try{
-    const [a,b]=await Promise.all([api.get<{items:Asset[]}>("/assets"),api.get<{items:Server[]}>("/servers")]);
-    assets.value=a.data.items||[];nodes.value=b.data.items||[];today.value=new Date().toISOString().slice(0,10);
+    const [a]=await Promise.all([api.get<{items:Asset[]}>("/assets"),refreshServers(true)]);
+    assets.value=a.data.items||[];today.value=new Date().toISOString().slice(0,10);
   }catch(e:unknown){ElMessage.error(errMsg(e,"加载资产失败"));}
   finally{loading.value=false;}
 }
@@ -90,6 +138,20 @@ async function save(){
   catch(e:unknown){ElMessage.error(errMsg(e,"保存资产失败"));}
   finally{saving.value=false;}
 }
+async function renew(row:AssetRow){
+  if(!row.asset)return;
+  try{
+    await ElMessageBox.confirm(
+      "将「"+row.name+"」的到期日按 "+row.asset.cycle_months+" 个月顺延并更新告警？",
+      "一键续期",{type:"info"}
+    );
+  }catch{return;}
+  try{
+    const {data}=await api.post<Asset>("/assets/"+encodeURIComponent(row.id)+"/renew",{months:row.asset.cycle_months});
+    ElMessage.success("已续期至 "+data.renewal_date);
+    await load();
+  }catch(e:unknown){ElMessage.error(errMsg(e,"续期失败"));}
+}
 async function remove(row:AssetRow){
   try{await ElMessageBox.confirm("清除「"+row.name+"」的资产资料？不会删除服务器或流量配置。","清除资产",{type:"warning"});}
   catch{return;}
@@ -101,4 +163,10 @@ onMounted(load);
 <style scoped>
 .asset-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}
 .asset-summary h2{margin:8px 0;font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
+.fx-card{grid-column:span 1}
+.fx-head{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer}
+.fx-rates{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 4px}
+.fx-rate{display:inline-flex;align-items:center;gap:4px}
+.fx-rate label{font-size:12px;color:var(--muted)}
+.fx-rate :deep(.el-input-number){width:100px}
 </style>

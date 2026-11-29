@@ -94,6 +94,14 @@ func main() {
 	for _, f := range []string{"panel.db", "panel.db-wal", "panel.db-shm"} {
 		_ = os.Chmod(filepath.Join(*dataDir, f), 0600)
 	}
+	// 独立时序库：高写入指标/探针；auto_vacuum(INCREMENTAL) 在 store.go 中启用。
+	metricsDB, err := master.OpenMetricsDB(filepath.Join(*dataDir, "metrics.db"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, f := range []string{"metrics.db", "metrics.db-wal", "metrics.db-shm"} {
+		_ = os.Chmod(filepath.Join(*dataDir, f), 0600)
+	}
 	// downloads/release 可写即 Agent RCE 单点：组/他可写直接告警（不清退，避免误杀已有部署）。
 	for _, d := range []string{"downloads", "release"} {
 		if st, err := os.Stat(d); err == nil && st.IsDir() && st.Mode().Perm()&0022 != 0 {
@@ -107,7 +115,18 @@ func main() {
 	modules.Register(frp.New(db))
 	modules.Register(watchlist.New(db))
 
-	app := master.NewApp(cfg, db)
+	app := master.NewAppWithMetrics(cfg, db, metricsDB)
+	// 先迁出主库中的历史指标/探针并 VACUUM 主库，再启动流量回填与 janitor，
+	// 避免回填/清理读到尚未迁走的表。
+	if err := app.MigrateMetricsToDedicatedDB(); err != nil {
+		log.Fatalf("metrics split migration: %v", err)
+	}
+	app.StartMetricsLoop()
+	go func() {
+		if err := app.InitTraffic(); err != nil {
+			log.Printf("traffic init: %v", err)
+		}
+	}()
 	if err := app.InitMaintenance(*tlsCert); err != nil {
 		log.Fatalf("maintenance initialization: %v", err)
 	}

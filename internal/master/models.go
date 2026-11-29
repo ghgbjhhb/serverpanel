@@ -51,7 +51,11 @@ type Server struct {
 	// 流量限额与预警保护（0 表示不限额，AlertPct 缺省 80%）
 	TrafficLimitGB  float64    `gorm:"default:0" json:"traffic_limit_gb"`
 	TrafficAlertPct int        `gorm:"default:80" json:"traffic_alert_pct"`
-	LastHeartbeat   *time.Time `json:"last_heartbeat"`
+	// 计费周期与口径：重置日 1-31（<=0 按 1），模式 rx_tx/tx/max，校准偏移 >=0（GB）。
+	TrafficResetDay    int     `gorm:"default:1" json:"traffic_reset_day"`
+	TrafficBillingMode string  `gorm:"size:16;default:rx_tx" json:"traffic_billing_mode"`
+	TrafficOffsetGB    float64 `gorm:"default:0" json:"traffic_offset_gb"`
+	LastHeartbeat      *time.Time `json:"last_heartbeat"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }

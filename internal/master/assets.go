@@ -78,6 +78,60 @@ func (a *App) handleAssetSave(c *gin.Context) {
 	c.JSON(200, asset)
 }
 
+// addCalendarMonths 将日期“日”钳位到目标月的实际天数：
+// 2026-01-31 + 1 月 = 2026-02-28（闰年为 02-29），而不是 03-03。
+func addCalendarMonths(base time.Time, months int) time.Time {
+	year, month, day := base.Date()
+	first := time.Date(year, month+time.Month(months), 1, 0, 0, 0, 0, time.UTC)
+	daysInMonth := time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	if day > daysInMonth {
+		day = daysInMonth
+	}
+	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC)
+}
+
+func (a *App) handleAssetRenew(c *gin.Context) {
+	serverID := c.Param("id")
+	var asset VPSAsset
+	if err := a.DB.First(&asset, "server_id = ?", serverID).Error; err != nil {
+		c.JSON(404, gin.H{"error": "资产不存在"})
+		return
+	}
+	var payload struct {
+		Months int `json:"months"`
+	}
+	// 不合法的 body 也会退回到资产的 CycleMonths（例如前端未带 body）。
+	_ = c.ShouldBindJSON(&payload)
+	months := payload.Months
+	if months <= 0 {
+		months = asset.CycleMonths
+	}
+	switch months {
+	case 1, 3, 6, 12, 24, 36:
+	default:
+		c.JSON(400, gin.H{"error": "续费月数须为 1、3、6、12、24 或 36"})
+		return
+	}
+	base := time.Now().UTC().Truncate(24 * time.Hour)
+	if asset.RenewalDate != "" {
+		parsed, err := time.Parse("2006-01-02", asset.RenewalDate)
+		if err != nil {
+			c.JSON(400, gin.H{"error": "原到期日期格式无效"})
+			return
+		}
+		base = parsed
+	}
+	asset.RenewalDate = addCalendarMonths(base, months).Format("2006-01-02")
+	asset.UpdatedAt = time.Now()
+	if err := retrySQLiteWrite(func() error { return a.DB.Save(&asset).Error }); err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	// 已延长的到期日会消解旧日期的 renewal 告警（异步，不阻塞响应）。
+	a.CheckAssetRenewals(time.Now())
+	c.JSON(200, asset)
+}
+
 func (a *App) handleAssetDelete(c *gin.Context) {
 	if err := a.DB.Delete(&VPSAsset{}, "server_id = ?", c.Param("id")).Error; err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})

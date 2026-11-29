@@ -3,6 +3,7 @@ package master
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -312,15 +313,95 @@ func (a *App) handlePatchServer(c *gin.Context) {
 			}
 		}
 	}
+	if v, ok := in["traffic_reset_day"]; ok && v != nil {
+		var day int
+		valid := true
+		switch val := v.(type) {
+		case float64:
+			if val == math.Trunc(val) && val >= 1 && val <= 31 {
+				day = int(val)
+			} else {
+				valid = false
+			}
+		case int:
+			if val >= 1 && val <= 31 {
+				day = val
+			} else {
+				valid = false
+			}
+		case json.Number:
+			n, err := val.Int64()
+			if err != nil || n < 1 || n > 31 {
+				valid = false
+			} else {
+				day = int(n)
+			}
+		default:
+			valid = false
+		}
+		if !valid {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "traffic_reset_day must be an integer 1-31"})
+			return
+		}
+		up["traffic_reset_day"] = day
+	}
+	if v, ok := in["traffic_billing_mode"]; ok && v != nil {
+		mode, ok := v.(string)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "traffic_billing_mode must be a string"})
+			return
+		}
+		if mode == "" {
+			mode = "rx_tx"
+		}
+		if mode != "rx_tx" && mode != "tx" && mode != "max" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "traffic_billing_mode must be rx_tx, tx or max"})
+			return
+		}
+		up["traffic_billing_mode"] = mode
+	}
+	if v, ok := in["traffic_offset_gb"]; ok && v != nil {
+		var offset float64
+		valid := true
+		switch val := v.(type) {
+		case float64:
+			offset = val
+		case int:
+			offset = float64(val)
+		case json.Number:
+			n, err := val.Float64()
+			if err != nil {
+				valid = false
+			} else {
+				offset = n
+			}
+		default:
+			valid = false
+		}
+		if !valid || math.IsNaN(offset) || math.IsInf(offset, 0) || offset < 0 || offset > 1e7 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "traffic_offset_gb must be a number in 0..1e7"})
+			return
+		}
+		up["traffic_offset_gb"] = offset
+	}
 	if len(up) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to update"})
 		return
 	}
-	a.DB.Model(&Server{}).Where("id = ?", c.Param("id")).Updates(up)
+	_ = retrySQLiteWrite(func() error {
+		return a.DB.Model(&Server{}).Where("id = ?", c.Param("id")).Updates(up).Error
+	})
 	if _, ok := up["traffic_limit_gb"]; ok {
 		go a.CheckTrafficLimits()
 	} else if _, ok := up["traffic_alert_pct"]; ok {
 		go a.CheckTrafficLimits()
+	} else {
+		for _, k := range []string{"traffic_reset_day", "traffic_billing_mode", "traffic_offset_gb"} {
+			if _, found := up[k]; found {
+				go a.CheckTrafficLimits()
+				break
+			}
+		}
 	}
 	var s Server
 	if err := a.DB.Where("id = ?", c.Param("id")).First(&s).Error; err != nil {

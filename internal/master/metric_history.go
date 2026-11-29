@@ -11,7 +11,7 @@ func (a *App) queryMetricHistory(id string, since, now time.Time) ([]ServerMetri
 	rows := []ServerMetric{}
 	seconds := int64(now.Sub(since) / time.Second)
 	step := max(int64(1), seconds/int64(metricsChartPoints)+1)
-	err := a.DB.Raw(`
+	err := a.metricsDB().Raw(`
 		SELECT * FROM server_metrics
 		WHERE id IN (
 			SELECT MAX(id) FROM server_metrics
@@ -28,7 +28,7 @@ func (a *App) queryMetricHistory(id string, since, now time.Time) ([]ServerMetri
 // has ample capacity for the current fleet, while leaving large backlogs for
 // subsequent passes. Keep raw counters for existing hourly traffic queries.
 func (a *App) pruneMetricHistory(cutoff time.Time) error {
-	return a.DB.Exec(`DELETE FROM server_metrics WHERE id IN (
+	return a.metricsDB().Exec(`DELETE FROM server_metrics WHERE id IN (
 		SELECT id FROM server_metrics WHERE created_at < ? AND julianday(created_at) < julianday(?)
 		ORDER BY created_at LIMIT 20000
 	)`, cutoff.Add(24*time.Hour).UTC().Format("2006-01-02 15:04:05"), cutoff).Error

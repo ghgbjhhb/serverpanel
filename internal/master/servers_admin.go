@@ -106,6 +106,17 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "delete failed; rolled back"})
 		return
 	}
+	// 主库事务已提交；时序库（或单库回退时的同库）单独清理，写失败仅记日志，
+	// 不回滚主库删除：孤儿指标由 janitor 保留期兜底。
+	metricsDB := a.metricsDB()
+	for _, model := range []any{&ServerMetric{}, &NetworkProbeSample{}} {
+		m := model
+		if err := retrySQLiteWrite(func() error {
+			return metricsDB.Where("server_id = ?", id).Delete(m).Error
+		}); err != nil {
+			logHub("delete server metrics cleanup failed for " + id + ": " + err.Error())
+		}
+	}
 	// 内存去抖计数同步清理，避免已删机器的旧计数残留（janitor 每 10 分钟也会兜底）。
 	a.alertStreaks.mu.Lock()
 	for k := range a.alertStreaks.m {

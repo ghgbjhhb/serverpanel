@@ -3,6 +3,7 @@ package master
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -70,7 +71,7 @@ func (a *App) InitTraffic() error {
 		return err
 	}
 	var serverIDs []string
-	if err := a.DB.Model(&ServerMetric{}).Distinct("server_id").Pluck("server_id", &serverIDs).Error; err != nil {
+	if err := a.metricsDB().Model(&ServerMetric{}).Distinct("server_id").Pluck("server_id", &serverIDs).Error; err != nil {
 		return err
 	}
 	for _, sid := range serverIDs {
@@ -84,7 +85,7 @@ func (a *App) InitTraffic() error {
 		var lastID uint
 		for {
 			var rows []ServerMetric
-			q := a.DB.Where("server_id = ?", sid).Order("created_at ASC, id ASC").Limit(trafficBackfillBatch)
+			q := a.metricsDB().Where("server_id = ?", sid).Order("created_at ASC, id ASC").Limit(trafficBackfillBatch)
 			if hasCheckpoint {
 				// Dates are stored in local or UTC offsets. A full 48-hour
 				// safety margin never excludes samples newer than checkpoint.
@@ -291,6 +292,84 @@ func trafficAdd(a, b string) (string, error) {
 	return x.Add(x, y).String(), nil
 }
 
+// clampDayInMonth clamps a day-of-month (1..31) into the given month, so a
+// reset day of 29-31 rolls to the last actual day in shorter months.
+func clampDayInMonth(year int, month time.Month, day int) int {
+	if day < 1 {
+		day = 1
+	}
+	if day > 31 {
+		day = 31
+	}
+	last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	if day > last {
+		return last
+	}
+	return day
+}
+
+// trafficCycleWindow returns the half-open UTC billing window [startDay, endDay).
+// Day 1..31; non-positive or out-of-range values mean the 1st of the month.
+func trafficCycleWindow(now time.Time, resetDay int) (startDay, endDay string) {
+	if resetDay <= 0 || resetDay > 31 {
+		resetDay = 1
+	}
+	now = now.UTC()
+	y, m := now.Year(), now.Month()
+	day := clampDayInMonth(y, m, resetDay)
+	if now.Day() >= day {
+		start := time.Date(y, m, day, 0, 0, 0, 0, time.UTC)
+		next := start.AddDate(0, 1, 0)
+		end := time.Date(next.Year(), next.Month(), clampDayInMonth(next.Year(), next.Month(), resetDay), 0, 0, 0, 0, time.UTC)
+		return start.Format("2006-01-02"), end.Format("2006-01-02")
+	}
+	prev := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	start := time.Date(prev.Year(), prev.Month(), clampDayInMonth(prev.Year(), prev.Month(), resetDay), 0, 0, 0, 0, time.UTC)
+	end := time.Date(y, m, day, 0, 0, 0, 0, time.UTC)
+	return start.Format("2006-01-02"), end.Format("2006-01-02")
+}
+
+// trafficUsedBytes applies the billing mode to RX/TX decimal strings, then adds
+// the manual calibration offset. big.Int avoids uint64 overflow; the offset is
+// rounded to whole bytes like int64(math.Round(offsetGB * 1073741824)).
+func trafficUsedBytes(rxStr, txStr, mode string, offsetGB float64) (uint64, float64, error) {
+	rx, ok := new(big.Int).SetString(rxStr, 10)
+	if !ok || rx.Sign() < 0 {
+		return 0, 0, errors.New("invalid rx total")
+	}
+	tx, ok := new(big.Int).SetString(txStr, 10)
+	if !ok || tx.Sign() < 0 {
+		return 0, 0, errors.New("invalid tx total")
+	}
+	used := new(big.Int)
+	switch mode {
+	case "tx":
+		used.Set(tx)
+	case "max":
+		if rx.Cmp(tx) >= 0 {
+			used.Set(rx)
+		} else {
+			used.Set(tx)
+		}
+	default: // "" / "rx_tx" / unknown: bidirectional
+		used.Add(rx, tx)
+	}
+	if offsetGB > 0 {
+		offset := int64(math.Round(offsetGB * 1073741824))
+		if offset > 0 {
+			used.Add(used, big.NewInt(offset))
+		}
+	}
+	// used 是十进制字符串，可能大于 uint64；数值字段截断到 MaxUint64，
+	// 保证 UsedGB/UsedBytes 与告警比较始终有效（超限场景仍会触发）。
+	maxU64 := new(big.Int).SetUint64(math.MaxUint64)
+	if used.Cmp(maxU64) > 0 {
+		used = maxU64
+	}
+	bytes := used.Uint64()
+	return bytes, float64(bytes) / 1073741824, nil
+}
+
 type TrafficReport struct {
 	ServerID        string       `json:"server_id"`
 	Month           string       `json:"month"`
@@ -372,7 +451,7 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 	now := time.Now().UTC()
 	start := now.Truncate(time.Hour).Add(time.Duration(-(hours - 1)) * time.Hour)
 	var rows []ServerMetric
-	if err := a.DB.Where("server_id = ? AND created_at >= ?", serverID, start.Add(-trafficCoverageGap*2)).
+	if err := a.metricsDB().Where("server_id = ? AND created_at >= ?", serverID, start.Add(-trafficCoverageGap*2)).
 		Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -433,33 +512,68 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 	return report, nil
 }
 
-// TrafficSummary 单机汇总：今日、本月与历史累计，包含限额与预警配置。
+// TrafficSummary 单机汇总：今日、本计费周期、本自然月与历史累计，包含限额与计费配置。
 type TrafficSummary struct {
-	ServerID        string  `json:"server_id"`
-	Day             string  `json:"day"`
-	TodayRX         string  `json:"today_rx_bytes"`
-	TodayTX         string  `json:"today_tx_bytes"`
-	MonthRX         string  `json:"month_rx_bytes"`
-	MonthTX         string  `json:"month_tx_bytes"`
-	TotalRX         string  `json:"total_rx_bytes"`
-	TotalTX         string  `json:"total_tx_bytes"`
-	TrafficLimitGB  float64 `json:"traffic_limit_gb"`
-	TrafficAlertPct int     `json:"traffic_alert_pct"`
+	ServerID          string  `json:"server_id"`
+	Day               string  `json:"day"`
+	TodayRX           string  `json:"today_rx_bytes"`
+	TodayTX           string  `json:"today_tx_bytes"`
+	MonthRX           string  `json:"month_rx_bytes"`
+	MonthTX           string  `json:"month_tx_bytes"`
+	TotalRX           string  `json:"total_rx_bytes"`
+	TotalTX           string  `json:"total_tx_bytes"`
+	TrafficLimitGB    float64 `json:"traffic_limit_gb"`
+	TrafficAlertPct   int     `json:"traffic_alert_pct"`
+	CycleStart        string  `json:"cycle_start"`
+	CycleEnd          string  `json:"cycle_end"`
+	CycleRX           string  `json:"cycle_rx_bytes"`
+	CycleTX           string  `json:"cycle_tx_bytes"`
+	UsedBytes         string  `json:"used_bytes"`
+	UsedGB            float64 `json:"used_gb"`
+	TrafficResetDay   int     `json:"traffic_reset_day"`
+	TrafficBillingMode string `json:"traffic_billing_mode"`
+	TrafficOffsetGB   float64 `json:"traffic_offset_gb"`
 }
 
-// QueryTrafficSummary 聚合 traffic_days 表：包含今日、本月及历史累计，并补充服务器限额属性。
+// QueryTrafficSummary 聚合 traffic_days 表：今日、自然月（兼容旧调用方）、
+// 按每台机器重置日划分的计费周期，以及按各自计费口径/校准偏移计算的当期用量。
 func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
-	today := time.Now().UTC().Format("2006-01-02")
-	month := time.Now().UTC().Format("2006-01")
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	month := now.Format("2006-01")
 	var rows []TrafficDay
 	if err := a.DB.Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	var servers []Server
-	_ = a.DB.Select("id, traffic_limit_gb, traffic_alert_pct").Find(&servers).Error
+	_ = a.DB.Select("id, traffic_limit_gb, traffic_alert_pct, traffic_reset_day, traffic_billing_mode, traffic_offset_gb").Find(&servers).Error
 	limitMap := make(map[string]Server)
 	for _, s := range servers {
 		limitMap[s.ID] = s
+	}
+
+	newSummary := func(sid string) *TrafficSummary {
+		lim := limitMap[sid]
+		alertPct := lim.TrafficAlertPct
+		if alertPct <= 0 {
+			alertPct = 80
+		}
+		resetDay := lim.TrafficResetDay
+		if resetDay <= 0 || resetDay > 31 {
+			resetDay = 1
+		}
+		mode := lim.TrafficBillingMode
+		if mode == "" {
+			mode = "rx_tx"
+		}
+		cycleStart, cycleEnd := trafficCycleWindow(now, resetDay)
+		return &TrafficSummary{
+			ServerID: sid, Day: today,
+			TodayRX: "0", TodayTX: "0", MonthRX: "0", MonthTX: "0", TotalRX: "0", TotalTX: "0",
+			CycleStart: cycleStart, CycleEnd: cycleEnd, CycleRX: "0", CycleTX: "0", UsedBytes: "0",
+			TrafficLimitGB: lim.TrafficLimitGB, TrafficAlertPct: alertPct,
+			TrafficResetDay: resetDay, TrafficBillingMode: mode, TrafficOffsetGB: lim.TrafficOffsetGB,
+		}
 	}
 
 	byID := map[string]*TrafficSummary{}
@@ -468,23 +582,7 @@ func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 		d := &rows[i]
 		s := byID[d.ServerID]
 		if s == nil {
-			lim := limitMap[d.ServerID]
-			alertPct := lim.TrafficAlertPct
-			if alertPct <= 0 {
-				alertPct = 80
-			}
-			s = &TrafficSummary{
-				ServerID:        d.ServerID,
-				Day:             today,
-				TodayRX:         "0",
-				TodayTX:         "0",
-				MonthRX:         "0",
-				MonthTX:         "0",
-				TotalRX:         "0",
-				TotalTX:         "0",
-				TrafficLimitGB:  lim.TrafficLimitGB,
-				TrafficAlertPct: alertPct,
-			}
+			s = newSummary(d.ServerID)
 			byID[d.ServerID] = s
 		}
 		var err error
@@ -504,6 +602,14 @@ func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 				return nil, err
 			}
 		}
+		if d.Day >= s.CycleStart && d.Day < s.CycleEnd {
+			if s.CycleRX, err = trafficAdd(s.CycleRX, d.RX); err != nil {
+				return nil, err
+			}
+			if s.CycleTX, err = trafficAdd(s.CycleTX, d.TX); err != nil {
+				return nil, err
+			}
+		}
 		if s.TotalRX, err = trafficAdd(s.TotalRX, d.RX); err != nil {
 			return nil, err
 		}
@@ -511,56 +617,65 @@ func (a *App) QueryTrafficSummary() ([]TrafficSummary, error) {
 			return nil, err
 		}
 	}
-	for sid, lim := range limitMap {
+	for sid := range limitMap {
 		if byID[sid] == nil {
-			alertPct := lim.TrafficAlertPct
-			if alertPct <= 0 {
-				alertPct = 80
-			}
-			byID[sid] = &TrafficSummary{
-				ServerID:        sid,
-				Day:             today,
-				TodayRX:         "0",
-				TodayTX:         "0",
-				MonthRX:         "0",
-				MonthTX:         "0",
-				TotalRX:         "0",
-				TotalTX:         "0",
-				TrafficLimitGB:  lim.TrafficLimitGB,
-				TrafficAlertPct: alertPct,
-			}
+			byID[sid] = newSummary(sid)
 		}
 	}
 	for _, s := range byID {
+		used, usedGB, err := trafficUsedBytes(s.CycleRX, s.CycleTX, s.TrafficBillingMode, s.TrafficOffsetGB)
+		if err != nil {
+			return nil, err
+		}
+		s.UsedBytes = strconv.FormatUint(used, 10)
+		s.UsedGB = usedGB
 		out = append(out, *s)
 	}
 	return out, nil
 }
 
-// CheckTrafficLimits 巡检已配置限额的服务器月流量，超额触发告警与通道通知。
+// CheckTrafficLimits 巡检已配置限额的服务器在各自计费周期内的用量，超额触发告警与通道通知。
 func (a *App) CheckTrafficLimits() {
-	month := time.Now().UTC().Format("2006-01")
 	var servers []Server
 	if err := a.DB.Where("traffic_limit_gb > 0").Find(&servers).Error; err != nil || len(servers) == 0 {
 		return
 	}
+	now := time.Now().UTC()
 	for _, s := range servers {
-		rep, err := a.QueryTraffic(s.ID, month)
-		if err != nil || rep == nil {
+		invalid := false
+		start, end := trafficCycleWindow(now, s.TrafficResetDay)
+		var days []TrafficDay
+		if err := a.DB.Where("server_id = ? AND day >= ? AND day < ?", s.ID, start, end).Find(&days).Error; err != nil {
 			continue
 		}
-		rxBig, _ := new(big.Int).SetString(rep.RX, 10)
-		txBig, _ := new(big.Int).SetString(rep.TX, 10)
-		if rxBig == nil {
-			rxBig = big.NewInt(0)
+		// 用大整数汇总后交给 trafficUsedBytes；非法数据跳过该机器，避免静默低估。
+		rx, tx := new(big.Int), new(big.Int)
+		for i := range days {
+			drx, okRX := new(big.Int).SetString(days[i].RX, 10)
+			dtx, okTX := new(big.Int).SetString(days[i].TX, 10)
+			if !okRX || !okTX || drx.Sign() < 0 || dtx.Sign() < 0 {
+				invalid = true
+				break
+			}
+			rx.Add(rx, drx)
+			tx.Add(tx, dtx)
 		}
-		if txBig == nil {
-			txBig = big.NewInt(0)
+		if invalid {
+			continue
 		}
-		totalBytes := new(big.Int).Add(rxBig, txBig)
-		bytesFloat := new(big.Float).SetInt(totalBytes)
-		gbFloat := new(big.Float).Quo(bytesFloat, big.NewFloat(1073741824))
-		totalGB, _ := gbFloat.Float64()
+		mode := s.TrafficBillingMode
+		if mode == "" {
+			mode = "rx_tx"
+		}
+		_, totalGB, err := trafficUsedBytes(rx.String(), tx.String(), mode, s.TrafficOffsetGB)
+		if err != nil {
+			continue
+		}
+		modeText := map[string]string{"tx": "仅出站(tx)", "max": "单向较大值(max)"}[mode]
+		if modeText == "" {
+			modeText = "双向(rx_tx)"
+		}
+		detail := fmt.Sprintf("计费周期 %s ~ %s，口径 %s", start, end, modeText)
 
 		pct := s.TrafficAlertPct
 		if pct <= 0 {
@@ -569,10 +684,10 @@ func (a *App) CheckTrafficLimits() {
 		alertGB := s.TrafficLimitGB * float64(pct) / 100.0
 
 		if totalGB >= s.TrafficLimitGB {
-			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量超出限额: %.2fGB ≥ %.2fGB (已超 100%%)", totalGB, s.TrafficLimitGB), totalGB)
+			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量超出限额: %.2fGB ≥ %.2fGB (已超 100%%)；%s", totalGB, s.TrafficLimitGB, detail), totalGB)
 		} else if totalGB >= alertGB {
 			usedPct := int(totalGB / s.TrafficLimitGB * 100)
-			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量达到预警线: %.2fGB ≥ %.2fGB (已用 %d%%)", totalGB, alertGB, usedPct), totalGB)
+			a.fireAlert(s.ID, "traffic", fmt.Sprintf("月流量达到预警线: %.2fGB ≥ %.2fGB (已用 %d%%)；%s", totalGB, alertGB, usedPct, detail), totalGB)
 		} else {
 			a.resolveAlert(s.ID, "traffic")
 		}

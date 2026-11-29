@@ -42,7 +42,7 @@ func (a *App) loadStatusMonitorNetworks(ids []string, from, to time.Time, bucket
 	}
 	seconds := int64(bucketDuration.Seconds())
 	var rows []aggregate
-	if err := a.DB.Model(&NetworkProbeSample{}).
+	if err := a.metricsDB().Model(&NetworkProbeSample{}).
 		Select("server_id, carrier, CAST((CAST(strftime('%s', sampled_at) AS INTEGER) - ?) / ? AS INTEGER) AS bucket_index, SUM(latency_ms * received) / NULLIF(SUM(received), 0) AS latency_ms, COUNT(*) AS samples, COALESCE(SUM(sent), 0) AS sent, COALESCE(SUM(received), 0) AS received, SUM(CASE WHEN error <> '' THEN 1 ELSE 0 END) AS errors", from.Unix(), seconds).
 		Where("server_id IN ? AND sampled_at >= ? AND sampled_at <= ?", ids, from, to).
 		Group("server_id, carrier, bucket_index").Scan(&rows).Error; err != nil {
@@ -101,7 +101,7 @@ func (a *App) loadStatusMonitorNetworks(ids []string, from, to time.Time, bucket
 		SampledAt sql.NullString
 	}
 	var latestRows []latest
-	if err := a.DB.Raw(`SELECT p.server_id, p.carrier, p.target, p.sent, p.received, p.latency_ms, p.error, p.sampled_at
+	if err := a.metricsDB().Raw(`SELECT p.server_id, p.carrier, p.target, p.sent, p.received, p.latency_ms, p.error, p.sampled_at
 FROM network_probe_samples AS p
 JOIN (
   SELECT server_id, carrier, MAX(sampled_at) AS sampled_at

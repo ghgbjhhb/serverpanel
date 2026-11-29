@@ -166,16 +166,23 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="本月流量 / 限额预警" min-width="210" prop="monthTotal" sortable>
+        <el-table-column label="当期已用 / 限额预警" min-width="210" prop="monthTotal" sortable>
           <template #default="{ row }">
             <div class="cap-cell">
               <div class="cap-meta">
-                <span class="cap-used font-bold mono text-ink">{{ fmtBytes(row.monthTotal) }}</span>
+                <span class="cap-used font-bold mono text-ink" :title="`周期原始用量(双向) ${fmtBytes(row.monthTotal)}`">
+                  {{ capUsedGB(row).toFixed(2) }} GB
+                </span>
                 <span v-if="row.trafficLimitGB > 0" class="cap-limit muted mono">/ {{ row.trafficLimitGB }} GB</span>
                 <span v-else class="cap-limit muted font-xs">/ 不限额</span>
                 <el-button link type="primary" size="small" style="margin-left: auto;" @click="openCapDialog(row)">
                   {{ row.trafficLimitGB > 0 ? '调整' : '设置' }}
                 </el-button>
+              </div>
+              <div v-if="row.billingMode !== 'rx_tx' || row.resetDay !== 1 || row.offsetGB > 0" class="cap-sub font-xs muted">
+                <span :title="`计费口径：${billingModeLabel(row.billingMode)}`">{{ billingModeLabel(row.billingMode) }}</span>
+                <span v-if="row.resetDay !== 1">· {{ resetDayLabel(row.resetDay) }}</span>
+                <span v-if="row.offsetGB > 0">· 校准 +{{ row.offsetGB }}GB</span>
               </div>
               <div v-if="row.trafficLimitGB > 0" class="cap-progress-wrap">
                 <el-progress
@@ -538,12 +545,12 @@
   <!-- 设置月流量限额与预警弹窗 -->
   <el-dialog
     v-model="capDialogShow"
-    :title="`配置月流量限额与预警保护 - ${targetCapRow?.name || targetCapRow?.id || ''}`"
-    width="500px"
+    :title="`配置账单周期与流量预警 - ${targetCapRow?.name || targetCapRow?.id || ''}`"
+    width="560px"
     class="cap-dialog"
   >
     <el-form label-position="top">
-      <el-form-item label="月度总流量限额 (GB)">
+      <el-form-item label="流量限额 (GB)">
         <el-input-number
           v-model="targetCapForm.limitGB"
           :min="0"
@@ -553,7 +560,7 @@
           style="width: 100%;"
         />
         <div class="muted font-xs" style="margin-top: 4px;">
-          设为 0 表示不限制；大于 0 时启用月度限额保护（计算当月 RX + TX 总吞吐）。
+          设为 0 表示不限制；大于 0 时启用限额保护（按下方计费口径统计当前账单周期已用）。
         </div>
       </el-form-item>
 
@@ -567,14 +574,66 @@
           :disabled="targetCapForm.limitGB <= 0"
         />
         <div class="muted font-xs" style="margin-top: 4px;">
-          当本月流量消耗达到限额的 {{ targetCapForm.alertPct }}% 时，自动触发系统告警并通过 Telegram/Bark/飞书/企微推送预警消息。达到 100% 触发严重告警。
+          当本期已用达到限额的 {{ targetCapForm.alertPct }}% 时，自动触发系统告警并通过 Telegram/Bark/飞书/企微推送预警消息。达到 100% 触发严重告警。
+        </div>
+      </el-form-item>
+
+      <el-form-item label="月流量重置日">
+        <el-input-number
+          v-model="targetCapForm.resetDay"
+          :min="1"
+          :max="31"
+          :step="1"
+          controls-position="right"
+          style="width: 100%;"
+        />
+        <div class="muted font-xs" style="margin-top: 4px;">
+          每月哪一天开启新账期（1–31，默认每月 1 日）。按 UTC 日历计算，遇短月自动月底对齐。
+        </div>
+      </el-form-item>
+
+      <el-form-item label="计费口径">
+        <el-select v-model="targetCapForm.billingMode" style="width: 100%;">
+          <el-option label="双向 (RX + TX)" value="rx_tx" />
+          <el-option label="仅出站 (TX)" value="tx" />
+          <el-option label="取 RX 与 TX 较大值" value="max" />
+        </el-select>
+        <div class="muted font-xs" style="margin-top: 4px;">
+          决定当期已用与限额进度按哪种口径统计；商家按单向计费时可改为「仅出站」或「取最大」。
+        </div>
+      </el-form-item>
+
+      <el-form-item label="校准已用偏移 (GB)">
+        <el-input-number
+          v-model="targetCapForm.offsetGB"
+          :min="0"
+          :step="0.1"
+          :precision="2"
+          controls-position="right"
+          style="width: 100%;"
+        />
+        <div class="muted font-xs" style="margin-top: 4px;">
+          在面板已用基础上额外叠加的 GB（≥ 0）。半途接入面板时可用下方工具与商家后台对齐。
+        </div>
+        <div class="cap-offset-tool">
+          <el-input
+            v-model="merchantUsedInput"
+            type="number"
+            :min="0"
+            :step="0.1"
+            placeholder="商家后台当前已用 (GB)"
+            size="small"
+            style="width: 190px;"
+          />
+          <el-button size="small" @click="calcMerchantOffset">计算偏移</el-button>
+          <span class="muted font-xs">按 max(0, 商家已用 − 面板当期已用) 自动填入</span>
         </div>
       </el-form-item>
     </el-form>
 
     <template #footer>
       <el-button @click="capDialogShow = false">取消</el-button>
-      <el-button type="primary" :loading="savingCap" @click="saveCapLimit">保存限额设置</el-button>
+      <el-button type="primary" :loading="savingCap" @click="saveCapLimit">保存配置</el-button>
     </template>
   </el-dialog>
 </template>
@@ -647,6 +706,16 @@ interface TrafficSummaryItem {
   today_tx_bytes: string;
   month_rx_bytes?: string;
   month_tx_bytes?: string;
+  // 新后端：按账单周期裁剪后的真实用量与周期信息（老接口无此字段，按 RX+TX 回退）。
+  cycle_start?: string;
+  cycle_end?: string;
+  cycle_rx_bytes?: string;
+  cycle_tx_bytes?: string;
+  used_bytes?: string;
+  used_gb?: number;
+  traffic_reset_day?: number;
+  traffic_billing_mode?: string;
+  traffic_offset_gb?: number;
   total_rx_bytes: string;
   total_tx_bytes: string;
   traffic_limit_gb?: number;
@@ -660,7 +729,7 @@ interface TrafficSummaryResponse {
 }
 
 const route = useRoute();
-const { servers } = useServers();
+const { servers, refresh: refreshServers } = useServers();
 
 // 模式：overview (全网总览) vs detail (单机深度分析)
 const initialSid = String(route.params.id || route.query.server_id || "");
@@ -704,9 +773,18 @@ const overviewServers = computed(() => {
     const todayTotal = todayRx + todayTx;
     const monthRx = Number(sum?.month_rx_bytes || 0);
     const monthTx = Number(sum?.month_tx_bytes || 0);
-    const monthTotal = monthRx + monthTx;
-    const trafficLimitGB = sum?.traffic_limit_gb ?? (s as any).traffic_limit_gb ?? 0;
-    const trafficAlertPct = sum?.traffic_alert_pct || (s as any).traffic_alert_pct || 80;
+    // 优先使用后端按账单周期裁剪后的真实用量；老接口回退为月 RX+TX。
+    const cycleRx = Number(sum?.cycle_rx_bytes ?? sum?.month_rx_bytes ?? 0);
+    const cycleTx = Number(sum?.cycle_tx_bytes ?? sum?.month_tx_bytes ?? 0);
+    const monthTotal = Number(sum?.used_bytes ?? (cycleRx + cycleTx));
+    const trafficLimitGB = sum?.traffic_limit_gb ?? s.traffic_limit_gb ?? 0;
+    const trafficAlertPct = sum?.traffic_alert_pct || s.traffic_alert_pct || 80;
+    const billingMode = sum?.traffic_billing_mode ?? s.traffic_billing_mode ?? "rx_tx";
+    const resetDay = sum?.traffic_reset_day ?? s.traffic_reset_day ?? 1;
+    const offsetGB = sum?.traffic_offset_gb ?? s.traffic_offset_gb ?? 0;
+    // 计费口径 + 校准偏移：主数字展示的当期已用（与限额进度一致）。
+    const billedBytes = billingMode === "tx" ? cycleTx : billingMode === "max" ? Math.max(cycleRx, cycleTx) : cycleRx + cycleTx;
+    const billedUsedGB = Math.max(0, billedBytes / (1024 ** 3) + Number(offsetGB || 0));
     const allTimeTotal = Number(sum?.total_rx_bytes || 0) + Number(sum?.total_tx_bytes || 0);
     return {
       id: s.id,
@@ -720,7 +798,13 @@ const overviewServers = computed(() => {
       todayTotal,
       monthRx,
       monthTx,
+      cycleRx,
+      cycleTx,
       monthTotal,
+      billedUsedGB,
+      billingMode,
+      resetDay,
+      offsetGB,
       trafficLimitGB,
       trafficAlertPct,
       allTimeTotal,
@@ -729,10 +813,31 @@ const overviewServers = computed(() => {
   });
 });
 
-function calcCapPercent(row: any): number {
+function capUsedGB(row: any): number {
+  return Number(row.billedUsedGB ?? 0);
+}
+
+function capPercent(row: any): number {
   if (!row.trafficLimitGB || row.trafficLimitGB <= 0) return 0;
-  const limitBytes = row.trafficLimitGB * 1024 * 1024 * 1024;
-  return Math.min(100, (row.monthTotal / limitBytes) * 100);
+  return Math.min(100, (capUsedGB(row) / row.trafficLimitGB) * 100);
+}
+
+function calcCapPercent(row: any): number {
+  return capPercent(row);
+}
+
+const BILLING_MODE_LABELS: Record<string, string> = {
+  rx_tx: "双向",
+  tx: "仅出站",
+  max: "取最大"
+};
+
+function billingModeLabel(mode: string): string {
+  return BILLING_MODE_LABELS[mode] || "双向";
+}
+
+function resetDayLabel(day: number): string {
+  return `每月${day}日`;
 }
 
 function calcCapStatus(row: any): "" | "success" | "warning" | "exception" {
@@ -755,15 +860,31 @@ const alertServersCount = computed(() => overviewServers.value.filter(s => s.tra
 const capDialogShow = ref(false);
 const savingCap = ref(false);
 const targetCapRow = ref<any>(null);
-const targetCapForm = ref({ limitGB: 0, alertPct: 80 });
+const targetCapForm = ref({ limitGB: 0, alertPct: 80, resetDay: 1, billingMode: "rx_tx", offsetGB: 0 });
+const merchantUsedInput = ref("");
 
 function openCapDialog(row: any) {
   targetCapRow.value = row;
   targetCapForm.value = {
     limitGB: row.trafficLimitGB || 0,
-    alertPct: row.trafficAlertPct || 80
+    alertPct: row.trafficAlertPct || 80,
+    resetDay: Number(row.resetDay ?? 1),
+    billingMode: row.billingMode || "rx_tx",
+    offsetGB: Number(row.offsetGB ?? 0)
   };
+  merchantUsedInput.value = "";
   capDialogShow.value = true;
+}
+
+// 半途接入面板：按商家后台当前已用与面板当期已用的差值反推校准偏移。
+function calcMerchantOffset() {
+  const merchantUsedGB = Number(merchantUsedInput.value);
+  if (!Number.isFinite(merchantUsedGB) || merchantUsedGB < 0) {
+    ElMessage.warning("请输入有效的商家后台已用 GB");
+    return;
+  }
+  const rawPanelCycleGB = Number(targetCapRow.value?.billedUsedGB ?? 0);
+  targetCapForm.value.offsetGB = Number(Math.max(0, merchantUsedGB - rawPanelCycleGB).toFixed(2));
 }
 
 async function saveCapLimit() {
@@ -772,13 +893,18 @@ async function saveCapLimit() {
   try {
     await api.patch(`/servers/${targetCapRow.value.id}`, {
       traffic_limit_gb: targetCapForm.value.limitGB,
-      traffic_alert_pct: targetCapForm.value.alertPct
+      traffic_alert_pct: targetCapForm.value.alertPct,
+      traffic_reset_day: targetCapForm.value.resetDay,
+      traffic_billing_mode: targetCapForm.value.billingMode,
+      traffic_offset_gb: targetCapForm.value.offsetGB
     });
-    ElMessage.success("流量限额与预警配置已保存");
+    ElMessage.success("账单周期与流量预警配置已保存");
     capDialogShow.value = false;
+    // 立即同步 useServers 共享缓存，避免其它页面仍展示旧配置。
+    await refreshServers(true);
     await loadOverview();
   } catch (e) {
-    ElMessage.error(errMsg(e, "保存流量限额失败"));
+    ElMessage.error(errMsg(e, "保存流量配置失败"));
   } finally {
     savingCap.value = false;
   }
@@ -1497,6 +1623,19 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.cap-sub {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  opacity: 0.85;
+}
+.cap-offset-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
 }
 .cap-pct-row {
   display: flex;

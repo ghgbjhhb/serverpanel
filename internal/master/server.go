@@ -29,7 +29,10 @@ func (c *atomicCounter) Load() int64 { return c.n.Load() }
 type App struct {
 	Cfg Config
 	DB  *gorm.DB
-	Hub *Hub
+	// MetricsDB 独立时序库（server_metrics + network_probe_samples）。
+	// 为 nil 时所有时序读写回退到 DB，保持既有单库单测 100% 兼容。
+	MetricsDB *gorm.DB
+	Hub       *Hub
 	// limiters 登录/IP/API 三级限流。
 	limiters *limiters
 	// settingsCache 阈值设置缓存：metricsLoop 每条指标都要读阈值，
@@ -73,19 +76,38 @@ var metricsWriteFail atomicCounter
 var networkProbeDropped atomicCounter
 var networkProbeWriteFail atomicCounter
 
+// metricsDB 返回时序库句柄。单库部署/老单测只传 DB 时自动回退到主库。
+func (a *App) metricsDB() *gorm.DB {
+	if a != nil && a.MetricsDB != nil {
+		return a.MetricsDB
+	}
+	if a == nil {
+		return nil
+	}
+	return a.DB
+}
+
 func NewApp(cfg Config, db *gorm.DB) *App {
-	migrateLegacyRules(db)
-	app := &App{Cfg: cfg, DB: db, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState), migrationAgentActive: make(map[string]bool)}
-	app.limiters = newLimiters(cfg)
-	app.ensureSettings()
-	app.recoverTaskIndex()
-	// InitTraffic 的回填可能扫数万行，不能阻塞到监听器启动之前；
-	// 改后台 goroutine，错误仅记录（由下一次重启/增量刷新继续）。
+	app := NewAppWithMetrics(cfg, db, nil)
+	app.StartMetricsLoop()
+	// 老单库行为：InitTraffic 仍在构造后后台回填，保持既有测试兼容。
 	go func() {
 		if err := app.InitTraffic(); err != nil {
 			logHub("traffic init: " + err.Error())
 		}
 	}()
+	return app
+}
+
+// NewAppWithMetrics 双库入口：main.go 用它构造。
+// InitTraffic 与 metricsLoop 故意不在此启动——调用方必须在
+// MigrateMetricsToDedicatedDB 之后再显式启动，避免迁移期间新写入污染目标库。
+func NewAppWithMetrics(cfg Config, db *gorm.DB, metricsDB *gorm.DB) *App {
+	migrateLegacyRules(db)
+	app := &App{Cfg: cfg, DB: db, MetricsDB: metricsDB, Hub: NewHub(), mcpSessions: make(map[string]mcpSession), mcpSSEStreams: make(map[string]chan []byte), mcpTransfers: make(map[string]*mcpTransferState), migrationAgentActive: make(map[string]bool)}
+	app.limiters = newLimiters(cfg)
+	app.ensureSettings()
+	app.recoverTaskIndex()
 	app.Hub.ConfigurePending(cfg.PendingMax, cfg.PendingTTL, cfg.PendingReap)
 	q := cfg.MetricsQueue
 	if q <= 0 {
@@ -96,9 +118,11 @@ func NewApp(cfg Config, db *gorm.DB) *App {
 	app.upgradeThrottle = newUpgradeThrottler(autoUpgradeInterval)
 	app.loadStreaks()
 	app.cleanOrphanAlerts()
-	go app.metricsLoop()
 	return app
 }
+
+// StartMetricsLoop 启动指标/探针落库 worker。双库模式下必须在迁移完成后调用。
+func (a *App) StartMetricsLoop() { go a.metricsLoop() }
 
 // metricsMaxRaw/metricsMaxMapEntries 限制一帧指标负载：下游 last_metrics 直接
 // 按原文入库，未界的 4MB 帧会被磁盘逐秒累积；Map 无界会膨胀 alert 去抖缓存。
@@ -131,8 +155,7 @@ func (a *App) enqueueMetrics(job metricsJob) {
 }
 
 // metricsLoop 后台串行落库 + 告警评估。
-// 落库两写（明细 + 快照）包进单事务：SQLite 下两次 commit 合一次 fsync。
-// 每 30s 顺带把去抖计数脏项落库（重启不去抖窗口）。
+// 指标明细写时序库、快照写主库，各自重试；每 30s 顺带把去抖计数脏项落库。
 func (a *App) metricsLoop() {
 	flush := time.NewTicker(30 * time.Second)
 	defer flush.Stop()
@@ -204,7 +227,7 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 		return
 	}
 	err := retrySQLiteWrite(func() error {
-		return a.DB.Clauses(clause.OnConflict{
+		return a.metricsDB().Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "server_id"}, {Name: "carrier"}, {Name: "sampled_at"}},
 			DoNothing: true,
 		}).Create(&samples).Error
@@ -217,29 +240,34 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 
 func (a *App) processMetricsJob(job metricsJob) {
 	a.Hub.SetLive(job.serverID, job.raw)
-	err := retrySQLiteWrite(func() error {
-		return a.DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&ServerMetric{
-				ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
-				MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
-				NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
-				DiskRead: job.m.DiskTotalRead, DiskWrite: job.m.DiskTotalWrite,
-				Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
-				CreatedAt: job.at,
-			}).Error; err != nil {
-				return err
-			}
-			return tx.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
-		})
+	// 两步独立写：明细进时序库，快照更新主库 Server.last_metrics。
+	// 不再跨库包一个事务（跨 sqlite 文件事务无法保证且易锁）。
+	metricErr := retrySQLiteWrite(func() error {
+		return a.metricsDB().Create(&ServerMetric{
+			ServerID: job.serverID, CPUUsage: job.m.CPUUsage,
+			MemoryUsage: memUsageOf(job.m), DiskUsage: diskUsageOf(job.m),
+			NetworkRx: job.m.NetTotalRx, NetworkTx: job.m.NetTotalTx,
+			DiskRead: job.m.DiskTotalRead, DiskWrite: job.m.DiskTotalWrite,
+			Load1: job.m.Load1, Load5: job.m.Load5, Load15: job.m.Load15,
+			CreatedAt: job.at,
+		}).Error
 	})
-	if err != nil {
+	if metricErr != nil {
 		metricsWriteFail.Add(1)
-		logHub("metric persist fail: " + err.Error())
+		logHub("metric persist fail: " + metricErr.Error())
 		// Never advance a traffic checkpoint for a sample absent from the
 		// metric history. The next successful sample / restart backfill can
 		// still reconcile the unprocessed interval conservatively.
-	} else if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
-		logHub("traffic record failed: " + err.Error())
+	} else {
+		if err := retrySQLiteWrite(func() error {
+			return a.DB.Model(&Server{}).Where("id = ?", job.serverID).Update("last_metrics", string(job.raw)).Error
+		}); err != nil {
+			// 明细已落库：快照写失败只记日志，不影响 RecordTraffic 与告警判定。
+			logHub("last_metrics snapshot update failed: " + err.Error())
+		}
+		if err := a.RecordTraffic(job.serverID, job.m.NetTotalRx, job.m.NetTotalTx, job.at); err != nil {
+			logHub("traffic record failed: " + err.Error())
+		}
 	}
 	a.evalMetricsAlerts(job.serverID, job.m)
 }
@@ -295,6 +323,7 @@ func (a *App) Router() *gin.Engine {
 	authed.GET("/assets", a.handleAssetList)
 	authed.PUT("/assets/:id", a.handleAssetSave)
 	authed.DELETE("/assets/:id", a.handleAssetDelete)
+	authed.POST("/assets/:id/renew", a.handleAssetRenew)
 	authed.GET("/tasks", a.handleTaskList)
 	authed.GET("/tasks/:id", a.handleTaskDetail)
 	authed.GET("/automation", a.handleAutomationList)

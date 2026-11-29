@@ -30,10 +30,14 @@ export default defineConfig({
       output: {
         // element 不再强制单包：按需引入后各组件随页面分包，
         // 首屏只加载用到的 el-button/el-table 等，不再背 900KB 全量。
-        manualChunks: {
-          vue: ['vue', 'vue-router'],
-          charts: ['echarts'],
-          term: ['@xterm/xterm', '@xterm/addon-fit']
+        // 按模块 id 归类（而非按包名数组匹配），保证 echarts/core、echarts/charts
+        // 与底层 zrender 都稳定落入同一个可缓存的 charts 异步 chunk，不打进入口。
+        manualChunks(id: string) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) return "charts";
+          if (id.includes("node_modules/vue/") || id.includes("node_modules/vue-router/") || id.includes("node_modules/@vue/")) return "vue";
+          if (id.includes("node_modules/@xterm/")) return "term";
+          return undefined;
         },
         chunkFileNames: "assets/[name]-[hash].js",
         entryFileNames: "assets/[name]-[hash].js",

@@ -1,8 +1,14 @@
 package master
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestAssetRenewalLifecycle(t *testing.T) {
@@ -40,6 +46,106 @@ func TestAssetRenewalLifecycle(t *testing.T) {
 	asset.RenewalDate = "2026-02-30"
 	if validateAsset(&asset) == nil {
 		t.Fatal("invalid date accepted")
+	}
+}
+
+func TestAddCalendarMonthsClampsMonthEnd(t *testing.T) {
+	for _, tc := range []struct{ from, want string }{
+		{"2026-01-31", "2026-02-28"},
+		{"2024-01-31", "2024-02-29"},
+	} {
+		base, err := time.Parse("2006-01-02", tc.from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := addCalendarMonths(base, 1).Format("2006-01-02"); got != tc.want {
+			t.Errorf("%s + 1 month = %s, want %s", tc.from, got, tc.want)
+		}
+	}
+}
+
+func TestHandleAssetRenewDefaultsToCycleAndResolvesAlert(t *testing.T) {
+	app := testApp(t)
+	gin.SetMode(gin.TestMode)
+	// 到期日落在提醒窗口内，先触发一条 renewal 告警。
+	asset := VPSAsset{ServerID: "renew-node", Provider: "VPS", Currency: "USD", Price: 10, CycleMonths: 3, RenewalDate: "2026-12-02", ReminderDays: 7}
+	if err := validateAsset(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.DB.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	app.CheckAssetRenewals(time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC))
+	var events []AlertEvent
+	if err := app.DB.Where("server_id = ? AND kind = ?", "renew-node", "renewal").Find(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Status != "firing" {
+		t.Fatalf("expected a firing renewal alert, got %+v", events)
+	}
+
+	renew := func(body []byte, status int) VPSAsset {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/assets/renew-node/renew", bytes.NewReader(body))
+		c.Params = gin.Params{{Key: "id", Value: "renew-node"}}
+		app.handleAssetRenew(c)
+		if w.Code != status {
+			t.Fatalf("renew status=%d want %d body=%s", w.Code, status, w.Body.String())
+		}
+		var out VPSAsset
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 不传 body：默认按 CycleMonths=3 顺延。
+	out := renew(nil, 200)
+	if out.RenewalDate != "2027-03-02" {
+		t.Fatalf("unexpected renewal date: %q", out.RenewalDate)
+	}
+	if out.UpdatedAt.IsZero() {
+		t.Fatal("updated_at was not set")
+	}
+	var stored VPSAsset
+	if err := app.DB.First(&stored, "server_id = ?", "renew-node").Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.RenewalDate != "2027-03-02" || stored.UpdatedAt.IsZero() {
+		t.Fatalf("asset was not persisted: %+v", stored)
+	}
+	var after AlertEvent
+	if err := app.DB.First(&after, "id = ?", events[0].ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != "resolved" {
+		t.Fatal("old renewal alert was not resolved after renewing")
+	}
+
+	// 显式指定月数：同样按日历月末钳位。
+	out = renew([]byte(`{"months":1}`), 200)
+	if out.RenewalDate != "2027-04-02" {
+		t.Fatalf("explicit months ignored: %q", out.RenewalDate)
+	}
+	// 非法月数必须拒绝，且不能改动数据。
+	renew([]byte(`{"months":2}`), 400)
+	if err := app.DB.First(&stored, "server_id = ?", "renew-node").Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.RenewalDate != "2027-04-02" {
+		t.Fatalf("invalid request changed the asset: %+v", stored)
+	}
+
+	// 不存在的资产返回 404。
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/assets/missing/renew", nil)
+	c.Params = gin.Params{{Key: "id", Value: "missing"}}
+	app.handleAssetRenew(c)
+	if w.Code != 404 {
+		t.Fatalf("missing asset status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 

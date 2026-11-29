@@ -89,7 +89,7 @@ func (a *App) handleStatusMonitor(c *gin.Context) {
 		FirstAt  sql.NullString
 		LastAt   sql.NullString
 	}
-	if err := a.DB.Model(&ServerMetric{}).
+	if err := a.metricsDB().Model(&ServerMetric{}).
 		Select("server_id, MIN(CASE WHEN created_at >= ? THEN created_at END) AS first_at, MAX(created_at) AS last_at", from).
 		Where("server_id IN ? AND created_at >= ? AND created_at <= ?", ids, from.Add(-7*24*time.Hour), to).
 		Group("server_id").Scan(&firstMetrics).Error; err != nil {

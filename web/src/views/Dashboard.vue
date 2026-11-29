@@ -426,7 +426,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import {
@@ -590,7 +590,59 @@ function probeTooltip(name: string, p?: ProbeSummary): string {
   return `${name}: 延时 ${p.latency_ms}ms, 丢包率 ${p.loss_percent}%`;
 }
 
+// ==================== 账单周期用量共享缓存 ====================
+// 首页配额条优先使用 /traffic/summary 的真实周期 used_bytes，避免网卡累计计数器
+// 在重启清零/未按周期裁剪时与 /traffic 页面显示不一致。无汇总时回退到 net_total。
+interface TrafficSummaryUsage {
+  server_id: string;
+  used_bytes?: string;
+  cycle_rx_bytes?: string;
+  cycle_tx_bytes?: string;
+  month_rx_bytes?: string;
+  month_tx_bytes?: string;
+  traffic_billing_mode?: string;
+  traffic_offset_gb?: number;
+}
+
+const sharedTrafficUsedGB = ref<Record<string, number>>({});
+let trafficSummaryLoading = false;
+
+async function loadSharedTrafficSummary() {
+  if (document.hidden || trafficSummaryLoading) return;
+  // 没有配置流量限额的服务器时不发请求，避免请求风暴。
+  if (!servers.value.some(s => (s.traffic_limit_gb ?? 0) > 0)) return;
+  trafficSummaryLoading = true;
+  try {
+    const { data } = await api.get<{ items?: TrafficSummaryUsage[] }>("/traffic/summary", { timeout: 15000 });
+    const modeOf = (s: Srv, item?: TrafficSummaryUsage) => item?.traffic_billing_mode ?? s.traffic_billing_mode ?? "rx_tx";
+    const offsetOf = (s: Srv, item?: TrafficSummaryUsage) => Number(item?.traffic_offset_gb ?? s.traffic_offset_gb ?? 0);
+    const next: Record<string, number> = {};
+    for (const s of servers.value) {
+      const item = (data.items || []).find(i => i.server_id === s.id);
+      if (!item) continue;
+      const rx = Number(item.cycle_rx_bytes ?? item.month_rx_bytes ?? 0);
+      const tx = Number(item.cycle_tx_bytes ?? item.month_tx_bytes ?? 0);
+      const rawBytes = Number(item.used_bytes ?? (rx + tx));
+      const mode = modeOf(s, item);
+      const billedBytes = mode === "tx" ? tx : mode === "max" ? Math.max(rx, tx) : rawBytes;
+      next[s.id] = Math.max(0, billedBytes / (1024 ** 3) + offsetOf(s, item));
+    }
+    sharedTrafficUsedGB.value = next;
+  } catch {
+    // 保留上次成功的汇总数据；失败时各卡片自然回退到 net_total。
+  } finally {
+    trafficSummaryLoading = false;
+  }
+}
+
+function trafficUsedGB(s: Srv): number | null {
+  const v = sharedTrafficUsedGB.value[s.id];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
 function fmtTrafficUsed(s: Srv): string {
+  const used = trafficUsedGB(s);
+  if (used !== null) return used.toFixed(1);
   const bytes = (s.last_metrics?.net_total_rx ?? 0) + (s.last_metrics?.net_total_tx ?? 0);
   const gb = bytes / (1024 * 1024 * 1024);
   return gb.toFixed(1);
@@ -598,8 +650,8 @@ function fmtTrafficUsed(s: Srv): string {
 
 function trafficPct(s: Srv): number {
   if (!s.traffic_limit_gb || s.traffic_limit_gb <= 0) return 0;
-  const bytes = (s.last_metrics?.net_total_rx ?? 0) + (s.last_metrics?.net_total_tx ?? 0);
-  const gb = bytes / (1024 * 1024 * 1024);
+  const used = trafficUsedGB(s);
+  const gb = used !== null ? used : ((s.last_metrics?.net_total_rx ?? 0) + (s.last_metrics?.net_total_tx ?? 0)) / (1024 * 1024 * 1024);
   return Math.min(100, Math.round((gb / s.traffic_limit_gb) * 100));
 }
 
@@ -766,12 +818,18 @@ async function loadSide() {
         } catch {
           // Keep last known snapshot freshness, rather than flickering to "—".
         }
-      })()
+      })(),
+      loadSharedTrafficSummary()
     ]);
   } finally {
     sideLoading = false;
   }
 }
+
+// 服务器列表就绪后立刻补一次周期用量，避免首屏 30s 空窗。
+watch(servers, (list) => {
+  if (list.length) void loadSharedTrafficSummary();
+});
 
 // 页面可见时立即补一次侧栏数据，间隔轮询由 usePolling 统一管理（含可见性暂停与卸载清理）。
 usePolling(loadSide, 30000);
