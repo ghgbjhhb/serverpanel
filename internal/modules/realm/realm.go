@@ -5,6 +5,7 @@ package realm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/example/server-panel/internal/modules"
+	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -73,10 +75,17 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g.POST("/import", m.importRules)
 	g.GET("/status-script", m.statusScript)
 	g.POST("/service-action", m.serviceAction)
+	g.POST("/test", m.testDial)
 }
 
 // Sender 由 Master 注入下发通道。
 var Sender func(serverID string, rules []Rule) error
+
+// Dialer 由 Master 注入受控拨测通道：从目标 Agent 发起 TCP 连通性探测。
+// 返回 ErrDialerUnsupported 表示该 Agent 不支持 net_dial.v1。
+var Dialer func(serverID, address string) (*proto.NetDialResult, error)
+
+var ErrDialerUnsupported = errors.New("agent does not support net_dial.v1")
 
 func (m *Module) list(c *gin.Context) {
 	var rules []Rule
@@ -354,6 +363,51 @@ func (m *Module) serviceAction(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"script": script})
+}
+
+// testDial 从目标 Agent 对"该服务器已入库规则的 remote_addr"发起一次性 TCP 拨测。
+// 地址绝不取请求体：rule_id 只用于在 DB 中查已存在的规则，杜绝 SSRF。
+func (m *Module) testDial(c *gin.Context) {
+	serverID := c.Param("id")
+	if !modules.RequireServerCapability(c, serverID, "realm.linux.v1") {
+		return
+	}
+	var in struct {
+		RuleID uint `json:"rule_id"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || in.RuleID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "rule_id required"})
+		return
+	}
+	var rule Rule
+	if err := m.db.Where("id = ? AND server_id = ?", in.RuleID, serverID).First(&rule).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "rule not found on this server"})
+		return
+	}
+	if err := checkAddr(rule.RemoteAddr); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "stored remote_addr is invalid"})
+		return
+	}
+	if Dialer == nil {
+		c.JSON(http.StatusOK, gin.H{"supported": false, "error": ErrDialerUnsupported.Error()})
+		return
+	}
+	result, err := Dialer(serverID, rule.RemoteAddr)
+	if errors.Is(err, ErrDialerUnsupported) {
+		c.JSON(http.StatusOK, gin.H{"supported": false, "error": ErrDialerUnsupported.Error()})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"supported": true, "address": rule.RemoteAddr, "ok": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"supported": true,
+		"address":   rule.RemoteAddr,
+		"ok":        result.OK,
+		"latency_ms": result.LatencyMS,
+		"error":     result.Error,
+	})
 }
 
 const realmStatusScript = `#!/bin/sh

@@ -324,7 +324,17 @@ func fileOpReplace(raw, raw2 string) proto.FileOpResultPayload {
 	return proto.FileOpResultPayload{Status: "ok", Size: st.Size()}
 }
 
+// buildSortedDirEntries 把目录项排序并转成 FileEntry。
+// 历史签名（两参数）保留为包装，供既有调用点（project_files.go / 单测）兼容；
+// dir 为空时不做 Readlink，软链接标记依赖 Mode 但仍可识别。
 func buildSortedDirEntries(items []os.DirEntry, includeStat bool) ([]proto.FileEntry, bool) {
+	return buildSortedDirEntriesIn(items, "", includeStat)
+}
+
+// buildSortedDirEntriesIn 增加 dir 参数：对软链接条目设置 IsSymlink 并读取
+// LinkTarget（安全截断到 512 字节）。软链接即使指向目录也保持 IsSymlink=true，
+// 便于前端与普通目录区分；entry.Dir 仍沿用 item.IsDir() 的语义。
+func buildSortedDirEntriesIn(items []os.DirEntry, dir string, includeStat bool) ([]proto.FileEntry, bool) {
 	sort.Slice(items, func(i, j int) bool {
 		di, dj := items[i].IsDir(), items[j].IsDir()
 		if di != dj {
@@ -350,9 +360,26 @@ func buildSortedDirEntries(items []os.DirEntry, includeStat bool) ([]proto.FileE
 		} else {
 			entry.Mode = item.Type().String()
 		}
+		if item.Type()&os.ModeSymlink != 0 {
+			entry.IsSymlink = true
+			if dir != "" {
+				if target, err := os.Readlink(filepath.Join(dir, item.Name())); err == nil {
+					entry.LinkTarget = truncateLinkTarget(target)
+				}
+			}
+		}
 		entries = append(entries, entry)
 	}
 	return entries, truncated
+}
+
+// truncateLinkTarget 按字节安全截断软链接目标，避免超长路径放大 WS 包。
+func truncateLinkTarget(s string) string {
+	const max = 512
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
 }
 
 func fileOpList(raw string) proto.FileOpResultPayload {
@@ -371,7 +398,7 @@ func fileOpList(raw string) proto.FileOpResultPayload {
 	if err != nil {
 		return fileFail("readdir failed: " + err.Error())
 	}
-	entries, truncated := buildSortedDirEntries(dirents, true)
+	entries, truncated := buildSortedDirEntriesIn(dirents, path, true)
 	return proto.FileOpResultPayload{Status: "ok", Entries: entries, Truncated: truncated}
 }
 

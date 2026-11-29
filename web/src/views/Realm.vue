@@ -70,13 +70,41 @@
       <el-table-column prop="protocol" label="协议" width="80">
         <template #default="{ row }"><el-tag size="small" type="info">{{ row.protocol }}</el-tag></template>
       </el-table-column>
-      <el-table-column prop="listen_addr" label="本地监听" min-width="150" />
+      <el-table-column prop="listen_addr" label="本地监听" min-width="200">
+        <template #default="{ row }">
+          <div class="listen-cell">
+            <span>{{ row.listen_addr }}</span>
+            <template v-if="portAllowed(row.listen_addr) === true">
+              <el-tag size="small" type="success" effect="plain">已放行</el-tag>
+            </template>
+            <template v-else-if="portAllowed(row.listen_addr) === false">
+              <el-tooltip content="该端口未在防火墙的已启用 allow 规则中，外部可能无法访问" placement="top">
+                <el-tag size="small" type="warning" effect="plain">未放行</el-tag>
+              </el-tooltip>
+              <el-button link type="primary" size="small" :loading="fwBusyPort === portOf(row.listen_addr)" :disabled="busy || !!fwBusyPort" @click="allowPort(row)">放行端口</el-button>
+            </template>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column prop="remote_addr" label="目标转发地址" min-width="150" />
+      <el-table-column label="连通性" width="150">
+        <template #default="{ row }">
+          <span v-if="testBusyId === row.id" class="muted">拨测中…</span>
+          <template v-else-if="testResults[row.id ?? 0]">
+            <el-tag v-if="testResults[row.id ?? 0].ok" size="small" type="success" effect="dark">✓ {{ testResults[row.id ?? 0].latency }}</el-tag>
+            <el-tooltip v-else :content="testResults[row.id ?? 0].error" placement="top">
+              <el-tag size="small" type="danger" effect="dark">✗ {{ testResults[row.id ?? 0].error }}</el-tag>
+            </el-tooltip>
+          </template>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="启用" width="75">
         <template #default="{ row }"><el-switch v-model="row.enabled" :disabled="busy" @change="toggle(row)" /></template>
       </el-table-column>
-      <el-table-column label="操作" width="120" align="right">
+      <el-table-column label="操作" width="190" align="right">
         <template #default="{ row }">
+          <el-button link type="primary" size="small" :disabled="busy || !!testBusyId" :loading="testBusyId === row.id" @click="testRule(row)">测速/连通</el-button>
           <el-button link type="primary" size="small" :disabled="busy" @click="openEdit(row)">编辑</el-button>
           <el-button link type="danger" size="small" :disabled="busy" @click="remove(row)">删除</el-button>
         </template>
@@ -146,6 +174,10 @@ type StatusInfo = {
   logs: string;
   refreshedAt: string;
 };
+// 防火墙页面期望规则（与 types.ts FirewallRule 对齐，此处仅用所需字段）。
+type FwRule = { port_start: number; port_end: number; protocol: string; source: string; action: string; enabled: boolean };
+// 单条规则的拨测结果：成功展示延迟文本，失败展示原因。
+type TestResult = { ok: boolean; latency: string; error: string };
 
 const route = useRoute();
 const hint = ref<{ pollAfterWrite: () => void } | null>(null);
@@ -156,6 +188,107 @@ const loading = ref(false);
 const busy = ref(false);
 const show = ref(false);
 const ed = ref<Rule>({ name: "", remark: "", listen_addr: "", remote_addr: "", protocol: "tcp", enabled: true });
+
+// ------- 防火墙联动检测 -------
+// null 表示尚未加载/加载失败（此时不做放行判断，避免误报）；数组为已拉取的期望规则。
+const fwRules = ref<FwRule[] | null>(null);
+const fwBusyPort = ref<number | "">("");
+
+/** 从 host:port 或 [IPv6]:port 中解析端口，解析失败返回 0。 */
+function portOf(addr: string): number {
+  const m = /:(\d+)$/.exec(String(addr ?? "").trim());
+  if (!m) return 0;
+  const p = Number(m[1]);
+  return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 0;
+}
+
+/** 静默拉取该机防火墙期望规则；失败忽略（旧 Master/Agent 可能无此接口）。 */
+async function loadFirewallRules() {
+  const serverId = sid();
+  try {
+    const { data } = await api.get(`/servers/${serverId}/firewall/rules`);
+    if (sid() !== serverId) return;
+    fwRules.value = (data?.items ?? []) as FwRule[];
+  } catch {
+    fwRules.value = null;
+  }
+}
+
+/**
+ * 判断某监听端口是否已被“已启用的 allow 规则”覆盖。
+ * 返回 true=已放行，false=未放行，null=防火墙规则未知（不展示标签）。
+ */
+function portAllowed(addr: string): boolean | null {
+  if (!fwRules.value) return null;
+  const port = portOf(addr);
+  if (!port) return null;
+  return fwRules.value.some(r =>
+    r.enabled === true && String(r.action).toLowerCase() === "allow" &&
+    (r.protocol === "all" || r.protocol === "tcp/udp" || r.protocol === (addr.startsWith("[") ? "tcp6" : "tcp") ||
+      (!addr.startsWith("[") && r.protocol === "tcp")) &&
+    Number(r.port_start) <= port && Number(r.port_end) >= port
+  );
+}
+
+/** 一键为监听端口添加防火墙放行规则。 */
+async function allowPort(row: Rule) {
+  const port = portOf(row.listen_addr);
+  if (!port) { ElMessage.warning("无法解析监听端口，请检查监听地址格式"); return; }
+  const serverId = sid();
+  fwBusyPort.value = port;
+  try {
+    await api.post(`/servers/${serverId}/firewall/rules`, {
+      protocol: row.protocol || "tcp",
+      port_start: port,
+      port_end: port,
+      source: "0.0.0.0/0",
+      action: "allow",
+      comment: "realm: " + row.name
+    });
+    ElMessage.success(`已添加端口 ${port} 的放行规则`);
+    await loadFirewallRules();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "放行端口失败"));
+  } finally {
+    fwBusyPort.value = "";
+  }
+}
+
+// ------- 目标连通性一键拨测 -------
+const testResults = ref<Record<number, TestResult>>({});
+const testBusyId = ref<number | "">("");
+
+/** 拨测单条转发目标；兼容旧 Agent 返回 supported:false 的友好提示。 */
+async function testRule(row: Rule) {
+  if (!row.id) { ElMessage.warning("请先保存规则后再拨测"); return; }
+  const serverId = sid();
+  testBusyId.value = row.id;
+  try {
+    const { data } = await api.post<{
+      ok?: boolean; supported?: boolean; latency_ms?: number;
+      error?: string; message?: string;
+    }>(`/servers/${serverId}/realm/test`, { rule_id: row.id });
+    if (sid() !== serverId) return;
+    if (data?.supported === false) {
+      ElMessage.warning("当前 Agent 不支持连通性拨测，请升级到 0.8.9+ 后重试");
+      return;
+    }
+    const ok = data?.ok === true;
+    const latency = typeof data?.latency_ms === "number" ? `${data.latency_ms.toFixed(1)}ms` : "连通";
+    testResults.value = {
+      ...testResults.value,
+      [row.id]: ok
+        ? { ok: true, latency, error: "" }
+        : { ok: false, latency: "", error: data?.error || data?.message || "拨测失败" }
+    };
+  } catch (e: unknown) {
+    const msg = errMsg(e, "拨测失败");
+    testResults.value = { ...testResults.value, [row.id]: { ok: false, latency: "", error: msg } };
+    ElMessage.error(msg);
+  } finally {
+    testBusyId.value = "";
+  }
+}
 
 // 放宽监听/目标校验：IPv4:port、域名:port、[IPv6]:port。
 // 与后端 checkAddr 对齐：禁止空白/引号/控制字符，端口严格 1-65535。
@@ -426,7 +559,7 @@ async function showProgress() {
     logText.value = errMsg(e, "读取进度失败");
   } finally { logBusy.value = false; }
 }
-onMounted(() => { void load(); void refreshStatus(); });
+onMounted(() => { void load(); void refreshStatus(); void loadFirewallRules(); });
 </script>
 
 <style scoped>
@@ -450,4 +583,5 @@ onMounted(() => { void load(); void refreshStatus(); });
 .log-box pre { margin: 0; max-height: 240px; overflow: auto; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
 .table-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 8px; }
+.listen-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 </style>

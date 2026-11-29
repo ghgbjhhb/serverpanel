@@ -19,7 +19,7 @@ type FirewallRule struct {
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.8"
+	AgentVersion    = "0.8.9"
 )
 
 // Agent -> Master message types.
@@ -49,6 +49,12 @@ const (
 	MsgDockerOpResult = "docker_op_result"
 	// MsgServiceControlResult 是 CmdServiceControl（统一 Linux/Windows 服务控制）的回执。
 	MsgServiceControlResult = "service_control_result"
+	// MsgHostInspectResult 是 CmdHostInspect（监听端口/网卡/内核只读快照）的回执。
+	MsgHostInspectResult = "host_inspect_result"
+	// MsgPowerOpResult 是 CmdPowerOp（系统重启/关机）的回执。
+	MsgPowerOpResult = "power_op_result"
+	// MsgNetDialResult 是 CmdNetDial（目标连通性拨测）的回执。
+	MsgNetDialResult = "net_dial_result"
 )
 
 // Master -> Agent command types.
@@ -89,6 +95,12 @@ const (
 	CmdServiceControl = "service_control"
 	// CmdProbeCerts 请求 Agent 立即重测监控清单中的 TLS 证书到期时间。
 	CmdProbeCerts = "probe_certs"
+	// CmdHostInspect 请求 Agent 采集本机监听端口、网卡明细与内核信息（只读）。
+	CmdHostInspect = "host_inspect"
+	// CmdPowerOp 请求 Agent 执行经确认的系统重启或关机。
+	CmdPowerOp = "power_op"
+	// CmdNetDial 请求 Agent 对指定目标地址执行一次性 TCP 连通性拨测。
+	CmdNetDial = "net_dial"
 )
 
 // WindowsServiceControlPayload is a confirmed Windows SCM operation.
@@ -117,11 +129,13 @@ type FileOpPayload struct {
 
 // FileEntry 目录项。
 type FileEntry struct {
-	Name    string    `json:"name"`
-	Size    int64     `json:"size"`
-	Dir     bool      `json:"dir"`
-	Mode    string    `json:"mode"`
-	ModTime time.Time `json:"mod_time"`
+	Name       string    `json:"name"`
+	Size       int64     `json:"size"`
+	Dir        bool      `json:"dir"`
+	Mode       string    `json:"mode"`
+	ModTime    time.Time `json:"mod_time"`
+	IsSymlink  bool      `json:"is_symlink,omitempty"`
+	LinkTarget string    `json:"link_target,omitempty"`
 }
 
 // FileOpResultPayload 文件操作回执（Agent -> Master，经 trace）。
@@ -369,6 +383,61 @@ type ServiceControlResult struct {
 	State   string `json:"state,omitempty"`   // active|inactive|failed|paused|pending|unknown
 	Enabled string `json:"enabled,omitempty"` // enabled|disabled|static|unknown
 	Error   string `json:"error,omitempty"`
+}
+
+// HostPortInfo 描述本机一个正在监听的网络端口。
+type HostPortInfo struct {
+	Protocol string `json:"protocol"` // tcp | tcp6 | udp | udp6
+	Addr     string `json:"addr"`
+	Port     int    `json:"port"`
+	PID      int32  `json:"pid,omitempty"`
+	Process  string `json:"process,omitempty"`
+}
+
+// HostNICInfo 描述本机一张网卡的地址与状态。
+type HostNICInfo struct {
+	Name  string   `json:"name"`
+	MAC   string   `json:"mac,omitempty"`
+	Addrs []string `json:"addrs"`
+	Up    bool     `json:"up"`
+}
+
+// HostInspectResult 是 CmdHostInspect 的只读主机网络与内核快照。
+type HostInspectResult struct {
+	Hostname   string         `json:"hostname,omitempty"`
+	OS         string         `json:"os,omitempty"`
+	Platform   string         `json:"platform,omitempty"`
+	Kernel     string         `json:"kernel,omitempty"`
+	Arch       string         `json:"arch,omitempty"`
+	Ports      []HostPortInfo `json:"ports"`
+	NICs       []HostNICInfo  `json:"nics"`
+	ObservedAt string         `json:"observed_at"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// PowerOpPayload 是经显式确认的系统电源操作请求。
+type PowerOpPayload struct {
+	Action string `json:"action"` // reboot | shutdown
+}
+
+// PowerOpResult 是 CmdPowerOp 的回执。
+type PowerOpResult struct {
+	Status string `json:"status"` // ok | fail
+	Error  string `json:"error,omitempty"`
+}
+
+// NetDialPayload 是受控目标连通性拨测请求。
+type NetDialPayload struct {
+	Network   string `json:"network"` // tcp
+	Address   string `json:"address"` // host:port
+	TimeoutMS int    `json:"timeout_ms,omitempty"`
+}
+
+// NetDialResult 是 CmdNetDial 的拨测回执。
+type NetDialResult struct {
+	OK        bool    `json:"ok"`
+	LatencyMS float64 `json:"latency_ms,omitempty"`
+	Error     string  `json:"error,omitempty"`
 }
 
 // DefaultCarrierProbeTargets returns the IPv4 targets for Shanghai published by

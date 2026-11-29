@@ -286,6 +286,12 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgServiceControlResult:
 			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgHostInspectResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgPowerOpResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgNetDialResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgTerminal:
 			var p struct {
 				Session string `json:"session"`

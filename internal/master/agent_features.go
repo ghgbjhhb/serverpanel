@@ -28,6 +28,9 @@ var commandFeatures = map[string]string{
 	proto.CmdDockerOp:              "docker_op.v1",
 	proto.CmdServiceControl:        "service_control.v1",
 	proto.CmdProbeCerts:            "cert_watch.v1",
+	proto.CmdHostInspect:           "host_inspect.v1",
+	proto.CmdPowerOp:               "agent.reboot.v1",
+	proto.CmdNetDial:               "net_dial.v1",
 	proto.CmdRestart:               "agent.restart.v1",
 	proto.CmdUpgrade:               "agent.upgrade.v1",
 }
@@ -42,6 +45,8 @@ var exposedFeatures = map[string]string{
 	"firewall_inspect": "firewall.inspect.v1",
 	"log_sources":      "log_sources.v1", "docker_op": "docker_op.v1", "service_control": "service_control.v1",
 	"file_archive": "file_ops.archive.v1", "logs_docker": "logs.docker.v1",
+	"host_inspect": "host_inspect.v1", "agent_reboot": "agent.reboot.v1",
+	"net_dial": "net_dial.v1",
 }
 
 func (a *App) agentSupports(serverID, feature string) bool {

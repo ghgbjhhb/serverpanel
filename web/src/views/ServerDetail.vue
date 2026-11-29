@@ -11,6 +11,12 @@
         </span>
         <span class="intro-refresh">实时指标每 15 秒更新</span>
       </div>
+      <!-- 三期：电源安全操作（需 Agent 声明 agent.reboot.v1 且在线） -->
+      <div v-if="canPower" class="power-actions">
+        <span v-if="powerReceipt" class="power-receipt" :title="powerReceipt">{{ powerReceipt }}</span>
+        <el-button size="small" type="warning" plain :loading="powerBusy === 'reboot'" :disabled="!!powerBusy" @click="powerAction('reboot')">重启系统</el-button>
+        <el-button size="small" type="danger" plain :loading="powerBusy === 'shutdown'" :disabled="!!powerBusy" @click="powerAction('shutdown')">关机</el-button>
+      </div>
     </div>
     <!-- 主机硬件与系统规格画卷 -->
     <div class="card host-spec-card">
@@ -33,6 +39,11 @@
           <div class="spec-val" :title="`${s.os || '—'} · ${s.arch || '—'}`">
             {{ platformLabel(s) }} <span class="tag-arch">{{ s.arch || "—" }}</span>
           </div>
+        </div>
+
+        <div class="spec-item">
+          <span class="spec-label">内核版本</span>
+          <div class="spec-val mono" :title="hostInspect?.kernel || '—'">{{ hostInspect?.kernel || '—' }}</div>
         </div>
 
         <div class="spec-item">
@@ -124,6 +135,83 @@
           <div class="kpi-sub mono" title="累计网络流量">
             累计 ↓{{ lm ? fmtBytes(lm.net_total_rx) : "—" }} ↑{{ lm ? fmtBytes(lm.net_total_tx) : "—" }}
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 三期：本机三网延迟 / 丢包（来自 s.probes） -->
+    <div class="card probe-card">
+      <div class="card-title-bar">
+        <h3>三网延迟与丢包 <span class="muted">电信 / 联通 / 移动</span></h3>
+        <span v-if="hasProbes" class="muted">最近一次 ICMP 采样汇总</span>
+      </div>
+      <div v-if="hasProbes" class="probe-grid">
+        <div v-for="p in probeRows" :key="p.key" class="probe-item" :class="probeClass(p)">
+          <div class="probe-name">{{ p.label }}</div>
+          <div class="probe-value mono">{{ p.latency }}<small>ms</small></div>
+          <div class="probe-extra">丢包 <span class="mono" :class="lossClass(p.lossVal)">{{ p.loss }}</span></div>
+        </div>
+      </div>
+      <div v-else class="probe-empty">暂无三网探测数据，Agent 首次采样后自动展示</div>
+    </div>
+
+    <!-- 三期：本机监听端口一览 + 网卡明细 -->
+    <div class="card host-inspect-card">
+      <div class="card-title-bar">
+        <h3>本机监听端口 <span class="muted" v-if="hostInspect && !hostUnsupported">共 {{ inspectPorts.length }} 项</span></h3>
+        <div class="inspect-actions">
+          <span v-if="hostInspect?.observed_at" class="muted">采样于 {{ fmtTime(hostInspect.observed_at) }}</span>
+          <el-button size="small" :loading="inspectLoading" @click="loadHostInspect">刷新</el-button>
+        </div>
+      </div>
+      <template v-if="!hostUnsupported && hostInspect">
+        <div class="inspect-filter">
+          <el-input v-model="portQuery" size="small" clearable placeholder="搜索端口 / 进程名 / PID / 监听地址" class="port-search" />
+        </div>
+        <el-table :data="inspectPortRows" size="small" v-loading="inspectLoading" class="port-table">
+          <el-table-column label="协议" width="72">
+            <template #default="{ row }"><span class="proto-tag">{{ row.protocol || '—' }}</span></template>
+          </el-table-column>
+          <el-table-column prop="addr" label="监听地址" min-width="110" show-overflow-tooltip>
+            <template #default="{ row }"><span class="mono">{{ row.addr || '—' }}</span></template>
+          </el-table-column>
+          <el-table-column label="端口" width="72">
+            <template #default="{ row }"><span class="mono port-val">{{ row.port }}</span></template>
+          </el-table-column>
+          <el-table-column label="PID" width="72">
+            <template #default="{ row }"><span class="mono">{{ row.pid || '—' }}</span></template>
+          </el-table-column>
+          <el-table-column prop="process" label="进程名" min-width="100" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.process || '—' }}</template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-if="!inspectLoading && !inspectPortRows.length" :description="inspectPorts.length ? '没有匹配的监听端口' : '暂无监听端口数据'" />
+      </template>
+      <div v-else-if="hostUnsupported" class="inspect-tip">
+        当前 Agent 版本不支持本机巡检，请升级 Agent 后重试
+      </div>
+      <div v-else class="inspect-tip">正在读取本机监听端口…</div>
+
+      <!-- 网卡与内网 IP（可展开） -->
+      <div v-if="hostInspect && !hostUnsupported" class="nic-section">
+        <div class="nic-head" @click="nicExpanded = !nicExpanded">
+          <span class="nic-toggle">{{ nicExpanded ? '▾' : '▸' }}</span>
+          <strong>网卡与内网 IP</strong>
+          <span class="muted">{{ hostInspect.nics?.length || 0 }} 张网卡</span>
+        </div>
+        <div v-show="nicExpanded" class="nic-list">
+          <div v-for="nic in hostInspect.nics || []" :key="nic.name" class="nic-item">
+            <div class="nic-title">
+              <span class="nic-name mono">{{ nic.name }}</span>
+              <span class="nic-state" :class="nic.up ? 'up' : 'down'">{{ nic.up ? 'UP' : 'DOWN' }}</span>
+              <span v-if="nic.mac" class="nic-mac mono" :title="nic.mac">MAC {{ nic.mac }}</span>
+            </div>
+            <div class="nic-addrs">
+              <button v-for="addr in nic.addrs || []" :key="addr" class="addr-chip mono" :title="'点击复制 ' + addr" @click="copy(addr)">{{ addr }} ⎘</button>
+              <span v-if="!(nic.addrs || []).length" class="muted">无地址</span>
+            </div>
+          </div>
+          <div v-if="!(hostInspect.nics || []).length" class="muted nic-empty">暂无网卡数据</div>
         </div>
       </div>
     </div>
@@ -407,6 +495,21 @@ function chartBase(c: ReturnType<typeof chartColors>) {
 const { server: s, reload, error } = useServer(() => route.params.id as string);
 const loading = ref(true);
 
+/** 三期：host-inspect 回执结构（与 proto.HostInspectResult 对齐，只读引用）。 */
+interface HostPortInfo { protocol: string; addr: string; port: number; pid?: number; process?: string }
+interface HostNICInfo { name: string; mac?: string; addrs: string[]; up: boolean }
+interface HostInspectResult {
+  supported?: boolean;
+  hostname?: string; os?: string; platform?: string; kernel?: string; arch?: string;
+  ports: HostPortInfo[]; nics: HostNICInfo[]; observed_at?: string; error?: string;
+}
+const hostInspect = ref<HostInspectResult | null>(null);
+const hostUnsupported = ref(false);
+const inspectLoading = ref(false);
+const hostEpoch = createRequestEpoch();
+const portQuery = ref("");
+const nicExpanded = ref(false);
+
 const activeTab = ref<"svc" | "proc">("svc");
 const chart = ref<HTMLElement>();
 
@@ -513,6 +616,126 @@ const certRows = computed(() =>
 );
 function certLevel(days: number) {
   return days < 0 ? "cert-bad" : days <= 7 ? "cert-bad" : days <= 30 ? "cert-warn" : "cert-ok";
+}
+
+/** 三期：host-inspect 端口过滤（端口/进程名/PID/监听地址）。 */
+const inspectPorts = computed(() => hostInspect.value?.ports ?? []);
+const inspectPortRows = computed(() => {
+  const q = portQuery.value.trim().toLowerCase();
+  if (!q) return inspectPorts.value;
+  return inspectPorts.value.filter(p =>
+    [String(p.port), p.process || "", String(p.pid || ""), p.addr || "", p.protocol || ""]
+      .some(v => v.toLowerCase().includes(q))
+  );
+});
+
+/** 三期：三网探测行（telecom/unicom/mobile）。 */
+const probeRows = computed(() => {
+  const probes = s.value?.probes || {};
+  const carriers = [
+    { key: "telecom", label: "电信" },
+    { key: "unicom", label: "联通" },
+    { key: "mobile", label: "移动" }
+  ];
+  return carriers.map(c => {
+    const p = probes[c.key];
+    const lat = p?.latency_ms;
+    const loss = p?.loss_percent;
+    const hasLat = typeof lat === "number" && Number.isFinite(lat);
+    const lossVal = typeof loss === "number" && Number.isFinite(loss) ? loss : 0;
+    return {
+      ...c,
+      present: !!p && (hasLat || (typeof loss === "number" && Number.isFinite(loss))),
+      latency: hasLat ? lat.toFixed(1) : "—",
+      loss: typeof loss === "number" && Number.isFinite(loss) ? `${loss.toFixed(1)}%` : "—",
+      lossVal,
+      latVal: hasLat ? (lat as number) : null
+    };
+  });
+});
+const hasProbes = computed(() => probeRows.value.some(p => p.present));
+function lossClass(v: number) {
+  return v > 5 ? "loss-bad" : v > 0 ? "loss-warn" : "loss-good";
+}
+function probeClass(p: { lossVal: number; latVal: number | null }) {
+  if (p.lossVal > 5 || (p.latVal !== null && p.latVal > 250)) return "probe-bad";
+  if (p.lossVal > 0 || (p.latVal !== null && p.latVal > 100)) return "probe-warn";
+  return "probe-ok";
+}
+
+/** 三期：按需读取主机巡检快照；旧 Agent（supported:false）平滑提示。 */
+async function loadHostInspect() {
+  if (inspectLoading.value) return;
+  const serverId = route.params.id as string;
+  if (!serverId) return;
+  const request = hostEpoch.issue();
+  inspectLoading.value = true;
+  try {
+    const { data } = await api.get<HostInspectResult & { supported?: boolean }>(`/servers/${encodeURIComponent(serverId)}/host-inspect`);
+    if (!hostEpoch.isCurrent(request) || route.params.id !== serverId) return;
+    if (data?.supported === false || data?.error) {
+      hostInspect.value = null;
+      hostUnsupported.value = true;
+      return;
+    }
+    hostUnsupported.value = false;
+    hostInspect.value = data;
+  } catch {
+    if (!hostEpoch.isCurrent(request)) return;
+    // 接口不存在（旧 Master/Agent）：同样按轻量升级提示处理，不报错。
+    hostInspect.value = null;
+    hostUnsupported.value = true;
+  } finally {
+    if (hostEpoch.isCurrent(request)) inspectLoading.value = false;
+  }
+}
+
+/** 三期：电源操作仅在能力声明 + 在线时开放。 */
+const canPower = computed(() => s.value?.status === "online" && s.value?.capabilities?.["agent.reboot.v1"] === true);
+const powerBusy = ref<"" | "reboot" | "shutdown">("");
+const powerReceipt = ref("");
+
+async function powerAction(action: "reboot" | "shutdown") {
+  const serverId = route.params.id as string;
+  if (powerBusy.value || !canPower.value) return;
+  const shutdown = action === "shutdown";
+  try {
+    if (shutdown) {
+      await ElMessageBox.confirm(
+        "即将关闭目标主机电源，主机及全部服务会立即停止，且无法通过面板远程恢复！\n请确认已保存全部数据并确认可以物理到场或经带外管理开机。",
+        "危险：关机操作（二次确认）",
+        {
+          type: "error", confirmButtonText: "我确认，立即关机", cancelButtonText: "取消",
+          confirmButtonClass: "el-button--danger",
+          customClass: "power-shutdown-confirm"
+        }
+      );
+    } else {
+      await ElMessageBox.confirm(
+        "即将重启目标主机，主机上的所有服务会短暂中断。请确认已保存数据并通知相关用户。",
+        "确认重启系统",
+        { type: "warning", confirmButtonText: "确认重启", cancelButtonText: "取消" }
+      );
+    }
+  } catch {
+    return;
+  }
+  if (route.params.id !== serverId || s.value?.id !== serverId || !canPower.value) {
+    ElMessage.warning("服务器已切换或已离线，取消操作");
+    return;
+  }
+  powerBusy.value = action;
+  try {
+    const { data } = await api.post(`/servers/${encodeURIComponent(serverId)}/power`, { action, confirm: true });
+    if (data?.status && data.status !== "ok") throw new Error(data?.error || "电源操作未获确认");
+    const msg = `${shutdown ? "关机" : "重启"}指令已下发${data?.error ? `（${data.error}）` : ""}`;
+    powerReceipt.value = msg;
+    ElMessage.success(msg);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, `${shutdown ? "关机" : "重启"}操作失败`));
+  } finally {
+    powerBusy.value = "";
+  }
 }
 
 /** 二期：立即触发证书重测（Agent 收到后异步探测，数秒内随指标回传）。 */
@@ -1000,13 +1223,22 @@ watch(theme, () => {
 
 // 切换服务器必须刷新 BOTH charts; the former chart only drew on
 // the first mount and could keep displaying the previous server's history.
-watch(() => s.value?.id, async (id) => {
+watch(() => s.value?.id, async (id, oldId) => {
   clearVerifyTimers();
   window.clearTimeout(certRefreshTimer);
   certRefreshTimer = 0;
   certCheckBusy.value = false;
   svcEnabled.value = {};
   trendError.value = false;
+  // 切机时重置三期主机巡检状态，避免上一台数据残留。
+  if (id !== oldId) {
+    hostEpoch.invalidate();
+    hostInspect.value = null;
+    hostUnsupported.value = false;
+    portQuery.value = "";
+    nicExpanded.value = false;
+    powerReceipt.value = "";
+  }
   const request = hourlyEpoch.issue();
   hourlyAbort?.abort();
   hourlyReport.value = null;
@@ -1019,6 +1251,7 @@ watch(() => s.value?.id, async (id) => {
   if (!hourlyEpoch.isCurrent(request) || s.value?.id !== id) return;
   void draw();
   void loadHourly(id);
+  void loadHostInspect();
 });
 
 // 15s 实时指标刷新 + 120s 历史图表刷新。usePolling 自带可见性暂停与卸载清理。
@@ -1031,6 +1264,7 @@ usePolling(() => {
 // 卸载时：中止在途流量请求、清理延迟刷新定时器（ECharts 由 useECharts 自动释放）。
 onUnmounted(() => {
   hourlyEpoch.invalidate();
+  hostEpoch.invalidate();
   hourlyAbort?.abort();
   clearVerifyTimers();
   window.clearTimeout(certRefreshTimer);
@@ -1056,6 +1290,9 @@ onUnmounted(() => {
 .live-indicator.offline { background: var(--bad-bg); color: var(--bad); }
 .live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
 .intro-refresh { color: var(--ink-3); font-size: 11px; }
+.power-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.power-receipt { font-size: 11px; color: var(--ink-3); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.power-shutdown-confirm .el-message-box__title { color: var(--bad); }
 
 
 /* 主机规格条卡 */
@@ -1236,6 +1473,49 @@ onUnmounted(() => {
 .performance-chart { height: 270px; width: 100%; }
 .trend-placeholder { min-height: 270px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ink-3); font-size: 13px; }
 
+/* 三期：三网延迟 / 丢包卡片 */
+.probe-card { padding: 19px 24px; border-radius: 15px; }
+.probe-card .muted { font-size: 11px; margin-left: 6px; font-weight: 400; }
+.probe-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.probe-item { display: flex; flex-direction: column; gap: 4px; padding: 12px 15px; border: 1px solid var(--card-border); border-left: 3px solid var(--ok); border-radius: 10px; background: var(--surface); min-width: 0; }
+.probe-item.probe-warn { border-left-color: var(--warn); }
+.probe-item.probe-bad { border-left-color: var(--bad); }
+.probe-name { font-size: 12px; font-weight: 650; color: var(--ink-2); }
+.probe-value { font-size: 22px; font-weight: 770; color: var(--ink); font-variant-numeric: tabular-nums; }
+.probe-value small { font-size: 12px; font-weight: 500; color: var(--ink-3); margin-left: 3px; }
+.probe-extra { font-size: 11px; color: var(--ink-3); }
+.probe-extra .loss-good { color: var(--ok); }
+.probe-extra .loss-warn { color: var(--warn); }
+.probe-extra .loss-bad { color: var(--bad); }
+.probe-empty { padding: 18px; text-align: center; color: var(--ink-3); font-size: 12px; border: 1px dashed var(--card-border); border-radius: 10px; }
+
+/* 三期：本机监听端口与网卡明细 */
+.host-inspect-card { padding: 19px 24px; border-radius: 15px; }
+.host-inspect-card .muted { font-size: 11px; margin-left: 6px; font-weight: 400; }
+.inspect-actions { display: flex; align-items: center; gap: 8px; }
+.inspect-actions .muted { margin-left: 0; }
+.inspect-filter { margin-bottom: 8px; }
+.port-search { max-width: 320px; }
+.port-val { color: var(--brand); font-weight: 700; }
+.proto-tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--info-bg); color: var(--info); font-weight: 600; }
+.inspect-tip { padding: 22px; text-align: center; color: var(--ink-3); font-size: 12px; border: 1px dashed var(--card-border); border-radius: 10px; }
+.nic-section { margin-top: 14px; border-top: 1px solid var(--card-border); padding-top: 12px; }
+.nic-head { display: flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; font-size: 13px; color: var(--ink); }
+.nic-head .muted { margin-left: auto; }
+.nic-toggle { color: var(--brand); font-size: 12px; }
+.nic-list { display: flex; flex-direction: column; gap: 9px; padding-top: 11px; }
+.nic-item { padding: 10px 12px; border: 1px solid var(--card-border); border-radius: 9px; background: var(--surface); }
+.nic-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.nic-name { font-size: 12px; font-weight: 700; color: var(--ink); }
+.nic-state { font-size: 10px; font-weight: 750; padding: 1px 7px; border-radius: 4px; }
+.nic-state.up { background: var(--ok-bg); color: var(--ok); }
+.nic-state.down { background: var(--bad-bg); color: var(--bad); }
+.nic-mac { font-size: 11px; color: var(--ink-3); }
+.nic-addrs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.addr-chip { font-size: 11px; padding: 2px 7px; border-radius: 5px; border: 1px solid var(--card-border); background: var(--hover); color: var(--ink-2); cursor: copy; }
+.addr-chip:hover { color: var(--brand); border-color: var(--brand); }
+.nic-empty { font-size: 11px; }
+
 /* TLS 证书到期监控 */
 .cert-card { padding: 19px 24px; border-radius: 15px; }
 .cert-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
@@ -1362,10 +1642,14 @@ onUnmounted(() => {
   .spec-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   .spec-item:nth-child(4) { border-left: 0; padding-left: 0; }
   .detail-two-col { grid-template-columns: 1fr; }
+  .probe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
   .detail-container { gap: 12px; }
   .detail-intro { padding: 17px; flex-direction: column; align-items: flex-start; }
+  .power-actions { justify-content: flex-start; }
+  .probe-grid { grid-template-columns: 1fr; }
+  .host-inspect-card, .probe-card { padding: 17px; }
   .detail-intro h2 { font-size: 19px; }
   .detail-intro h2 span { display: block; margin: 6px 0 0; }
   .detail-intro-state { flex-wrap: wrap; white-space: normal; }

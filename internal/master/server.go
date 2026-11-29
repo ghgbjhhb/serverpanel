@@ -354,6 +354,8 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/watchlist/certs/check", a.handleProbeCertsNow)
 	authed.GET("/servers/:id/log-sources", a.handleLogSources)
 	authed.POST("/servers/:id/docker/op", a.handleDockerOp)
+	authed.GET("/servers/:id/host-inspect", a.handleHostInspect)
+	authed.POST("/servers/:id/power", a.handlePowerOp)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.GET("/status-monitor", a.handleStatusMonitor)
 	authed.POST("/servers/:id/token-reset", a.handleResetToken)
@@ -744,6 +746,10 @@ func auditDetail(c *gin.Context) string {
 		return "exec len=" + itoa(int(c.Request.ContentLength))
 	case strings.HasSuffix(path, "/log-sources"):
 		return "log sources discover"
+	case strings.HasSuffix(path, "/host-inspect"):
+		return "host inspect"
+	case strings.HasSuffix(path, "/power"):
+		return "power op"
 	case strings.HasSuffix(path, "/docker/op"):
 		return "docker op: " + c.GetString("docker_op_detail")
 	case strings.HasSuffix(path, "/control") && strings.Contains(path, "/services/"):

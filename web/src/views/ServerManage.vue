@@ -12,6 +12,34 @@
         </el-form>
       </div>
 
+      <div class="card" style="margin-top:16px">
+        <h3>VPS 资产信息</h3>
+        <div class="asset-head">
+          <span class="muted">供应商与续费资料，与「VPS 资产」页共用同一份记录。</span>
+          <el-tag v-if="assetDays !== null" size="small" :type="assetDays < 0 ? 'danger' : assetDays <= 30 ? 'warning' : 'success'">
+            {{ assetDays < 0 ? '逾期 ' + (-assetDays) + ' 天' : assetDays + ' 天' }}
+          </el-tag>
+        </div>
+        <el-form label-width="100px" :model="assetForm" @submit.prevent>
+          <el-form-item label="供应商"><el-input v-model="assetForm.provider" maxlength="128" placeholder="如：阿里云 / Vultr" /></el-form-item>
+          <el-form-item label="币种">
+            <el-select v-model="assetForm.currency" filterable allow-create default-first-option style="width:100%">
+              <el-option v-for="c in assetCurrencies" :key="c" :label="c" :value="c" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="价格"><el-input-number v-model="assetForm.price" :min="0" :max="1000000000" :precision="2" style="width:100%" /></el-form-item>
+          <el-form-item label="续费周期">
+            <el-select v-model="assetForm.cycle_months" style="width:100%">
+              <el-option v-for="c in [1,3,6,12,24,36]" :key="c" :label="c + ' 个月'" :value="c" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="到期日期"><el-date-picker v-model="assetForm.renewal_date" type="date" value-format="YYYY-MM-DD" :clearable="true" style="width:100%" /></el-form-item>
+          <el-form-item label="提前提醒天数"><el-input-number v-model="assetForm.reminder_days" :min="0" :max="365" style="width:100%" /></el-form-item>
+          <el-form-item label="带宽 Mbps"><el-input-number v-model="assetForm.bandwidth_mbps" :min="0" :max="10000000" style="width:100%" /></el-form-item>
+          <el-form-item><el-button type="primary" :loading="assetSaving" @click="saveAsset">保存资产</el-button></el-form-item>
+        </el-form>
+      </div>
+
       <div v-if="!isWindows(s) || (s.capabilities?.['service_watch.windows.v1'] && s.capabilities?.['cert_watch.v1'])" class="card" style="margin-top:16px">
         <h3>监控清单（服务 / 证书）</h3>
         <el-form label-width="84px">
@@ -363,14 +391,62 @@ async function loadAutoUpgrade() {
     autoUpgradeEnabled.value = null;
   }
 }
+// ==================== VPS 资产信息卡（复用后端 PUT /assets/:id） ====================
+interface Asset {
+  server_id: string; provider: string; currency: string; price: number;
+  cycle_months: number; renewal_date: string; reminder_days: number; bandwidth_mbps: number;
+}
+const assetCurrencies = ["USD", "CNY", "HKD", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD"];
+const assetForm = ref<Asset>({
+  server_id: "", provider: "", currency: "USD", price: 0, cycle_months: 1,
+  renewal_date: "", reminder_days: 7, bandwidth_mbps: 0,
+});
+const assetSaving = ref(false);
+const assetDays = computed(() => {
+  const d = assetForm.value.renewal_date;
+  if (!d) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  return Math.round((Date.parse(d) - Date.parse(today)) / 86400000);
+});
+async function loadAsset() {
+  const serverId = sid();
+  try {
+    const { data } = await api.get<{ items: Asset[] }>("/assets");
+    if (sid() !== serverId) return;
+    const found = (data?.items || []).find(a => a.server_id === serverId);
+    assetForm.value = found
+      ? { ...found }
+      : { server_id: serverId, provider: "", currency: "USD", price: 0, cycle_months: 1, renewal_date: "", reminder_days: 7, bandwidth_mbps: 0 };
+  } catch {
+    // 资产信息为附属卡片，加载失败不打断主页面操作。
+  }
+}
+async function saveAsset() {
+  if (assetSaving.value) return;
+  assetSaving.value = true;
+  try {
+    await api.put("/assets/" + encodeURIComponent(assetForm.value.server_id), {
+      ...assetForm.value, renewal_date: assetForm.value.renewal_date || "",
+    });
+    ElMessage.success("资产信息已保存");
+    await loadAsset();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "保存资产失败"));
+  } finally {
+    assetSaving.value = false;
+  }
+}
+
 onMounted(() => {
   void loadWatchlist();
   void load();
   void loadAutoUpgrade();
+  void loadAsset();
 });
 watch(() => route.params.id, () => {
   clearRefreshTimers();
   reapplyResults.value = [];
+  void loadAsset();
 });
 onUnmounted(clearRefreshTimers);
 </script>
@@ -404,6 +480,7 @@ onUnmounted(clearRefreshTimers);
 .svc.ok, .svc.active { color: var(--ok); }
 .svc.warn { color: var(--warn); }
 .svc.inactive, .svc.failed { color: var(--bad); }
+.asset-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .muted { font-size: 12px; color: var(--ink-3); }
 @media (max-width: 900px) {
   .manage-grid { grid-template-columns: 1fr; }

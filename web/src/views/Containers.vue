@@ -124,11 +124,12 @@
             </el-table-column>
             <el-table-column label="启动时间（UTC）" min-width="160"><template #default="{ row }">{{ utc(row.started_at) }}</template></el-table-column>
             <el-table-column prop="restart_count" label="重启" width="60" align="right" />
-            <el-table-column label="操作" width="280" fixed="right">
+            <el-table-column label="操作" width="340" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.state !== 'running'" link type="success" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'start')">启动</el-button>
                 <el-button v-if="row.state === 'running'" link type="warning" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'stop')">停止</el-button>
                 <el-button link type="primary" size="small" :loading="cBusy === row.id" @click="controlContainer(row, 'restart')">重启</el-button>
+                <el-button link type="primary" size="small" @click="openInteractiveTerminal(row)">交互终端</el-button>
                 <el-dropdown trigger="click" @command="(cmd: string) => onRowCommand(cmd, row)">
                   <el-button link size="small">更多 ▾</el-button>
                   <template #dropdown>
@@ -139,6 +140,8 @@
                       <el-dropdown-item command="follow">实时跟踪日志</el-dropdown-item>
                       <el-dropdown-item command="inspect">详情 Inspect</el-dropdown-item>
                       <el-dropdown-item command="shell">进入容器 Shell</el-dropdown-item>
+                      <el-dropdown-item command="tty">打开交互终端 (TTY)</el-dropdown-item>
+                      <el-dropdown-item command="recreate" divided>重建容器（保留配置）</el-dropdown-item>
                       <el-dropdown-item command="delete" divided>删除（强制清除）</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -368,7 +371,40 @@
         <el-button type="primary" :loading="shellBusy" @click="runShellCommand">执行</el-button>
       </div>
       <el-input v-model="shellOutput" type="textarea" :rows="16" readonly class="log-textarea mono" />
-      <template #footer><el-button @click="shellShow = false">关闭</el-button></template>
+      <template #footer>
+        <el-button @click="shellShow = false">关闭</el-button>
+        <el-button type="primary" @click="openInteractiveTerminalByName(shellName)">打开交互终端 (TTY)</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 保留配置重建容器向导 -->
+    <el-dialog v-model="recreateShow" :title="`重建容器 · ${recreateName}`" width="640px" destroy-on-close class="log-dialog">
+      <div v-if="recreateLoading" class="muted">正在读取容器配置（镜像 / 端口 / 环境变量 / 挂载）…</div>
+      <template v-else>
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
+          description="将按原配置创建新容器：先拉取镜像（确认成功后）→ 停旧容器 → 重命名备份 → 启动新容器；任一步失败自动回滚旧容器。" />
+        <el-form label-position="top" size="small">
+          <el-form-item label="镜像 Tag（可修改，例如把 nginx:1.25 改为 nginx:latest）">
+            <el-input v-model="recreateForm.image" class="mono" :disabled="!recreateForm.image" />
+          </el-form-item>
+          <el-form-item label="端口映射">
+            <div class="mono inspect-list">{{ recreateForm.ports.length ? recreateForm.ports.join(', ') : '无' }}</div>
+          </el-form-item>
+          <el-form-item label="环境变量">
+            <div class="mono inspect-list">{{ recreateForm.env.length ? recreateForm.env.join('\n') : '无' }}</div>
+          </el-form-item>
+          <el-form-item label="挂载">
+            <div class="mono inspect-list">{{ recreateForm.mounts.length ? recreateForm.mounts.join('\n') : '无' }}</div>
+          </el-form-item>
+          <el-form-item>
+            <el-checkbox v-model="recreateForm.pullLatest">拉取最新镜像（重建前先 docker pull）</el-checkbox>
+          </el-form-item>
+        </el-form>
+      </template>
+      <template #footer>
+        <el-button @click="recreateShow = false">取消</el-button>
+        <el-button type="primary" :loading="recreateBusy" :disabled="recreateLoading || !recreateForm.image" @click="confirmRecreate">二次确认并重建</el-button>
+      </template>
     </el-dialog>
     </template>
   </div>
@@ -705,6 +741,16 @@ async function viewInspect(row: Container) {
   } finally { inspectLoading.value = false; }
 }
 
+// ---- 交互终端 (TTY) ----
+// 直接跳转终端页并由 ?cmd= 在 WS 连接成功后一次性下发 docker exec -it ...。
+function openInteractiveTerminalByName(name: string) {
+  if (!sid.value || !name) return;
+  const cmd = `docker exec -it ${name} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`;
+  shellShow.value = false;
+  void router.push({ path: `/servers/${encodeURIComponent(sid.value)}/terminal`, query: { cmd } });
+}
+function openInteractiveTerminal(row: Container) { openInteractiveTerminalByName(row.name); }
+
 // ---- 容器 Shell ----
 const shellShow = ref(false);
 const shellName = ref("");
@@ -724,11 +770,137 @@ async function runShellCommand() {
   finally { shellBusy.value = false; }
 }
 
+// ---- 保留配置重建容器 ----
+interface RecreateConfig {
+  image: string; ports: string[]; env: string[]; mounts: string[];
+  cmd: string[]; entrypoint: string[]; networkMode: string; restartPolicy: string; pullLatest?: boolean;
+}
+const recreateShow = ref(false);
+const recreateLoading = ref(false);
+const recreateBusy = ref(false);
+const recreateName = ref("");
+const recreateForm = ref<RecreateConfig>({ image: "", ports: [], env: [], mounts: [], cmd: [], entrypoint: [], networkMode: "", restartPolicy: "", pullLatest: true });
+
+function emptyRecreate(): RecreateConfig {
+  return { image: "", ports: [], env: [], mounts: [], cmd: [], entrypoint: [], networkMode: "", restartPolicy: "", pullLatest: true };
+}
+async function openRecreate(row: Container) {
+  if (!sid.value) return;
+  const serverId = sid.value;
+  recreateName.value = row.name;
+  recreateForm.value = { ...emptyRecreate(), image: row.image };
+  recreateShow.value = true;
+  recreateLoading.value = true;
+  const script = ["set -eu", `docker inspect ${shellArg(row.name)}`].join("\n");
+  try {
+    const r = await runExecAndWait(serverId, script, 10);
+    if (!r.ok) throw new Error(r.output || "docker inspect 失败");
+    const begin = r.output.indexOf("[");
+    const end = r.output.lastIndexOf("]");
+    if (begin < 0 || end <= begin) throw new Error("docker inspect 返回格式异常");
+    const arr = JSON.parse(r.output.slice(begin, end + 1)) as Record<string, any>[];
+    const raw = arr[0] || {};
+    const cfg = (raw.Config || {}) as Record<string, any>;
+    const hc = (raw.HostConfig || {}) as Record<string, any>;
+    const ports: string[] = [];
+    for (const [key, bindings] of Object.entries((hc.PortBindings || {}) as Record<string, any[]>)) {
+      for (const b of bindings || []) {
+        ports.push(`${b.HostIp ? `${b.HostIp}:` : ""}${b.HostPort || ""}:${key}`);
+      }
+    }
+    const mounts: string[] = [];
+    for (const m of (raw.Mounts || []) as Record<string, any>[]) {
+      mounts.push(`${m.Source}:${m.Destination}${m.RW === false ? ":ro" : ""}`);
+    }
+    if (sid.value !== serverId) return;
+    recreateForm.value = {
+      image: String(cfg.Image || row.image),
+      ports,
+      env: Array.isArray(cfg.Env) ? cfg.Env as string[] : [],
+      mounts,
+      cmd: Array.isArray(cfg.Cmd) ? cfg.Cmd as string[] : [],
+      entrypoint: Array.isArray(cfg.Entrypoint) ? cfg.Entrypoint as string[] : [],
+      networkMode: String(hc.NetworkMode || ""),
+      restartPolicy: String((hc.RestartPolicy || {}).Name || ""),
+    };
+  } catch (e) {
+    ElMessage.error(errMsg(e, "读取容器配置失败，无法重建"));
+    recreateShow.value = false;
+  } finally { recreateLoading.value = false; }
+}
+
+/** 构造安全重建脚本：pull → 停旧 → 备份 → 按原配置启动 → 校验；失败自动回滚。 */
+function buildRecreateScript(name: string, cfg: RecreateConfig): string {
+  const bak = `${name}_bak_${Date.now()}`;
+  const args: string[] = ["docker", "run", "-d", "--name", shellArg(name)];
+  if (cfg.networkMode && cfg.networkMode !== "default" && cfg.networkMode !== "bridge") {
+    args.push("--network", shellArg(cfg.networkMode));
+  }
+  if (cfg.restartPolicy && cfg.restartPolicy !== "no") args.push("--restart", shellArg(cfg.restartPolicy));
+  for (const p of cfg.ports) args.push("-p", shellArg(p));
+  for (const v of cfg.mounts) args.push("-v", shellArg(v));
+  for (const e of cfg.env) args.push("-e", shellArg(e));
+  if (cfg.entrypoint.length) args.push("--entrypoint", shellArg(cfg.entrypoint[0]), ...cfg.entrypoint.slice(1).map(shellArg));
+  args.push(shellArg(cfg.image));
+  for (const c of cfg.cmd) args.push(shellArg(c));
+  const pull = "true"; // pull 在 confirmRecreate 中独立执行并确认成功，避免长耗时操作阻塞重建脚本。
+  return [
+    "set -eu",
+    `OLD=${shellArg(name)}`,
+    `BAK=${shellArg(bak)}`,
+    `WASRUN=$(docker inspect -f '{{.State.Running}}' "$OLD" 2>/dev/null || echo false)`,
+    pull,
+    'docker stop "$OLD" >/dev/null 2>&1 || true',
+    'if ! docker rename "$OLD" "$BAK" >/dev/null 2>&1; then echo "RECREATE_FAIL:rename"; exit 1; fi',
+    'rollback() { docker rm -f "$OLD" >/dev/null 2>&1 || true; docker rename "$BAK" "$OLD" >/dev/null 2>&1 || true; if [ "$WASRUN" = true ]; then docker start "$OLD" >/dev/null 2>&1 || true; fi; }',
+    `if ! NEWID=$(${args.join(" ")} 2>&1); then echo "RUN_OUTPUT:$NEWID"; rollback; echo 'RECREATE_FAIL:run'; exit 1; fi`,
+    'sleep 1',
+    `if ! docker inspect -f '{{.State.Running}}' "$OLD" 2>/dev/null | grep -q true; then echo 'RECREATE_FAIL:verify'; rollback; exit 1; fi`,
+    'echo "RECREATE_OK:$NEWID"',
+  ].join("\n");
+}
+
+async function confirmRecreate() {
+  const cfg = recreateForm.value;
+  if (!sid.value || !cfg.image) return;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$/.test(cfg.image)) { ElMessage.error("镜像名:Tag 不合法"); return; }
+  try {
+    await ElMessageBox.confirm(
+      `确认将容器「${recreateName.value}」按原配置重建为镜像 ${cfg.image}${cfg.pullLatest ? '（先拉取最新镜像）' : ''}？旧容器会先停止并改名备份，任一步失败自动回滚。`,
+      "二次确认：重建容器", { type: "warning", confirmButtonText: "确认重建", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  const serverId = sid.value;
+  recreateBusy.value = true;
+  try {
+    if (cfg.pullLatest) {
+      ElMessage.info("正在拉取最新镜像，成功后才开始重建…");
+      const pull = await runExecAndWait(serverId, escapedCommand(["docker", "pull", cfg.image]), 25);
+      if (!pull.ok) {
+        ElMessage.error(`镜像拉取失败，已中止重建（旧容器未改动）：${pull.output.slice(-300)}`);
+        return;
+      }
+    }
+    const r = await runExecAndWait(serverId, buildRecreateScript(recreateName.value, cfg), 25);
+    if (/RECREATE_OK/.test(r.output)) {
+      ElMessage.success(`容器「${recreateName.value}」已按原配置重建`);
+      recreateShow.value = false;
+    } else {
+      const reason = (r.output.match(/RECREATE_FAIL:\w+/) || ["未知原因"])[0];
+      ElMessage.error(`重建失败（${reason}），旧容器已尝试回滚：${r.output.slice(-300)}`);
+    }
+    if (sid.value === serverId) void refresh();
+  } catch (e) { ElMessage.error(errMsg(e, "重建失败")); }
+  finally { recreateBusy.value = false; }
+}
+
 async function onRowCommand(cmd: string, row: Container) {
   if (cmd === "pause" || cmd === "unpause") await controlContainer(row, cmd);
   else if (cmd === "logs") await viewLogs(row);
   else if (cmd === "inspect") await viewInspect(row);
   else if (cmd === "shell") openShell(row);
+  else if (cmd === "tty") openInteractiveTerminal(row);
+  else if (cmd === "recreate") await openRecreate(row);
   else if (cmd === "delete") {
     const force = row.state === "running";
     if (await deleteContainer(row, force)) void refresh();
@@ -1137,6 +1309,6 @@ watch(cLogShow, show => { if (!show) stopLogAutoRefresh(); });
 .inspect-section { background: var(--hover); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
 .inspect-section h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink); }
 .inspect-section p { margin: 4px 0; font-size: 12px; }
-.inspect-list { max-height: 160px; overflow: auto; line-height: 1.6; word-break: break-all; }
+.inspect-list { max-height: 160px; overflow: auto; line-height: 1.6; word-break: break-all; white-space: pre-wrap; }
 .shell-input-row { display: flex; gap: 8px; margin-bottom: 10px; }
 </style>

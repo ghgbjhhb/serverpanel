@@ -383,6 +383,24 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 		case proto.CmdProbeCerts:
 			TriggerCertProbe()
 			replyApply(w, a.cfg.ServerID, "certs", nil)
+		case proto.CmdHostInspect:
+			// 监听端口/网卡采集较耗时（gopsutil + ss 兜底），异步避免阻塞读循环。
+			go func(traceID string) {
+				res := InspectHost()
+				b, _ := json.Marshal(proto.Envelope{
+					Version: "1", Type: proto.MsgHostInspectResult, ServerID: a.cfg.ServerID,
+					TraceID: traceID, Payload: res,
+				})
+				_ = w.write(websocket.TextMessage, b)
+			}(env.TraceID)
+		case proto.CmdPowerOp:
+			var p proto.PowerOpPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			go HandlePowerOp(w, a.cfg.ServerID, env.TraceID, p)
+		case proto.CmdNetDial:
+			var p proto.NetDialPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			go HandleNetDial(w, a.cfg.ServerID, env.TraceID, p)
 		}
 	}
 }

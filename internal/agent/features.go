@@ -3,7 +3,7 @@ package agent
 import "runtime"
 
 func agentFeatures() []string {
-	features := []string{"capabilities.v1", "project_files.v1", "extended_exec", "chunked_files", "exec.v1", "exec.stream.v1", "file_ops.v1", "metrics.core.v1", "network_probe.v1", "cert_watch.v1", "docker_view.v1", "log_sources.v1", "file_ops.archive.v1", "service_control.v1"}
+	features := []string{"capabilities.v1", "project_files.v1", "extended_exec", "chunked_files", "exec.v1", "exec.stream.v1", "file_ops.v1", "metrics.core.v1", "network_probe.v1", "cert_watch.v1", "docker_view.v1", "log_sources.v1", "file_ops.archive.v1", "service_control.v1", "host_inspect.v1", "net_dial.v1", "agent.reboot.v1"}
 	if terminalAvailable() {
 		features = append(features, "terminal.v1")
 	}

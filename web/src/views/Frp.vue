@@ -15,6 +15,7 @@
         <el-button size="small" :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('start')">启动</el-button>
         <el-button size="small" :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('restart')">重启</el-button>
         <el-button size="small" type="danger" plain :loading="serviceBusy" :disabled="serviceBusy" @click="serviceAction('stop')">停止</el-button>
+        <el-button size="small" type="warning" plain :loading="rollbackBusy" :disabled="!sid || !!rollbackBusy" @click="rollback">回滚上一版配置</el-button>
         <el-button size="small" @click="loadStatus">刷新状态</el-button>
       </div>
     </div>
@@ -92,10 +93,17 @@
           <el-option v-for="s in servers" :key="s.id" :label="s.name" :value="s.id" />
         </el-select>
       </el-form-item>
-      <el-form-item label="类型"><el-select v-model="ed.type"><el-option value="tcp" /><el-option value="udp" /><el-option value="http" /><el-option value="https" /></el-select></el-form-item>
+      <el-form-item label="类型"><el-select v-model="ed.type"><el-option value="tcp" /><el-option value="udp" /><el-option value="http" /><el-option value="https" /><el-option value="stcp" label="stcp（安全隧道）" /><el-option value="xtcp" label="xtcp（点对点）" /></el-select></el-form-item>
       <el-form-item label="本地地址"><el-input v-model="ed.local_host" placeholder="127.0.0.1" /></el-form-item>
       <el-form-item label="本地端口" prop="local_port"><el-input v-model.number="ed.local_port" :min="1" :max="65535" /></el-form-item>
       <el-form-item label="远端端口"><el-input v-model.number="ed.remote_port" :min="0" :max="65535" /></el-form-item>
+      <el-form-item v-if="ed.type === 'stcp' || ed.type === 'xtcp'" label="密钥">
+        <el-input v-model="ed.secret_key" :type="showSecret ? 'text' : 'password'" placeholder="可选，留空则不修改；stcp/xtcp 需与对端一致" maxlength="255">
+          <template #suffix>
+            <el-button link @click="showSecret = !showSecret">{{ showSecret ? '隐藏' : '显示' }}</el-button>
+          </template>
+        </el-input>
+      </el-form-item>
       <el-form-item label="域名"><el-input v-model="ed.custom_domains" placeholder="可选，多个用逗号分隔" /></el-form-item>
       <el-form-item label="子域名"><el-input v-model="ed.subdomain" placeholder="可选" /></el-form-item>
       <el-form-item label="公网 URL"><el-input v-model="ed.public_url" placeholder="可选，用于拨测" /></el-form-item>
@@ -125,8 +133,8 @@ import PageHead from "../components/PageHead.vue";
 import { useServers } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
 
-type ProxyRow = FrpProxy & { enabled?: boolean; custom_domains?: string; _busy?: boolean };
-type Draft = FrpProxyDraft & { custom_domains?: string };
+type ProxyRow = FrpProxy & { enabled?: boolean; custom_domains?: string; secret_key?: string; _busy?: boolean };
+type Draft = FrpProxyDraft & { custom_domains?: string; secret_key?: string };
 
 const route = useRoute();
 const { servers } = useServers();
@@ -148,6 +156,8 @@ const ed = ref<Draft>({ type: "tcp", local_host: "127.0.0.1", local_port: 80 });
 
 const statusLoading = ref(false);
 const serviceBusy = ref(false);
+const rollbackBusy = ref(false);
+const showSecret = ref(false);
 const installBusy = ref(false);
 const installShow = ref(false);
 const installCmd = ref("");
@@ -260,6 +270,35 @@ async function serviceAction(action: "start" | "restart" | "stop") {
     serviceBusy.value = false;
   }
 }
+/** 一键回滚上一版 frpc 配置：后端生成安全脚本，经 exec 通道执行后刷新状态。 */
+async function rollback() {
+  const serverId = sid.value;
+  if (!serverId) return;
+  try {
+    await ElMessageBox.confirm(
+      "将 frpc 配置回滚到上一版本并重启 frpc？当前配置会被覆盖，请确认已保存需要保留的改动。",
+      "回滚上一版配置", { type: "warning", confirmButtonText: "确认回滚", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  if (sid.value !== serverId) { ElMessage.warning("服务器已切换，取消回滚"); return; }
+  rollbackBusy.value = true;
+  try {
+    const { data } = await api.post<{ script?: string }>(`/frp/rollback/${encodeURIComponent(serverId)}`);
+    if (!data?.script) throw new Error("未获取到回滚脚本");
+    const outcome = await runExecAndWait(serverId, data.script, 12);
+    if (outcome.ok) {
+      ElMessage.success("已回滚到上一版配置");
+      await loadStatus();
+      await load();
+    } else {
+      ElMessage.error(`回滚失败：${outcome.output || "节点离线或执行失败"}`);
+    }
+  } catch (e: unknown) {
+    writeError(e, "回滚失败");
+  } finally {
+    rollbackBusy.value = false;
+  }
+}
 async function openInstall() {
   installBusy.value = true;
   try {
@@ -293,7 +332,8 @@ async function runInstall() {
 
 function openAdd() {
   editing.value = false;
-  ed.value = { type: "tcp", local_host: "127.0.0.1", local_port: 80, server_id: sid.value };
+  ed.value = { type: "tcp", local_host: "127.0.0.1", local_port: 80, server_id: sid.value, secret_key: "" };
+  showSecret.value = false;
   formRef.value?.clearValidate();
   show.value = true;
 }
@@ -302,21 +342,27 @@ function openEdit(r: ProxyRow) {
   ed.value = {
     id: r.id, name: r.name, server_id: r.server_id, type: r.type,
     local_host: r.local_host, local_port: r.local_port, remote_port: r.remote_port,
-    public_url: r.public_url, custom_domains: r.custom_domains, subdomain: r.subdomain
+    public_url: r.public_url, custom_domains: r.custom_domains, subdomain: r.subdomain,
+    secret_key: ""
   };
+  showSecret.value = false;
   formRef.value?.clearValidate();
   show.value = true;
 }
 async function save() {
   const ok = await formRef.value?.validate().catch(() => false);
   if (!ok) return;
+  const body: Record<string, unknown> = { ...ed.value };
+  // 密钥留空则不传（新建不设置，编辑保留原值）。
+  if (ed.value.type !== "stcp" && ed.value.type !== "xtcp") delete body.secret_key;
+  else if (!String(ed.value.secret_key ?? "").trim()) delete body.secret_key;
   busy.value = true;
   try {
     if (editing.value && ed.value.id) {
-      const { data } = await api.put<{ pushed?: boolean; push_error?: string }>(`/frp/proxies/${ed.value.id}`, ed.value);
+      const { data } = await api.put<{ pushed?: boolean; push_error?: string }>(`/frp/proxies/${ed.value.id}`, body);
       pushWarn(data, "已保存并下发");
     } else {
-      const { data } = await api.post<{ pushed?: boolean; push_error?: string }>("/frp/proxies", ed.value);
+      const { data } = await api.post<{ pushed?: boolean; push_error?: string }>("/frp/proxies", body);
       pushWarn(data, "已创建并下发");
     }
     show.value = false;
@@ -384,6 +430,7 @@ async function toggle(r: ProxyRow, enabled: boolean) {
       name: r.name, server_id: r.server_id, type: r.type,
       local_host: r.local_host, local_port: r.local_port, remote_port: r.remote_port,
       subdomain: r.subdomain, public_url: r.public_url, custom_domains: r.custom_domains,
+      secret_key: r.secret_key || undefined,
       enabled
     };
     const { data } = await api.put<{ pushed?: boolean; push_error?: string }>(`/frp/proxies/${r.id}`, body);

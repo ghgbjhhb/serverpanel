@@ -33,12 +33,17 @@ type Proxy struct {
 	CustomDomains string `gorm:"size:255" json:"custom_domains"`
 	// Enabled 为指针以支持"未设置即默认启用"，旧库行 NULL 同样按启用处理。
 	Enabled *bool `gorm:"default:true" json:"enabled"`
+	// SecretKey 为 stcp/xtcp 类型隧道的可选访客密钥，仅写入真实下发的配置。
+	SecretKey string `gorm:"size:128" json:"secret_key,omitempty"`
 }
 
 type Module struct{ db *gorm.DB }
 
 // displayTokenMask 返回给前端的 frpc TOML 中 token 的占位符，避免泄漏服务端密钥。
 const displayTokenMask = "<FRPS_TOKEN>"
+
+// displaySecretMask 是预览接口对 stcp/xtcp secretKey 的脱敏占位符。
+const displaySecretMask = "***"
 
 func boolPtr(v bool) *bool { return &v }
 
@@ -102,6 +107,7 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g.GET("/frpc-install", m.installCmd)
 	g.GET("/status-script/:serverID", m.statusScript)
 	g.POST("/service-action/:serverID", m.serviceAction)
+	g.POST("/rollback/:serverID", m.rollback)
 }
 
 // statusProbeScript 是固定只读探测脚本：serverID 只用于能力门控，绝不拼接进脚本。
@@ -227,6 +233,18 @@ func (m *Module) serviceAction(c *gin.Context) {
 	c.JSON(200, gin.H{"script": script})
 }
 
+// rollbackScript 是固定白名单回滚脚本：从备份恢复 frpc.toml、校验后重启服务。
+// 不含任何用户输入拼接，serverID 仅用于能力门控。
+const rollbackScript = "test -f /etc/frp/frpc.toml.bak && cp -f /etc/frp/frpc.toml.bak /etc/frp/frpc.toml && frpc verify -c /etc/frp/frpc.toml && systemctl restart frpc"
+
+// rollback 返回固定回滚脚本，供前端展示/复制执行（不在此处直接执行）。
+func (m *Module) rollback(c *gin.Context) {
+	if !modules.RequireServerCapability(c, c.Param("serverID"), "frp.linux.v1") {
+		return
+	}
+	c.JSON(200, gin.H{"script": rollbackScript})
+}
+
 func (m *Module) create(c *gin.Context) {
 	var in Proxy
 	if err := c.ShouldBindJSON(&in); err != nil || in.LocalPort == 0 {
@@ -312,6 +330,7 @@ func (m *Module) update(c *gin.Context) {
 	p.LocalHost, p.LocalPort, p.RemotePort = in.LocalHost, in.LocalPort, in.RemotePort
 	p.Subdomain, p.PublicURL = in.Subdomain, in.PublicURL
 	p.CustomDomains = in.CustomDomains
+	p.SecretKey = in.SecretKey
 	// Enabled 允许更新；nil（旧客户端/未传）保持原值，视觉上仍视为启用。
 	if in.Enabled != nil {
 		p.Enabled = in.Enabled
@@ -479,7 +498,7 @@ func (m *Module) renderFor(serverID, addr, token string) string {
 	if err := q.Find(&rows).Error; err != nil {
 		log.Printf("frp: load config for %q failed: %v", serverID, err)
 	}
-	return RenderTOML(addr, token, rows)
+	return renderTOML(addr, token, rows, true)
 }
 
 // PushAll renders frpc.toml for one Agent and sends it.
@@ -500,8 +519,25 @@ func PushAll(db *gorm.DB, serverID, addr, token string) error {
 	return nil
 }
 
-// RenderTOML builds frpc v2 TOML.
+// RenderTOML builds frpc v2 TOML with real secrets (used for Agent downlink).
 func RenderTOML(addr, token string, proxies []Proxy) string {
+	return renderTOML(addr, token, proxies, false)
+}
+
+// sanitizeSecretKey 清洗 stcp/xtcp secretKey：仅保留可见 ASCII 字符，
+// 剔除引号/反斜杠/控制字符，避免破坏 TOML 结构或注入额外字段。
+func sanitizeSecretKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// renderTOML builds frpc v2 TOML. maskSecrets=true 时 secretKey 输出脱敏占位符。
+func renderTOML(addr, token string, proxies []Proxy, maskSecrets bool) string {
 	host, port := splitAddr(addr)
 	var b strings.Builder
 	fmt.Fprintf(&b, "serverAddr = %q\nserverPort = %d\n", host, port)
@@ -527,6 +563,15 @@ func RenderTOML(addr, token string, proxies []Proxy) string {
 		fmt.Fprintf(&b, "\n[[proxies]]\nname = %q\ntype = %q\nlocalIP = %q\nlocalPort = %d\n", name, typ, host, p.LocalPort)
 		if p.RemotePort > 0 {
 			fmt.Fprintf(&b, "remotePort = %d\n", p.RemotePort)
+		}
+		if (typ == "stcp" || typ == "xtcp") && p.SecretKey != "" {
+			secret := sanitizeSecretKey(p.SecretKey)
+			if secret != "" {
+				if maskSecrets {
+					secret = displaySecretMask
+				}
+				fmt.Fprintf(&b, "secretKey = %q\n", secret)
+			}
 		}
 		if p.CustomDomains != "" {
 			fmt.Fprintf(&b, "customDomains = [%s]\n", quotedDomains(p.CustomDomains))

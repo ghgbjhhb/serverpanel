@@ -34,6 +34,17 @@ test("versioned feature declarations override legacy flags without breaking old 
   assert.equal(supportsFiles({ os: "Windows", capabilities: { "capabilities.v1": true, files: true } }), false);
 });
 
+test("Windows ConPTY nodes are gated strictly by the v1 terminal capability", () => {
+  // 带 capabilities.v1 的 Windows 节点：显式声明 terminal.v1 才放行，避免旧逻辑误伤。
+  const windows = { os: "Windows Server 2022", status: "online" };
+  const withV1 = { ...windows, capabilities: { "capabilities.v1": true, "terminal.v1": true, terminal: false } };
+  assert.equal(supportsTerminal(withV1), true);
+  // 同样声明 v1 但缺少 terminal.v1：必须拒绝，即使遗留 terminal 标志为真。
+  const withoutTerminal = { ...windows, capabilities: { "capabilities.v1": true, terminal: true } };
+  assert.equal(supportsTerminal(withoutTerminal), false);
+  assert.equal(supportsTerminal({ ...withoutTerminal, capabilities: { ...withoutTerminal.capabilities, "terminal.v1": false } }), false);
+});
+
 test("v1 capability manifest strictly gates firewall / realm / frp / containers / logs", () => {
   const full = {
     os: "Linux", status: "online",

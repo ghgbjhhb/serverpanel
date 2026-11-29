@@ -67,6 +67,7 @@
           <el-option v-for="p in THEME_PRESETS" :key="p.name" :label="p.name" :value="p.name" />
         </el-select>
         <el-button size="small" @click="clearTerminal">清屏</el-button>
+        <el-button size="small" @click="pasteFromClipboard">粘贴</el-button>
         <el-button size="small" @click="retry">重连</el-button>
         <span class="conn-status" :class="{ on: connState === 'connected', warn: connState === 'reconnecting' }"><span class="dot"></span>{{ connStateText }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
@@ -92,11 +93,11 @@
       </span>
     </div>
 
-    <!-- 高频常用命令胶囊栏 -->
-    <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="quick-pills-bar">
+    <!-- 高频常用命令胶囊栏：Linux 与 Windows 分别展示适配当前 Shell 的快捷命令 -->
+    <div v-if="activeTab" class="quick-pills-bar">
       <span class="qp-label">常用快捷：</span>
       <button
-        v-for="cmd in QUICK_COMMANDS"
+        v-for="cmd in activeQuickCommands"
         :key="cmd.label"
         class="qp-pill"
         :class="{ danger: cmd.danger }"
@@ -130,14 +131,13 @@
           </div>
         </div>
       </div>
-      <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="snips card">
+      <div v-if="activeTab" class="snips card">
         <div class="shead"><strong>常用命令</strong><el-button link type="primary" size="small" @click="openAdd">＋ 添加</el-button></div>
-        <div v-for="s in snips" :key="s.id" class="snip" :title="s.cmd">
+        <div v-for="s in snips" :key="s.id" class="snip" :title="s.script">
           <div class="sname">{{ s.name }}</div>
-          <div class="scmd mono">{{ s.cmd }}</div>
+          <div class="scmd mono">{{ s.script }}</div>
           <div class="sops">
             <el-button link type="primary" size="small" @click="run(s)">▶ 运行</el-button>
-            <el-button link size="small" @click="openEdit(s)">编辑</el-button>
             <el-button link type="danger" size="small" @click="remove(s)">删除</el-button>
           </div>
         </div>
@@ -301,7 +301,7 @@
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import { Bot, ChevronDown, ChevronUp, Copy, Search, TerminalSquare } from "lucide-vue-next";
 import { Terminal } from "@xterm/xterm";
@@ -311,6 +311,7 @@ import { createShareLink, listShareLinks, revokeShareLink } from "../api";
 import type { ShareLink, ShareLinkCreated } from "../api";
 import type { Server } from "../types";
 import { isWindows, supportsTerminal } from "../utils/nodePlatform";
+import { useSavedScripts, type SavedScript } from "../utils/savedScripts";
 import { createRequestEpoch } from "../utils/requestEpoch";
 import { useServers } from "../composables/useServers";
 import PageHead from "../components/PageHead.vue";
@@ -333,6 +334,7 @@ interface TermTab {
   ws: WebSocket | null;
   dataDisp: { dispose(): void } | null;
   ro: ResizeObserver | null;
+  contextHandler: ((e: MouseEvent) => void) | null;
   box: HTMLDivElement | null;
   epoch: ReturnType<typeof createRequestEpoch>;
   connSeq: number;
@@ -354,7 +356,7 @@ function newTabObj(serverId: string, requestedPath = ""): TermTab {
   return {
     id: `t${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     serverId, title: "", requestedPath,
-    term: null, fit: null, ws: null, dataDisp: null, ro: null, box: null,
+    term: null, fit: null, ws: null, dataDisp: null, ro: null, contextHandler: null, box: null,
     epoch: createRequestEpoch(), connSeq: 0, pendingInput: "", outputBuf: "",
     connected: false, connState: "connecting", retryCount: 0, retryTimer: null,
     waitTimer: null, waitResolve: null, userClosed: false,
@@ -362,54 +364,73 @@ function newTabObj(serverId: string, requestedPath = ""): TermTab {
   };
 }
 
-// 常用命令：本机 localStorage，各机器通用；备注必填方便辨认。
-interface Snip { id: string; name: string; cmd: string }
-const SNIP_KEY = "term-snippets";
-const DEFAULT_SNIPS: Snip[] = [
-  { id: "d1", name: "看磁盘", cmd: "df -h" },
-  { id: "d2", name: "看内存", cmd: "free -h" },
-  { id: "d3", name: "看容器", cmd: "docker ps" },
+// 统一脚本库：与批量执行弹窗共享 useSavedScripts（同一 localStorage key）。
+const { items: snips, load: loadSnips, add: addScript, remove: removeScript } = useSavedScripts();
+const LEGACY_SNIP_KEY = "term-snippets";
+// 终端页原内置预设（一二期已有功能）：迁移进统一库，避免升级后常用命令消失。
+const DEFAULT_SNIPS = [
+  { name: "看磁盘", cmd: "df -h" },
+  { name: "看内存", cmd: "free -h" },
+  { name: "看容器", cmd: "docker ps" },
 ];
-function loadSnips(): Snip[] {
+// 终端页历史自定义脚本一次性迁移进统一脚本库，保留原预设并去重（按 name+script）。
+function migrateLegacySnips() {
   try {
-    const raw = localStorage.getItem(SNIP_KEY);
-    if (raw === null) {
-      localStorage.setItem(SNIP_KEY, JSON.stringify(DEFAULT_SNIPS));
-      return [...DEFAULT_SNIPS];
+    const raw = localStorage.getItem(LEGACY_SNIP_KEY);
+    const existing = readLegacyFromStore();
+    let added = 0;
+    const merge = (list: { name?: string; cmd?: string }[]) => {
+      for (const s of list) {
+        if (!s || !s.cmd) continue;
+        const name = (s.name || "未命名脚本").trim();
+        const cmd = s.cmd.trim();
+        if (!cmd || existing.some(x => x.name === name && x.script === cmd)) continue;
+        addScript(name, cmd);
+        existing.push({ name, script: cmd });
+        added++;
+      }
+    };
+    // 原终端页默认预设无条件保留（统一库已有的按内容去重）。
+    merge(DEFAULT_SNIPS);
+    if (raw !== null) {
+      let arr: unknown = [];
+      try { arr = JSON.parse(raw); } catch { /* ignore malformed legacy data */ }
+      if (Array.isArray(arr)) merge(arr as { name?: string; cmd?: string }[]);
+      localStorage.removeItem(LEGACY_SNIP_KEY); // 迁移完成，避免重复导入
     }
-    const arr = JSON.parse(raw) as Snip[];
-    return Array.isArray(arr) ? arr.filter((s) => s && s.cmd) : [];
-  } catch { return []; }
+    if (added) ElMessage.success(`已迁移 ${added} 条历史常用命令到统一脚本库`);
+  } catch { /* ignore */ }
 }
-const snips = ref<Snip[]>(loadSnips());
-function persist() {
-  try { localStorage.setItem(SNIP_KEY, JSON.stringify(snips.value)); } catch { /* ignore */ }
+function readLegacyFromStore(): { name: string; script: string }[] {
+  // 直接从统一库当前 items 快照取，避免依赖未导出的 readSavedScripts。
+  return snips.value.map(s => ({ name: s.name, script: s.script }));
 }
+loadSnips();
+migrateLegacySnips();
+
 const show = ref(false);
-const ed = ref<Snip>({ id: "", name: "", cmd: "" });
+const ed = ref({ id: "", name: "", cmd: "" });
 function openAdd() { ed.value = { id: "", name: "", cmd: "" }; show.value = true; }
-function openEdit(s: Snip) { ed.value = { ...s }; show.value = true; }
 function save() {
   const name = ed.value.name.trim();
   const cmd = ed.value.cmd.trim();
   if (!name || !cmd) { ElMessage.warning("备注和命令都要填"); return; }
-  if (ed.value.id) {
-    const i = snips.value.findIndex((s) => s.id === ed.value.id);
-    if (i >= 0) snips.value[i] = { ...ed.value, name, cmd };
-  } else {
-    snips.value.push({ id: "s" + Date.now(), name, cmd });
-  }
-  persist(); show.value = false;
+  if (snips.value.some(s => s.name === name && s.script === cmd)) { ElMessage.info("该脚本已存在"); show.value = false; return; }
+  addScript(name, cmd);
+  show.value = false;
 }
-async function remove(s: Snip) {
+async function remove(s: SavedScript) {
   try {
     await ElMessageBox.confirm(`删除常用命令「${s.name}」？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
   } catch { return; }
-  snips.value = snips.value.filter((x) => x.id !== s.id);
-  persist();
+  removeScript(s.id);
 }
 
 const route = useRoute();
+const router = useRouter();
+// ?cmd= 初始命令仅消费一次：首次 WS 连接成功后下发，重连不再重复执行。
+const pendingInitialCmd = ref(String(route.query.cmd || ""));
+watch(() => route.query.cmd, (v) => { if (v) pendingInitialCmd.value = String(v); });
 const { servers: serverList, refresh: refreshServers } = useServers();
 const activeServerId = ref(localStorage.getItem("last_term_server") || "");
 const isGlobalView = computed(() => !route.params.id);
@@ -514,6 +535,38 @@ function attachTerminal(t: TermTab, box: HTMLDivElement) {
   t.fit = new FitAddon();
   t.term.loadAddon(t.fit);
   t.term.open(box);
+  // Ctrl+Shift+C 有选区时复制并拦截（避免误发 Ctrl+C 中断远端进程）；
+  // Ctrl+Shift+V 从剪贴板读取并写入终端；无选区时 Ctrl+Shift+C 不拦截，保留原生发送。
+  t.term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+    if (!e.ctrlKey || !e.shiftKey) return true;
+    const key = e.key.toLowerCase();
+    if (key === "c" && t.term!.hasSelection()) {
+      e.preventDefault();
+      void copyText(t.term!.getSelection()).then(ok => {
+        if (ok) ElMessage.success("已复制选区");
+      });
+      return false;
+    }
+    if (key === "v") {
+      e.preventDefault();
+      void pasteFromClipboard();
+      return false;
+    }
+    return true;
+  });
+  // 右键菜单：有选区时复制，否则粘贴剪贴板内容。
+  const contextHandler = (e: MouseEvent) => {
+    e.preventDefault();
+    if (t.term?.hasSelection()) {
+      void copyText(t.term.getSelection()).then(ok => {
+        if (ok) ElMessage.success("已复制选区");
+      });
+    } else {
+      void pasteFromClipboard();
+    }
+  };
+  t.contextHandler = contextHandler;
+  box.addEventListener("contextmenu", contextHandler);
   t.dataDisp = t.term.onData((d) => {
     if (!t.ws || t.connSeq !== (t.ws as any).__seq || t.ws.readyState === WebSocket.CLOSED || t.ws.readyState === WebSocket.CLOSING) {
       bufferInput(t, d); reconnectTab(t.id); return;
@@ -531,6 +584,23 @@ function attachTerminal(t: TermTab, box: HTMLDivElement) {
 function bufferInput(t: TermTab, d: string) {
   t.pendingInput += d;
   if (t.pendingInput.length > 4096) t.pendingInput = "";
+}
+// 从剪贴板读取文本写入当前终端（Ctrl+Shift+V / 右键菜单 / 工具栏「粘贴」共用）。
+async function pasteFromClipboard() {
+  const t = activeTab.value;
+  if (!t) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text) return;
+    if (t.ws?.readyState === WebSocket.OPEN && t.connSeq === (t.ws as any).__seq) {
+      t.ws.send(JSON.stringify({ op: "input", data: text }));
+    } else {
+      bufferInput(t, text); // 断线时缓存，重连后自动下发
+      ElMessage.info("终端重连中，剪贴板内容将在连接后写入");
+    }
+  } catch {
+    ElMessage.warning("无法读取剪贴板，请使用 Ctrl+V 或浏览器允许的剪贴板权限");
+  }
 }
 function sendResize(t: TermTab) {
   if (!t.fit || !t.box || !t.box.isConnected || t.box.offsetParent === null) return;
@@ -579,6 +649,8 @@ function closeTab(id: string) {
   t.epoch.invalidate();
   try { t.dataDisp?.dispose(); } catch { /* ignore */ }
   t.dataDisp = null;
+  if (t.contextHandler && t.box) { try { t.box.removeEventListener("contextmenu", t.contextHandler); } catch { /* ignore */ } }
+  t.contextHandler = null;
   try { t.ro?.disconnect(); } catch { /* ignore */ }
   t.ro = null;
   try { t.term?.dispose(); } catch { /* ignore */ }
@@ -766,6 +838,13 @@ async function openSocket(t: TermTab, session: string, mySeq: number) {
       const data = t.pendingInput; t.pendingInput = "";
       try { sock.send(JSON.stringify({ op: "input", data })); } catch { /* ignore */ }
     }
+    // URL ?cmd= 一次性初始命令（例如容器页「交互终端」跳转）：连接成功后下发，随后清除 query 防止刷新重复执行。
+    if (pendingInitialCmd.value) {
+      const initialCmd = pendingInitialCmd.value;
+      pendingInitialCmd.value = "";
+      void router.replace({ query: { ...route.query, cmd: undefined } });
+      try { sock.send(JSON.stringify({ op: "input", data: initialCmd + "\r" })); } catch { /* ignore */ }
+    }
     // URL ?path= 自动 cd：路径先 base64 编码，远端 base64 -d 还原后经 printf %q 安全引用。
     if (t.requestedPath) {
       const p = t.requestedPath;
@@ -794,10 +873,10 @@ function b64ShellPath(p: string): string {
 function shQuotePosix(s: string): string { return `'${s.replace(/'/g, "'\\''")}'`; }
 
 // 一键运行：命令 + 回车直接发 PTY。
-async function run(s: Snip) {
+async function run(s: SavedScript) {
   const t = activeTab.value;
   if (!t) { ElMessage.warning("请先打开终端标签"); return; }
-  sendToTab(t, s.cmd + "\r", s.name);
+  sendToTab(t, s.script + "\r", s.name);
 }
 function runCmdDirect(cmd: { label: string; cmd: string; danger?: boolean }) {
   const t = activeTab.value;
@@ -938,7 +1017,8 @@ watch(findQuery, (q) => {
   if (findMatches.value.length) jumpToMatch(0);
 });
 
-const QUICK_COMMANDS = [
+type QuickCmdItem = { label: string; cmd: string; danger?: boolean };
+const QUICK_COMMANDS: QuickCmdItem[] = [
   { label: "htop", cmd: "htop" },
   { label: "docker ps", cmd: "docker ps" },
   { label: "df -h", cmd: "df -h" },
@@ -948,6 +1028,16 @@ const QUICK_COMMANDS = [
   { label: "BBR状态", cmd: "sysctl net.ipv4.tcp_congestion_control" },
   { label: "清理缓存", cmd: "sync; echo 3 > /proc/sys/vm/drop_caches && echo '缓存已清理'", danger: true },
 ];
+// Windows ConPTY 节点：展示适配 PowerShell 的快捷命令（不再整块隐藏快捷面板）。
+const WINDOWS_QUICK_COMMANDS: QuickCmdItem[] = [
+  { label: "Get-Process", cmd: "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10" },
+  { label: "Get-Service", cmd: "Get-Service | Where-Object {$_.Status -eq 'Running'} | Select-Object -First 20" },
+  { label: "netstat -ano", cmd: "netstat -ano | findstr LISTENING" },
+  { label: "磁盘空间", cmd: "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free" },
+  { label: "系统信息", cmd: "systeminfo | Select-Object -First 20" },
+  { label: "IP 配置", cmd: "ipconfig" },
+];
+const activeQuickCommands = computed(() => isWindows(tabServerInfo(activeTab.value)) ? WINDOWS_QUICK_COMMANDS : QUICK_COMMANDS);
 
 // ==================== 分享链接 ====================
 const shareCap = computed(() => !!activeTab.value?.shareCap);

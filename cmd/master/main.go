@@ -165,6 +165,26 @@ func main() {
 	realm.Sender = func(serverID string, rules []realm.Rule) error {
 		return app.Hub.Send(serverID, proto.CmdApplyRealm, map[string]any{"toml": realm.RenderTOML(rules)})
 	}
+	realm.Dialer = func(serverID, address string) (*proto.NetDialResult, error) {
+		if !app.AgentSupports(serverID, "net_dial.v1") {
+			return nil, realm.ErrDialerUnsupported
+		}
+		trace, err := app.Hub.SendTrace(serverID, proto.CmdNetDial, map[string]any{
+			"network": "tcp", "address": address, "timeout_ms": 4000,
+		})
+		if err != nil {
+			return nil, err
+		}
+		raw, ok := app.Hub.Wait(trace, 8*time.Second)
+		if !ok {
+			return nil, errors.New("net dial timeout")
+		}
+		var result proto.NetDialResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
 	frp.Sender = func(serverID, toml string) error {
 		return app.Hub.Send(serverID, proto.CmdApplyFRP, map[string]any{"toml": toml})
 	}

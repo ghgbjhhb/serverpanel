@@ -154,6 +154,8 @@
                 <a class="fname" @click.prevent="openRow(row)">
                   <Folder v-if="row.dir" class="ficon dir" /><FileImage v-else-if="isImage(row.name)" class="ficon image" /><FileText v-else class="ficon file" />
                   <span class="ftext">{{ row.name }}</span>
+                  <span v-if="row.is_symlink" class="symlink-badge" :title="row.link_target ? '-> ' + row.link_target : '软链接'">链接</span>
+                  <span v-if="row.is_symlink && row.link_target" class="symlink-target mono" :title="row.link_target">-&gt; {{ row.link_target }}</span>
                 </a>
               </template>
             </el-table-column>
@@ -211,6 +213,15 @@
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
+              <el-button
+                v-if="archiveCap"
+                size="small"
+                type="primary"
+                plain
+                :disabled="bulkBusy || downloading || !selectedRows.length"
+                :loading="bulkDownloadBusy"
+                @click="bulkDownload"
+              >打包下载</el-button>
               <el-button link size="small" @click="clearSelection">取消选择</el-button>
             </div>
           </transition>
@@ -474,7 +485,7 @@ const { server: s } = useServer(() => route.params.id as string);
 const sid = () => route.params.id as string;
 const filesCap = computed(() => supportsFiles(s.value));
 
-interface FileEntry { name: string; size: number; dir: boolean; mode: string; mod_time: string; }
+interface FileEntry { name: string; size: number; dir: boolean; mode: string; mod_time: string; is_symlink?: boolean; link_target?: string; }
 const windows = computed(() => isWindows(s.value));
 const path = ref("/");
 const pathInput = ref("/");
@@ -653,6 +664,14 @@ function onEditorTab(e: KeyboardEvent) {
 }
 
 async function edit(row: FileEntry) {
+  if (row.is_symlink && !row.dir) {
+    ElMessage.warning(
+      row.link_target
+        ? `“${row.name}” 是指向 ${row.link_target} 的软链接，软链接禁止覆写，请直接编辑目标文件。`
+        : `“${row.name}” 是软链接，软链接禁止覆写，请直接编辑目标文件。`,
+    );
+    return;
+  }
   const serverId = sid();
   const directory = path.value;
   const p = join(directory, row.name);
@@ -793,6 +812,7 @@ async function saveEdit() {
 // ==================== 多选 / 批量操作 / 压缩包 ====================
 const selectedRows = ref<FileEntry[]>([]);
 const bulkBusy = ref(false);
+const bulkDownloadBusy = ref(false);
 function onSelectionChange(rows: FileEntry[]) { selectedRows.value = rows || []; }
 function clearSelection() { selectedRows.value = []; }
 const extracting = ref("");
@@ -1196,6 +1216,43 @@ async function download(fullPath: string, name: string, serverId: string) {
     if (showDownloadWidget.value) {
       downloadHideTimer = window.setTimeout(() => { showDownloadWidget.value = false; }, 3000);
     }
+  }
+}
+
+/** 三期：多选批量打包下载 —— 远端打包到临时 zip，复用 download()（大文件自动分块），finally 清理临时文件。 */
+async function bulkDownload() {
+  const targets = selectedRows.value.slice();
+  if (!targets.length || bulkDownloadBusy.value) return;
+  if (!archiveCap.value) { ElMessage.warning("当前节点不支持打包下载"); return; }
+  if (downloading.value) { ElMessage.warning("已有下载任务正在进行，请先等待"); return; }
+  const serverId = sid();
+  const directory = path.value;
+  const ts = Date.now();
+  // Linux 用 /tmp，Windows 用当前盘根下的临时 zip，均为面板专用命名。
+  const tmpPath = windows.value
+    ? joinFilePath(fileRoot(s.value), `panel-dl-${ts}.zip`, true)
+    : `/tmp/panel-dl-${ts}.zip`;
+  const dlName = `panel-download-${ts}.zip`;
+  bulkDownloadBusy.value = true;
+  try {
+    ElMessage.info(`正在打包选中的 ${targets.length} 项到 ${tmpPath}…`);
+    const res = await api.post(`/servers/${serverId}/files/archive`, {
+      srcs: targets.map(r => join(directory, r.name)),
+      dst: tmpPath,
+    });
+    if (res.status === 202) throw new Error("Agent 仍在打包，结果未确认，请稍后重试");
+    if (res.data?.status !== "ok") throw new Error(res.data?.error || "Agent 未确认打包完成");
+    if (sid() !== serverId) { ElMessage.warning("服务器已切换，已取消下载"); return; }
+    ElMessage.success("打包完成，正在下载临时压缩包…");
+    await download(tmpPath, dlName, serverId);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "打包下载失败"));
+  } finally {
+    // 下载完成或失败后都要清理远端临时 zip；即使服务器已切换，也针对原服务器尽力清理。
+    try {
+      await api.delete(`/servers/${serverId}/files`, { data: { path: tmpPath, confirm: true } });
+    } catch { /* 清理失败不影响主流程 */ }
+    bulkDownloadBusy.value = false;
   }
 }
 
@@ -2076,6 +2133,8 @@ onUnmounted(() => {
 .ficon.dir { color: var(--warn); }
 .ficon.file { color: var(--ink-3); }
 .ficon.image { color: var(--info); }
+.symlink-badge { flex-shrink: 0; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px; background: var(--brand-bg); color: var(--brand); border: 1px solid var(--border); cursor: help; }
+.symlink-target { flex-shrink: 0; font-size: 11px; color: var(--ink-3); cursor: help; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bulk-bar {
   position: sticky; bottom: 12px; margin: 12px auto 0; width: fit-content;
   display: flex; align-items: center; gap: 10px; padding: 8px 14px;
