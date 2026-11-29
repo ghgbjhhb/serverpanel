@@ -3,9 +3,10 @@
     <template #icon><ServerIcon class="hicon" /></template>
     <template #actions>
       <div class="filters">
-        <el-input v-model="q" placeholder="搜索名称 / IP / IPv6" clearable class="filter-search" />
+        <el-input v-model="q" placeholder="搜索名称 / IP / IPv6 / 备注" clearable class="filter-search" />
         <el-select v-model="filt" placeholder="状态" clearable class="filter-status">
           <el-option label="在线" value="online" /><el-option label="离线" value="offline" />
+          <el-option :label="alertCount ? `告警中 (${alertCount})` : '告警中'" value="alert" />
         </el-select>
         <el-select v-model="grp" placeholder="全部组" clearable filterable class="filter-group">
           <el-option v-for="g in groupOptions" :key="g" :label="g" :value="g" />
@@ -26,6 +27,9 @@
         <span v-if="selectedOfflineCount > 0" class="batch-sub-warn">({{ selectedOfflineCount }} 台离线)</span>
         <el-divider direction="vertical" />
         <el-button link size="small" @click="clearSelection">取消全选</el-button>
+        <el-button v-if="shown.length > selectedServers.length" link size="small" type="primary" @click="selectAllFiltered">
+          选中全部筛选结果 ({{ shown.length }})
+        </el-button>
         <el-button v-if="selectedOfflineCount > 0" link size="small" type="primary" @click="selectOnlyOnline">
           仅选在线 ({{ selectedOnlineCount }})
         </el-button>
@@ -36,6 +40,12 @@
         </el-button>
         <el-button v-if="!selectedServers.some(isWindows)" type="primary" size="small" @click="openBatchShareDialog">
           <Terminal :size="14" style="margin-right: 4px" />批量导出 AI 终端链接
+        </el-button>
+        <el-button type="warning" plain size="small" :loading="batchBusy === 'restart'" :disabled="!!batchBusy" @click="batchRestartAgent">
+          <RotateCw :size="14" style="margin-right: 4px" />批量重启 Agent
+        </el-button>
+        <el-button type="primary" plain size="small" :loading="batchBusy === 'reapply'" :disabled="!!batchBusy" @click="batchReapply">
+          <RefreshCw :size="14" style="margin-right: 4px" />批量重推配置
         </el-button>
         <el-button size="small" @click="openBatchGroupDialog">
           <FolderInput :size="14" style="margin-right: 4px" />批量改分组
@@ -65,7 +75,10 @@
       </template>
       <el-table-column type="selection" :reserve-selection="true" width="45" />
       <el-table-column label="状态" width="90" sortable :sort-method="(a: Server, b: Server) => a.status.localeCompare(b.status)">
-        <template #default="{ row }"><span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span></template>
+        <template #default="{ row }">
+          <span class="st" :class="row.status === 'online' ? 'ok' : 'bad'">{{ row.status === 'online' ? '在线' : '离线' }}</span>
+          <span v-if="hasAlert(row)" class="alert-dot" :title="alertReason(row)">告警</span>
+        </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="170" sortable :sort-method="(a: Server, b: Server) => (a.name || a.id).localeCompare(b.name || b.id)">
         <template #default="{ row }">
@@ -94,15 +107,33 @@
       <el-table-column label="内存" width="140" sortable :sort-method="(a: Server, b: Server) => memPct(a) - memPct(b)">
         <template #default="{ row }"><Meter :val="memPct(row)" /></template>
       </el-table-column>
+      <el-table-column label="磁盘" width="140" sortable :sort-method="(a: Server, b: Server) => diskPct(a) - diskPct(b)">
+        <template #default="{ row }">
+          <span :title="diskTitle(row)"><Meter :val="diskPct(row)" /></span>
+        </template>
+      </el-table-column>
       <el-table-column label="心跳" width="120" sortable :sort-method="(a: Server, b: Server) => (new Date(a.last_heartbeat || 0).getTime()) - (new Date(b.last_heartbeat || 0).getTime())">
         <template #default="{ row }"><span class="muted" :title="fmtTime(row.last_heartbeat)">{{ agoTs(row.last_heartbeat) }}</span></template>
       </el-table-column>
-      <el-table-column label="操作" width="176" fixed="right" class-name="ops-cell">
+      <el-table-column label="操作" width="200" fixed="right" class-name="ops-cell">
         <template #default="{ row }">
           <span class="ops-group">
             <el-button v-if="row.status === 'online' && supportsTerminal(row)" link type="primary" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}/terminal`)">终端</el-button>
             <el-button v-if="row.status === 'online'" link type="primary" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}/files`)">文件</el-button>
             <el-button link type="info" size="small" class="op-btn" @click.stop="$router.push(`/servers/${row.id}`)">详情</el-button>
+            <el-dropdown trigger="click" size="small" @command="(cmd: string) => onRowCommand(cmd, row)">
+              <el-button link type="info" size="small" class="op-btn more-btn" aria-label="更多运维操作" @click.stop>更多 ▾</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="firewall" :disabled="!supportsFirewall(row)">防火墙</el-dropdown-item>
+                  <el-dropdown-item command="logs" :disabled="!supportsLogs(row)">日志</el-dropdown-item>
+                  <el-dropdown-item command="realm" :disabled="!supportsRealm(row)">端口转发</el-dropdown-item>
+                  <el-dropdown-item divided command="restart" :disabled="row.status !== 'online' || isWindows(row)">重启 Agent</el-dropdown-item>
+                  <el-dropdown-item command="upgrade" :disabled="row.status !== 'online' || isWindows(row)">升级 Agent</el-dropdown-item>
+                  <el-dropdown-item command="reapply" :disabled="row.status !== 'online'">重推配置</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button link type="danger" size="small" class="op-btn" :loading="delId === row.id" @click.stop="askRemove(row)">删除</el-button>
           </span>
         </template>
@@ -269,24 +300,46 @@
       <el-button type="primary" :loading="batchGroupBusy" @click="confirmBatchGroup">保存分组</el-button>
     </template>
   </el-dialog>
+
+  <!-- 批量逐台结果：成功数 + 失败机器名与原因，便于闭环处理 -->
+  <el-dialog v-model="batchReportShow" :title="batchReportTitle" width="560px">
+    <div class="report-summary">
+      共 <b>{{ batchReportTotal }}</b> 台，成功 <b class="ok">{{ batchReportOk }}</b> 台，
+      失败 <b class="bad">{{ batchReportFailures.length }}</b> 台。
+      <span v-if="batchReportOk > 0" class="muted">（成功项已生效，无需重试）</span>
+    </div>
+    <el-table :data="batchReportFailures" size="small" max-height="320px" empty-text="全部成功">
+      <el-table-column label="失败服务器" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.name }}</template>
+      </el-table-column>
+      <el-table-column label="原因" min-width="240" show-overflow-tooltip>
+        <template #default="{ row }"><span class="fail-reason">{{ row.reason }}</span></template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <el-button @click="batchReportShow = false">知道了</el-button>
+      <el-button v-if="batchReportFailures.length" type="primary" plain @click="keepFailuresSelected">仅保留失败项勾选</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Server as ServerIcon, Terminal, FolderInput, Trash2, Bot, Play } from "lucide-vue-next";
+import { Server as ServerIcon, Terminal, FolderInput, Trash2, Bot, Play, RefreshCw, RotateCw } from "lucide-vue-next";
 import {
   api, ago, copyText, createMCPLink, errMsg, fmtTime, listMCPLinks, memPct, revokeMCPLink,
-  type MCPLink, type Server
+  type AlertItem, type MCPLink, type Server
 } from "../api";
 import Meter from "../components/Meter.vue";
 import PageHead from "../components/PageHead.vue";
 import ServerRenameDialog from "../components/ServerRenameDialog.vue";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServers } from "../composables/useServers";
+import { loadSharedAlerts } from "../composables/sharedAlerts";
 import { resolveSelectedServers, retainSelectedIds } from "../utils/serverSelection";
-import { isWindows, supportsTerminal } from "../utils/nodePlatform";
+import { isWindows, supportsFirewall, supportsLogs, supportsRealm, supportsTerminal } from "../utils/nodePlatform";
 import { serverAddress } from "../utils/serverAddress";
 
 // 两个重型批量弹窗仅在实际点击批量操作时才加载，避免进入本页就下载其代码。
@@ -356,12 +409,52 @@ async function revokeMCP(id: number) {
 // 操作时始终从最新的完整列表取得当前对象（包括被筛选隐藏的服务器）。
 const tableRef = ref();
 const selectedServerIds = ref<string[]>([]);
+// 跨页全选期间抑制 selection-change 的中间态回写，避免选择集合被逐步覆盖抖动。
+let suppressSelectionSync = false;
 const selectedServers = computed(() => resolveSelectedServers(servers.value, selectedServerIds.value));
 const selectedOnlineCount = computed(() => selectedServers.value.filter(s => s.status === "online").length);
 const selectedOfflineCount = computed(() => selectedServers.value.filter(s => s.status !== "online").length);
 
-function handleSelectionChange(val: Server[]) {
-  selectedServerIds.value = retainSelectedIds(val.map(s => s.id), servers.value);
+// ==================== 共享告警：状态筛选「告警中」与行标记 ====================
+const alerts = ref<AlertItem[]>([]);
+const firingAlertIds = computed(() => new Set(alerts.value.filter(a => a.status === "firing").map(a => a.server_id)));
+
+// 下发失败也视为需要处理的告警：优先读模块维度 last_apply_by_kind，回退旧 last_apply 文本。
+function failedApplyReason(s: Server): string {
+  const byKind = s.last_apply_by_kind;
+  if (byKind && typeof byKind === "object") {
+    for (const [kind, rec] of Object.entries(byKind)) {
+      if (/fail|error/i.test(rec?.status || "")) return `${kind} 下发失败${rec?.message ? `：${rec.message}` : ""}`;
+    }
+  }
+  if (s.last_apply && /fail|error/i.test(s.last_apply)) return `最近下发失败：${s.last_apply}`;
+  return "";
+}
+
+function alertReason(s: Server): string {
+  const reasons: string[] = [];
+  if (firingAlertIds.value.has(s.id)) {
+    const msgs = alerts.value.filter(a => a.status === "firing" && a.server_id === s.id).map(a => a.message).filter(Boolean);
+    reasons.push(msgs.length ? msgs.slice(0, 2).join("；") : "存在未恢复告警");
+  }
+  const applied = failedApplyReason(s);
+  if (applied) reasons.push(applied);
+  return reasons.join("；") || "正常";
+}
+
+function hasAlert(s: Server): boolean {
+  return firingAlertIds.value.has(s.id) || !!failedApplyReason(s);
+}
+
+const alertCount = computed(() => servers.value.filter(hasAlert).length);
+
+async function loadAlerts() {
+  try {
+    const snap = await loadSharedAlerts();
+    alerts.value = snap.items;
+  } catch {
+    // 告警为辅助筛选维度：加载失败不清空已有快照，也不阻断主表。
+  }
 }
 
 // 真正删除了服务器时才取消其选择；普通轮询、状态变化、筛选和重新排序都保留选择。
@@ -387,6 +480,41 @@ function selectOnlyOnline() {
     }
   });
 }
+
+// 跨页全选：一次性把「全部筛选结果」选中，而不是只勾当前页。
+// el-table 已开启 reserve-selection，非当前页行通过 row-key 保留在表格内部的选中集里，
+// 因此这里对全部筛选结果逐行 toggle 即可；批量操作始终以完整列表为准。
+async function selectAllFiltered() {
+  const targets = shown.value;
+  if (!targets.length) {
+    ElMessage.info("当前筛选结果为空");
+    return;
+  }
+  suppressSelectionSync = true;
+  try {
+    tableRef.value?.clearSelection();
+    for (const row of targets) tableRef.value?.toggleRowSelection(row, true, false);
+  } finally {
+    suppressSelectionSync = false;
+  }
+  await nextTick();
+  // 以筛选结果为准写入选择集合（轮询快照替换时行对象可能已被换新）。
+  selectedServerIds.value = targets.map(s => s.id);
+  const pageCount = visibleRows.value.length;
+  ElMessage.success(
+    `已选中全部筛选结果 ${targets.length} 台` + (pageCount < targets.length ? `（当前页 ${pageCount} 台，其余跨页保留）` : "")
+  );
+}
+
+function handleSelectionChange(val: Server[]) {
+  // 跨页全选期间由 selectAllFiltered 统一写入 ID，逐行勾选产生的中途事件需忽略，
+  // 否则每勾一台都会用「当前已勾集合」覆盖一次，导致选择抖动。
+  if (suppressSelectionSync) return;
+  // reserve-selection 保留了跨页选中行，selection-change 返回的是完整选中集；
+  // 仍以服务器 ID 为唯一依据，避免快照换行对象后引用失配。
+  selectedServerIds.value = retainSelectedIds(val.map(s => s.id), servers.value);
+}
+
 
 function onRowClick(row: Server, column: any) {
   if (column?.type === "selection") return;
@@ -429,6 +557,10 @@ async function copyStr(text: string) {
 const batchGroupShow = ref(false);
 const batchGroupBusy = ref(false);
 const batchTargetGroup = ref("");
+// 批量运维进行中的动作（restart / reapply），用于按钮 loading 与防重复点击。
+const batchBusy = ref<"" | "restart" | "reapply">("");
+// 行内运维进行中的服务器 ID（重启/升级/重推）。
+const rowBusyId = ref("");
 
 function openBatchGroupDialog() {
   if (!selectedServers.value.length) {
@@ -441,14 +573,32 @@ function openBatchGroupDialog() {
 
 async function confirmBatchGroup() {
   const newGroup = batchTargetGroup.value.trim();
+  const targets = selectedServers.value.slice();
+  if (!targets.length) return;
   batchGroupBusy.value = true;
   try {
-    await Promise.all(
-      selectedServers.value.map(s => api.patch(`/servers/${s.id}`, { group: newGroup }))
+    // allSettled：单台 404/离线不会让整体报错，也不会误清其它成功项。
+    const results = await Promise.allSettled(
+      targets.map(s => api.patch(`/servers/${s.id}`, { group: newGroup }))
     );
-    ElMessage.success(`已成功修改 ${selectedServers.value.length} 台服务器的分组`);
-    batchGroupShow.value = false;
-    clearSelection();
+    const failures: BatchFailure[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "rejected") failures.push({ name: serverLabel(targets[i]), reason: errMsg(r.reason, "未知错误") });
+    });
+    const ok = targets.length - failures.length;
+    if (!failures.length) {
+      ElMessage.success(`已成功修改 ${ok} 台服务器的分组`);
+      batchGroupShow.value = false;
+      clearSelection();
+    } else {
+      ElMessage.warning(`${ok} 台分组修改成功，${failures.length} 台失败`);
+      batchGroupShow.value = false;
+      // 仅保留失败机器的勾选，便于直接重试。
+      const failedIds = targets.filter((_, i) => results[i].status === "rejected").map(s => s.id);
+      tableRef.value?.clearSelection();
+      selectedServerIds.value = failedIds;
+      showBatchReport("批量修改分组：部分失败", ok, failures, failedIds);
+    }
     await load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "批量修改分组失败"));
@@ -463,7 +613,8 @@ async function batchDelete() {
     ElMessage.warning("请先勾选需要操作的服务器");
     return;
   }
-  const count = selectedServers.value.length;
+  const targets = selectedServers.value.slice();
+  const count = targets.length;
   try {
     await ElMessageBox.confirm(
       `确定要删除选中的 ${count} 台服务器吗？其 Token、监控数据与规则将一并清除，在线 Agent 会被断开。此操作不可恢复！`,
@@ -475,16 +626,266 @@ async function batchDelete() {
   }
   loading.value = true;
   try {
-    await Promise.all(
-      selectedServers.value.map(s => api.delete(`/servers/${s.id}?confirm=true`))
+    const results = await Promise.allSettled(
+      targets.map(s => api.delete(`/servers/${s.id}?confirm=true`))
     );
-    ElMessage.success(`已成功删除 ${count} 台服务器`);
-    clearSelection();
+    const failures: BatchFailure[] = [];
+    const failedIds: string[] = [];
+    results.forEach((r, i) => {
+      if (r.status === "rejected") {
+        // 404 表示该机器已被其它会话删除，视为“已达成目标”，不列入失败。
+        const status = (r.reason as { response?: { status?: number } })?.response?.status;
+        if (status === 404) return;
+        failures.push({ name: serverLabel(targets[i]), reason: errMsg(r.reason, "未知错误") });
+        failedIds.push(targets[i].id);
+      }
+    });
+    const ok = count - failures.length;
     await load();
+    if (!failures.length) {
+      ElMessage.success(`已成功删除 ${ok} 台服务器`);
+      clearSelection();
+    } else {
+      // 只取消成功删除的机器，失败项保留勾选以便重试。
+      tableRef.value?.clearSelection();
+      for (const row of visibleRows.value) {
+        if (failedIds.includes(row.id)) tableRef.value?.toggleRowSelection(row, true);
+      }
+      selectedServerIds.value = failedIds;
+      ElMessage.warning(`${ok} 台删除成功，${failures.length} 台失败`);
+      showBatchReport("批量删除：部分失败", ok, failures, failedIds);
+    }
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "批量删除失败"));
   } finally {
     loading.value = false;
+  }
+}
+
+// ==================== 逐台结果闭环：失败节点清单 ====================
+interface BatchFailure { name: string; reason: string }
+const batchReportShow = ref(false);
+const batchReportTitle = ref("");
+const batchReportOk = ref(0);
+const batchReportFailures = ref<BatchFailure[]>([]);
+const batchReportTotal = ref(0);
+// 失败机器 ID：用于「仅保留失败项勾选」，让用户可以直接重试。
+const batchReportFailedIds = ref<string[]>([]);
+
+function showBatchReport(title: string, ok: number, failures: BatchFailure[], failedIds: string[] = []) {
+  batchReportTitle.value = title;
+  batchReportOk.value = ok;
+  batchReportFailures.value = failures;
+  batchReportTotal.value = ok + failures.length;
+  batchReportFailedIds.value = failedIds;
+  batchReportShow.value = true;
+}
+
+function keepFailuresSelected() {
+  const ids = new Set(batchReportFailedIds.value);
+  if (!ids.size) {
+    batchReportShow.value = false;
+    return;
+  }
+  tableRef.value?.clearSelection();
+  for (const row of visibleRows.value) tableRef.value?.toggleRowSelection(row, ids.has(row.id), false);
+  selectedServerIds.value = Array.from(ids);
+  batchReportShow.value = false;
+  ElMessage.info(`已保留 ${ids.size} 台失败服务器的勾选，可直接重试`);
+}
+
+function serverLabel(s: Server): string {
+  return s.name || s.hostname || serverAddress(s) || s.id;
+}
+
+// 批量运维统一入口：并发下发、逐台收集结果，失败不中断其它机器。
+async function runBatch(
+  title: string,
+  targets: Server[],
+  action: (s: Server) => Promise<unknown>,
+  reasonOf?: (s: Server, result: unknown) => string
+): Promise<number> {
+  const results = await Promise.allSettled(targets.map(action));
+  const failures: BatchFailure[] = [];
+  const failedIds: string[] = [];
+  results.forEach((r, i) => {
+    if (r.status === "rejected") {
+      failures.push({ name: serverLabel(targets[i]), reason: errMsg(r.reason, "未知错误") });
+      failedIds.push(targets[i].id);
+      return;
+    }
+    const extra = reasonOf?.(targets[i], r.value) || "";
+    if (extra) {
+      failures.push({ name: serverLabel(targets[i]), reason: extra });
+      failedIds.push(targets[i].id);
+    }
+  });
+  const ok = targets.length - failures.length;
+  if (failures.length) {
+    ElMessage.warning(`${title}：${ok} 台成功，${failures.length} 台失败`);
+    showBatchReport(`${title}：部分失败`, ok, failures, failedIds);
+  } else {
+    ElMessage.success(`${title}：${ok} 台全部成功`);
+  }
+  return ok;
+}
+
+function batchTargets(predicate: (s: Server) => boolean, label: string): Server[] {
+  const all = selectedServers.value;
+  const targets = all.filter(predicate);
+  const skipped = all.length - targets.length;
+  if (!targets.length) {
+    ElMessage.warning(`没有可${label}的服务器（${skipped} 台因离线或平台不支持被跳过）`);
+    return [];
+  }
+  return targets;
+}
+
+// 重新下发单台配置，返回失败模块摘要（成功返回空串）。
+async function reapplyOne(s: Server): Promise<string> {
+  const { data } = await api.post<{ ok?: boolean; results?: { module: string; ok: boolean; error?: string }[] }>(
+    `/servers/${s.id}/reapply`, { confirm: true }
+  );
+  if (data?.ok === false) {
+    const bad = (data.results || []).filter(r => !r.ok).map(r => `${r.module}${r.error ? `(${r.error})` : ""}`);
+    return bad.length ? `模块下发失败：${bad.join("、")}` : "部分配置下发失败";
+  }
+  return "";
+}
+
+// 批量重启 Agent（仅在线且非 Windows 节点）。
+async function batchRestartAgent() {
+  const targets = batchTargets(s => s.status === "online" && !isWindows(s), "重启 Agent ");
+  if (!targets.length) return;
+  try {
+    await ElMessageBox.confirm(
+      `将向选中的 ${targets.length} 台在线服务器下发「重启 Agent」指令，约 5 秒后自动重连；重启期间终端/文件等操作会短暂中断。`,
+      "确认批量重启 Agent",
+      { type: "warning", confirmButtonText: `重启 (${targets.length}台)`, cancelButtonText: "取消" }
+    );
+  } catch {
+    return;
+  }
+  batchBusy.value = "restart";
+  try {
+    await runBatch("批量重启 Agent", targets, s => api.post(`/servers/${s.id}/restart`));
+    // Agent 重启后版本/心跳会变化，稍后刷新一次列表。
+    window.setTimeout(() => { void load(); }, 4000);
+  } finally {
+    batchBusy.value = "";
+  }
+}
+
+// 批量重推配置（仅在线节点，Windows 也可用）。
+async function batchReapply() {
+  const targets = batchTargets(s => s.status === "online", "重推配置 ");
+  if (!targets.length) return;
+  try {
+    await ElMessageBox.confirm(
+      `将向选中的 ${targets.length} 台在线服务器重新下发全部已保存配置（防火墙、端口转发、容器等），并按模块返回结果。`,
+      "确认批量重推配置",
+      { type: "warning", confirmButtonText: `重推 (${targets.length}台)`, cancelButtonText: "取消" }
+    );
+  } catch {
+    return;
+  }
+  batchBusy.value = "reapply";
+  try {
+    await runBatch("批量重推配置", targets, reapplyOne);
+    await load();
+  } finally {
+    batchBusy.value = "";
+  }
+}
+
+// 行内「更多」菜单：快捷跳转 + 原地运维（均带二次确认与明确后果提示）。
+async function onRowCommand(cmd: string, row: Server) {
+  switch (cmd) {
+    case "firewall":
+      void router.push(`/servers/${row.id}/firewall`);
+      return;
+    case "logs":
+      void router.push(`/servers/${row.id}/logs`);
+      return;
+    case "realm":
+      void router.push(`/servers/${row.id}/realm`);
+      return;
+    case "restart":
+      await rowRestart(row);
+      return;
+    case "upgrade":
+      await rowUpgrade(row);
+      return;
+    case "reapply":
+      await rowReapply(row);
+      return;
+  }
+}
+
+async function rowRestart(row: Server) {
+  if (row.status !== "online" || isWindows(row)) return;
+  try {
+    await ElMessageBox.confirm(
+      `重启服务器 ${serverLabel(row)} 的 Agent？指令下发后进程退出并由 systemd 自动拉起，约 5 秒后重连，期间终端/文件操作会中断。`,
+      "确认重启 Agent",
+      { type: "warning", confirmButtonText: "重启", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  rowBusyId.value = row.id;
+  try {
+    await api.post(`/servers/${row.id}/restart`);
+    ElMessage.success(`已向 ${serverLabel(row)} 下发重启指令`);
+    window.setTimeout(() => { void load(); }, 4000);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "重启 Agent 失败"));
+  } finally {
+    rowBusyId.value = "";
+  }
+}
+
+async function rowUpgrade(row: Server) {
+  if (row.status !== "online" || isWindows(row)) return;
+  try {
+    await ElMessageBox.confirm(
+      `从主控拉取新 Agent 二进制并重启 ${serverLabel(row)}？升级失败时 5 分钟内自动回滚，升级期间该节点会短暂离线。`,
+      "确认升级 Agent",
+      { type: "warning", confirmButtonText: "升级", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  rowBusyId.value = row.id;
+  try {
+    await api.post(`/servers/${row.id}/upgrade`);
+    ElMessage.success(`已向 ${serverLabel(row)} 下发升级指令`);
+    window.setTimeout(() => { void load(); }, 4000);
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "升级 Agent 失败"));
+  } finally {
+    rowBusyId.value = "";
+  }
+}
+
+async function rowReapply(row: Server) {
+  if (row.status !== "online") return;
+  try {
+    await ElMessageBox.confirm(
+      `重新向 ${serverLabel(row)} 下发全部已保存配置（防火墙、端口转发、容器等）？已有配置会被主控记录覆盖。`,
+      "确认重推配置",
+      { type: "warning", confirmButtonText: "重新下发", cancelButtonText: "取消" }
+    );
+  } catch { return; }
+  rowBusyId.value = row.id;
+  try {
+    const reason = await reapplyOne(row);
+    if (reason) {
+      ElMessage.warning(`${serverLabel(row)}：${reason}`);
+    } else {
+      ElMessage.success(`已向 ${serverLabel(row)} 重推全部配置`);
+    }
+    await load();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "重推配置失败"));
+  } finally {
+    rowBusyId.value = "";
   }
 }
 
@@ -549,6 +950,31 @@ const renId = ref("");
 const renName = ref("");
 function cpuOf(s: Server) { return s.last_metrics?.cpu_usage ?? 0; }
 
+// 磁盘列：优先根分区 "/"，Windows 取系统盘，否则取占用率最高的真实分区。
+// 忽略 tmpfs / overlay 等伪文件系统，避免显示 100% 误导。
+const PSEUDO_FS = new Set(["tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "devfs", "overlay", "squashfs", "fuse.snapfuse"]);
+function realDisks(s: Server) {
+  return (s.last_metrics?.disks ?? []).filter(d => d && !PSEUDO_FS.has((d.fstype || "").toLowerCase()));
+}
+function primaryDisk(s: Server) {
+  const ds = realDisks(s);
+  if (!ds.length) return null;
+  return ds.find(d => d.path === "/")
+    ?? ds.find(d => /^[a-z]:[\\/]?$/i.test(d.path) || /^[a-z]:\\?$/i.test(d.path))
+    ?? ds.reduce((max, d) => (d.usage > max.usage ? d : max), ds[0]);
+}
+function diskPct(s: Server): number {
+  if (s.status !== "online") return 0;
+  const d = primaryDisk(s);
+  if (!d) return 0;
+  return Number.isFinite(d.usage) ? d.usage : 0;
+}
+function diskTitle(s: Server): string {
+  const ds = realDisks(s);
+  if (!ds.length) return s.status === "online" ? "暂无磁盘数据" : "离线，无磁盘数据";
+  return ds.map(d => `${d.path} (${d.fstype || "?"}) ${d.usage.toFixed(0)}%`).join(" · ");
+}
+
 // 本地秒级时钟：ago() 是纯函数，只在依赖变化时重算；读 now 形成响应式依赖，
 // 让“x秒前”每秒推进，而不是等 15s 轮询数据回来才跳一次。
 const now = ref(Date.now());
@@ -565,10 +991,13 @@ const shown = computed(() => {
   const qq = q.value.trim().toLowerCase();
   const g = grp.value.trim().toLowerCase();
   return servers.value.filter((s) => {
-    if (filt.value && s.status !== filt.value) return false;
+    if (filt.value === "alert") {
+      if (!hasAlert(s)) return false;
+    } else if (filt.value && s.status !== filt.value) return false;
     if (g && !(s.group || "").toLowerCase().includes(g)) return false;
     if (qq) {
-      const blob = `${s.name} ${s.ipv4 || ''} ${s.ipv6 || ''} ${s.hostname} ${s.os}`.toLowerCase();
+      // 备注 note 也纳入搜索，便于按用途/责任人快速定位。
+      const blob = `${s.name || ''} ${s.ipv4 || ''} ${s.ipv6 || ''} ${s.hostname || ''} ${s.os || ''} ${s.group || ''} ${s.note || ''} ${(s.tags || []).join(' ')}`.toLowerCase();
       if (!blob.includes(qq)) return false;
     }
     return true;

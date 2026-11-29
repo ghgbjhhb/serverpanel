@@ -2,7 +2,7 @@
   <PageHead title="维护设置" desc="每日快照、异地备份与告警通道配置">
     <template #actions>
       <el-button :disabled="loading" @click="load">刷新</el-button>
-      <el-button :loading="testingNotify" :disabled="loading || !ready" @click="testNotification('all')">测试通知通道</el-button>
+      <el-button :loading="testingNotify" :disabled="loading || !ready" @click="testNotification(testChannel)">测试通知通道</el-button>
       <el-button type="primary" :loading="saving" :disabled="loading || !ready" @click="save">保存设置</el-button>
     </template>
   </PageHead>
@@ -46,8 +46,36 @@
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="margin:0;">通知通道（触发与恢复）</h3>
-        <el-button size="small" :loading="testingNotify" :disabled="!ready" @click="testNotification('all')">测试已配置通道</el-button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <el-select v-model="testChannel" size="small" style="width:180px" placeholder="测试通道">
+            <el-option label="全部已配置" value="all" />
+            <el-option label="Telegram" value="telegram" />
+            <el-option label="企业微信" value="wecom" />
+            <el-option label="钉钉" value="dingtalk" />
+            <el-option label="飞书" value="feishu" />
+            <el-option label="自定义 Webhook" value="webhook" />
+            <el-option label="SMTP 邮件" value="smtp" />
+          </el-select>
+          <el-button size="small" :loading="testingNotify" :disabled="!ready" @click="testNotification(testChannel)">测试通知</el-button>
+        </div>
       </div>
+      <el-alert
+        v-if="testResults.length"
+        :type="testResults.every(r => r.ok) ? 'success' : 'warning'"
+        :closable="false"
+        show-icon
+        style="margin-bottom:12px"
+      >
+        <template #title>测试通知逐通道结果</template>
+        <template #default>
+          <ul class="notify-results">
+            <li v-for="(item, idx) in testResults" :key="idx">
+              <el-tag size="small" :type="item.ok ? 'success' : 'danger'">{{ channelLabel(item.channel) }}：{{ item.ok ? '成功' : '失败' }}</el-tag>
+              <span v-if="!item.ok && item.error" class="notify-error">{{ item.error }}</span>
+            </li>
+          </ul>
+        </template>
+      </el-alert>
       <el-form label-width="160px">
         <!-- Webhook -->
         <el-form-item label="通用 Webhook"><el-switch v-model="cfg.webhook_enabled" /></el-form-item>
@@ -100,7 +128,9 @@
     <div class="card">
       <h3>Master 本地自监控与抑制</h3>
       <el-form label-width="160px">
-        <el-form-item label="证书提前预警天数"><el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" /></el-form-item>
+        <el-form-item label="证书提前预警天数"><el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" />
+          <span class="muted" style="margin-left:10px">仅作用于 Master 面板自身 HTTPS 证书</span>
+        </el-form-item>
         <el-form-item label="Master 磁盘阈值 %"><el-input-number v-model="cfg.master_disk_warn" :min="1" :max="100" /></el-form-item>
       </el-form>
       <p class="muted">证书状态：{{ certStates[health.cert_state] || health.cert_state || '未知' }}<template v-if="health.cert_expires"> · 到期 {{ fmtTime(health.cert_expires) }} · 剩余 {{ health.cert_days }} 天</template></p>
@@ -165,6 +195,11 @@ const offsiteConfigured = ref(false), offsiteAvailable = ref(false), offsiteRemo
 const health = ref<{cert_path:string;cert_state:string;cert_expires:string|null;cert_days:number;disk_path:string;disk_percent:number|null}>({cert_path:'',cert_state:'',cert_expires:null,cert_days:0,disk_path:'',disk_percent:null});
 const logs = ref<{id:number;channel:string;event_id:number;event_status:string;success:boolean;created_at:string}[]>([]);
 const certStates:Record<string,string> = { not_configured:'未配置', unreadable:'无法读取', invalid:'证书格式无效', valid:'有效', expired:'已过期', not_yet_valid:'尚未生效' };
+const testChannel = ref('all');
+interface NotifyResult { channel: string; ok: boolean; error?: string }
+const testResults = ref<NotifyResult[]>([]);
+const channelNames: Record<string, string> = { all:'全部通道', telegram:'Telegram', wecom:'企业微信', dingtalk:'钉钉', feishu:'飞书', webhook:'自定义 Webhook', smtp:'SMTP 邮件', bark:'Bark' };
+function channelLabel(channel: string) { return channelNames[channel] || channel; }
 
 async function load() {
   loading.value = true; error.value = ''; ready.value = false;
@@ -208,11 +243,23 @@ async function save() {
   }
 }
 
-async function testNotification(channel: string = 'all') {
+async function testNotification(channel: string = testChannel.value) {
   testingNotify.value = true;
+  testResults.value = [];
   try {
     const res = await api.post('/maintenance/test-notify', { channel });
-    ElMessage.success(res.data?.message || '测试通知已投递，请在接收端查看');
+    const results = res.data?.results;
+    if (Array.isArray(results) && results.length) {
+      testResults.value = results.map((r: NotifyResult) => ({
+        channel: r.channel, ok: !!r.ok, error: r.error || ''
+      }));
+      const failed = testResults.value.filter(r => !r.ok).length;
+      if (failed) ElMessage.warning(`${testResults.value.length} 个通道中 ${failed} 个测试失败，请查看下方详情`);
+      else ElMessage.success('所有已配置通道测试成功');
+    } else {
+      // 旧版后端仅返回 message，无逐通道结果时回退原提示。
+      ElMessage.success(res.data?.message || '测试通知已投递，请在接收端查看');
+    }
     const result = await api.get('/maintenance/notifications');
     logs.value = result.data.items || [];
   } catch (e) {
@@ -229,4 +276,7 @@ onMounted(load);
 .el-input { max-width:520px; margin-right:12px; }
 .muted { font-size:13px; }
 code { overflow-wrap:anywhere; }
+.notify-results { margin:6px 0 0; padding-left:18px; line-height:1.9; }
+.notify-results li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.notify-error { color:var(--danger); font-size:12px; }
 </style>

@@ -331,6 +331,33 @@ func (a *App) webhook(ev AlertEvent) {
 		})
 		a.sendMaintenanceNotification(ev, "wecom", cfg.WecomURL, wecomPayload, cfg)
 	}
+	// 邮件通道：复用 Settings 中的 SMTP 配置（与登录通知同款 sendMail），
+	// Host/收件人/密码齐全才启用；异步发送，失败只记日志，不阻塞其他 webhook 通道。
+	// 测试环境未配置 SMTP 时自动跳过，不影响既有单测。
+	if s := a.loadSettings(); s.SmtpHost != "" && s.NotifyMail != "" && s.SmtpPass != "" {
+		go a.sendAlertMail(ev, s, stamp)
+	}
+}
+
+// sendAlertMail 发送告警邮件并按现有模式记录通知日志（只存 ID/通道/结果）。
+func (a *App) sendAlertMail(ev AlertEvent, s Settings, stamp time.Time) {
+	subject := fmt.Sprintf("[服务器面板] %s / %s / %s", alertStatusText(ev.Status), ev.ServerID, ev.Kind)
+	body := fmt.Sprintf("节点: %s\n类型: %s\n状态: %s\n详情: %s\n时间: %s\n",
+		ev.ServerID, ev.Kind, ev.Status, ev.Message, stamp.Format(time.RFC3339))
+	msg := []byte("From: " + s.SmtpFrom + "\r\n" +
+		"To: " + s.NotifyMail + "\r\n" +
+		"Subject: " + subject + "\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n" + body)
+	ok := true
+	if err := sendMail(s, s.NotifyMail, msg); err != nil {
+		ok = false
+		logHub("alert mail failed: " + err.Error())
+	}
+	if err := retrySQLiteWrite(func() error {
+		return a.DB.Create(&MaintenanceNotification{EventID: ev.ID, Channel: "smtp", EventStatus: ev.Status, Success: ok, CreatedAt: time.Now()}).Error
+	}); err != nil {
+		logHub("notification log persist fail: " + err.Error())
+	}
 }
 
 func alertStatusText(st string) string {

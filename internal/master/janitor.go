@@ -124,26 +124,38 @@ func (a *App) janitorOnce() {
 	if len(newlyOffline) >= 3 {
 		// 告警雪崩抑制：单周期 ≥3 台机器同时失联，聚合为 1 条集群告警，阻止多渠道消息风暴轰炸
 		for _, sid := range newlyOffline {
-			if err := retrySQLiteWrite(func() error { return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error }); err != nil {
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error
+			}); err != nil {
 				logHub("janitor offline status update: " + err.Error())
-				}
+			}
 			ev := AlertEvent{ServerID: sid, Kind: "offline", Message: "Agent 离线 (雪崩合并抑制推送)", Status: "firing", CreatedAt: now}
 			if err := retrySQLiteWrite(func() error { return a.DB.Create(&ev).Error }); err != nil {
 				logHub("janitor avalanche offline alert create: " + err.Error())
-				}
+			}
 		}
 		clusterMsg := fmt.Sprintf("检测到 %d 台服务器同时离线: %s，疑似机房中断或主控网络波动", len(newlyOffline), strings.Join(newlyOffline, ", "))
-		clusterEv := AlertEvent{ServerID: "cluster", Kind: "avalanche_offline", Message: clusterMsg, Status: "firing", CreatedAt: now}
-		if err := retrySQLiteWrite(func() error { return a.DB.Create(&clusterEv).Error }); err == nil {
-			go a.webhook(clusterEv)
+		// 全局维护静默窗口：与 fireAlertSub 同款 mute_until 判定，静音期内
+		// 不触发集群雪崩告警及推送（逐机离线告警也由 fireAlert 自行静默）。
+		muted := false
+		if cfg := a.loadSettings(); cfg.MuteUntil != nil && time.Now().Before(*cfg.MuteUntil) {
+			muted = true
+		}
+		if !muted {
+			clusterEv := AlertEvent{ServerID: "cluster", Kind: "avalanche_offline", Message: clusterMsg, Status: "firing", CreatedAt: now}
+			if err := retrySQLiteWrite(func() error { return a.DB.Create(&clusterEv).Error }); err == nil {
+				go a.webhook(clusterEv)
 			} else {
 				logHub("janitor avalanche alert create: " + err.Error())
+			}
 		}
 	} else if len(newlyOffline) > 0 {
 		for _, sid := range newlyOffline {
-			if err := retrySQLiteWrite(func() error { return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error }); err != nil {
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Model(&Server{}).Where("id = ? AND status = ?", sid, "online").Update("status", "offline").Error
+			}); err != nil {
 				logHub("janitor offline status update: " + err.Error())
-				}
+			}
 			a.fireAlert(sid, "offline", "Agent 离线", 0)
 		}
 	} else {

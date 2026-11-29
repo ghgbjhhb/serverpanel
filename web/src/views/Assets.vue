@@ -1,6 +1,9 @@
 <template>
   <PageHead title="VPS 资产" desc="管理服务器供应商、续费周期、到期日期及费用">
-    <template #actions><el-button :loading="loading" @click="load">刷新</el-button></template>
+    <template #actions>
+      <el-button :loading="loading" @click="load">刷新</el-button>
+      <el-button @click="exportCSV">导出 CSV</el-button>
+    </template>
   </PageHead>
   <div class="asset-summary">
     <div class="card"><span class="muted">已登记 / 全部节点</span><h2>{{ assets.length }} / {{ nodes.length }}</h2></div>
@@ -137,6 +140,38 @@ const rows=computed<AssetRow[]>(()=>{
     .filter(row=>!q||row.name.toLowerCase().includes(q)||row.asset?.provider.toLowerCase().includes(q))
     .sort((a,b)=>(a.days??Infinity)-(b.days??Infinity)||a.name.localeCompare(b.name));
 });
+function csvCell(value: string | number): string {
+  const text = String(value ?? "");
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+function exportCSV() {
+  const header = ["节点名", "供应商", "价格", "币种", "周期(月)", "到期日", "折合月费(CNY)"];
+  const lines = [header.map(csvCell).join(",")];
+  for (const row of rows.value) {
+    const a = row.asset;
+    const monthly = a ? (a.price / a.cycle_months) * (fxRates.value[a.currency] ?? 1) : 0;
+    lines.push([
+      row.name,
+      a?.provider || "",
+      a ? a.price : "",
+      a?.currency || "",
+      a ? a.cycle_months : "",
+      a?.renewal_date || "",
+      a ? money(monthly) : ""
+    ].map(csvCell).join(","));
+  }
+  // UTF-8 BOM 防止 Excel 打开中文乱码
+  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `assets-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  ElMessage.success(`已导出 ${rows.value.length} 条资产记录`);
+}
 async function load(){
   loading.value=true;
   try{
@@ -166,7 +201,8 @@ async function renew(row:AssetRow){
   }catch{return;}
   try{
     const {data}=await api.post<Asset>("/assets/"+encodeURIComponent(row.id)+"/renew",{months:row.asset.cycle_months});
-    ElMessage.success("已续期至 "+data.renewal_date);
+    const newDate = data?.renewal_date || (data as unknown as {new_renewal_date?: string})?.new_renewal_date;
+    ElMessage.success(newDate ? `续期成功，新到期日期：${newDate}` : "续期成功，请刷新查看新到期日期");
     await load();
   }catch(e:unknown){ElMessage.error(errMsg(e,"续期失败"));}
 }

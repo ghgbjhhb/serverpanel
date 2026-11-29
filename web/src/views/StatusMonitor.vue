@@ -45,6 +45,9 @@
           <b>{{ onlineCount }}<small> / {{ report.items.length }}</small></b>
           <span>台在线</span>
         </div>
+        <el-button class="overview-action" size="small" type="primary" plain @click="$router.push('/alerts')">
+          <ShieldAlert class="button-icon" />查看离线/告警记录
+        </el-button>
       </section>
 
       <section class="summary-grid" aria-label="状态摘要">
@@ -77,6 +80,9 @@
             <span><i class="legend-dot down"></i>离线</span>
             <span><i class="legend-dot unknown"></i>无记录</span>
           </div>
+          <el-button size="small" type="primary" plain @click="$router.push('/alerts')">
+            <ShieldAlert class="button-icon" />查看离线/告警记录
+          </el-button>
         </div>
 
         <el-empty v-if="!report.items.length" description="还没有服务器，添加并接入 Agent 后会显示状态历史" />
@@ -125,7 +131,8 @@
     <template v-if="viewMode === 'network'">
       <!-- 集群三网大盘概览 KPI -->
       <section class="network-kpi-grid">
-        <article class="network-kpi-card telecom">
+        <article class="network-kpi-card telecom kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
           <div class="kpi-icon-pill telecom">CT</div>
           <div class="kpi-body">
             <div class="kpi-label">中国电信 · 全网平均</div>
@@ -140,7 +147,8 @@
           </div>
         </article>
 
-        <article class="network-kpi-card unicom">
+        <article class="network-kpi-card unicom kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
           <div class="kpi-icon-pill unicom">CU</div>
           <div class="kpi-body">
             <div class="kpi-label">中国联通 · 全网平均</div>
@@ -155,7 +163,8 @@
           </div>
         </article>
 
-        <article class="network-kpi-card mobile">
+        <article class="network-kpi-card mobile kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          title="点击筛选高延迟/丢包异常节点，再次点击恢复全部" @click="toggleAbnormalFilter">
           <div class="kpi-icon-pill mobile">CM</div>
           <div class="kpi-body">
             <div class="kpi-label">中国移动 · 全网平均</div>
@@ -170,7 +179,9 @@
           </div>
         </article>
 
-        <article class="network-kpi-card summary">
+        <article class="network-kpi-card summary kpi-clickable" :class="{ 'kpi-active': networkFilter === 'abnormal' }"
+          :title="abnormalCount ? '点击筛选异常节点，再次点击恢复全部' : '当前全网三网链路健康'"
+          @click="toggleAbnormalFilter">
           <div class="kpi-icon-pill summary"><ShieldAlert class="w-4 h-4" /></div>
           <div class="kpi-body">
             <div class="kpi-label">三网健康诊断</div>
@@ -199,6 +210,8 @@
           </el-radio-group>
         </div>
         <div class="toolbar-right">
+          <el-input v-model="networkSearch" size="small" clearable placeholder="搜索节点名 / IP…"
+            prefix-icon="Search" style="width: 190px" />
           <span class="sort-label"><ArrowUpDown class="button-icon" />排序</span>
           <el-select v-model="networkSort" size="small" style="width: 150px">
             <el-option label="默认顺序" value="default" />
@@ -393,8 +406,21 @@ const viewMode = ref<"availability" | "network">("network");
 const networkLayout = ref<"matrix" | "cards">(
   (localStorage.getItem("status_network_layout") as "matrix" | "cards") || "matrix"
 );
-const networkFilter = ref<"all" | "abnormal" | "online">("all");
-const networkSort = ref<"default" | "loss_desc" | "telecom_lat" | "unicom_lat" | "mobile_lat">("default");
+const networkFilter = ref<"all" | "abnormal" | "online">(
+  (localStorage.getItem("status_network_filter") as "all" | "abnormal" | "online") || "all"
+);
+const networkSort = ref<"default" | "loss_desc" | "telecom_lat" | "unicom_lat" | "mobile_lat">(
+  (localStorage.getItem("status_network_sort") as "default" | "loss_desc" | "telecom_lat" | "unicom_lat" | "mobile_lat") || "default"
+);
+const networkSearch = ref("");
+
+// 筛选 / 排序偏好持久化
+watch(networkFilter, (value) => localStorage.setItem("status_network_filter", value));
+watch(networkSort, (value) => localStorage.setItem("status_network_sort", value));
+
+function toggleAbnormalFilter() {
+  networkFilter.value = networkFilter.value === "abnormal" ? "all" : "abnormal";
+}
 
 const networkHistoryScrolls = ref<HTMLElement[]>([]);
 const report = ref<StatusMonitorReport | null>(null);
@@ -490,20 +516,29 @@ function getItemHealth(item: StatusMonitorItem) {
   return { text: "网络极佳", tag: "good" };
 }
 
+function isAbnormalItem(item: StatusMonitorItem): boolean {
+  if (item.status === "down") return true;
+  return item.network?.some((n) => n.fresh && ((n.loss_percent ?? 0) > 5 || (n.latency_ms ?? 0) > 250)) ?? false;
+}
+
 const abnormalCount = computed(() => {
-  return (report.value?.items ?? []).filter((item) => {
-    return item.status === "down" || (item.network?.some((n) => n.fresh && (n.loss_percent ?? 0) > 5) ?? false);
-  }).length;
+  return (report.value?.items ?? []).filter(isAbnormalItem).length;
 });
 
 const displayItems = computed(() => {
   let list = (report.value?.items ?? []).slice();
   if (networkFilter.value === "abnormal") {
-    list = list.filter((item) => {
-      return item.status === "down" || (item.network?.some((n) => n.fresh && (n.loss_percent ?? 0) > 5) ?? false);
-    });
+    list = list.filter(isAbnormalItem);
   } else if (networkFilter.value === "online") {
     list = list.filter((item) => item.status === "up");
+  }
+
+  const q = networkSearch.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter((item) =>
+      (item.name || "").toLowerCase().includes(q) ||
+      (item.address || "").toLowerCase().includes(q)
+    );
   }
 
   if (networkSort.value === "loss_desc") {
@@ -642,6 +677,7 @@ onUnmounted(() => {
 .overview-total b { font-size: 20px; line-height: 1.2; font-weight: 700; }
 .overview-total small { color: var(--ink-3); font-size: 13px; font-weight: 500; }
 .overview-total span { color: var(--ink-3); font-size: 11px; }
+.overview-action { flex-shrink: 0; white-space: nowrap; }
 
 /* 状态摘要卡片 */
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
@@ -659,6 +695,10 @@ onUnmounted(() => {
 .network-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .network-kpi-card { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--card-border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--card-shadow); transition: transform 0.15s, box-shadow 0.15s; }
 .network-kpi-card:hover { transform: translateY(-1px); box-shadow: var(--shadow); }
+.network-kpi-card.kpi-clickable { cursor: pointer; }
+.network-kpi-card.kpi-clickable:hover { border-color: var(--brand); }
+.network-kpi-card.kpi-active { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--card-shadow); }
+.network-kpi-card.kpi-active:hover { transform: none; }
 .kpi-icon-pill { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; font-weight: 800; font-size: 13px; letter-spacing: -0.5px; }
 .kpi-icon-pill.telecom { background: var(--info-bg); color: var(--info); border: 1px solid color-mix(in srgb, var(--info) 25%, transparent); }
 .kpi-icon-pill.unicom { background: var(--warn-bg); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
@@ -833,6 +873,7 @@ onUnmounted(() => {
   .network-kpi-grid { grid-template-columns: 1fr; }
   .overview { padding: 14px; }
   .overview-total { display: none; }
+  .overview-action { align-self: flex-start; }
   .summary-grid { gap: 8px; }
   .summary-card { padding: 11px; }
   .legend { gap: 9px; }

@@ -49,6 +49,36 @@ func TestAssetRenewalLifecycle(t *testing.T) {
 	}
 }
 
+func TestHandleAssetRenewOverdueStartsFromToday(t *testing.T) {
+	app := testApp(t)
+	gin.SetMode(gin.TestMode)
+	// 原到期日早已逾期：续期应从今天 UTC 日期起顺延，而不是从过去的日子顺延。
+	asset := VPSAsset{ServerID: "overdue-node", Provider: "VPS", Currency: "USD", Price: 10, CycleMonths: 3, RenewalDate: "2026-01-01", ReminderDays: 7}
+	if err := validateAsset(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.DB.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/assets/overdue-node/renew", bytes.NewReader([]byte(`{"months":3}`)))
+	c.Params = gin.Params{{Key: "id", Value: "overdue-node"}}
+	app.handleAssetRenew(c)
+	if w.Code != 200 {
+		t.Fatalf("renew status=%d body=%s", w.Code, w.Body.String())
+	}
+	var out VPSAsset
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	want := addCalendarMonths(today, 3).Format("2006-01-02")
+	if out.RenewalDate != want {
+		t.Fatalf("overdue renewal date=%q want %q", out.RenewalDate, want)
+	}
+}
+
 func TestAddCalendarMonthsClampsMonthEnd(t *testing.T) {
 	for _, tc := range []struct{ from, want string }{
 		{"2026-01-31", "2026-02-28"},

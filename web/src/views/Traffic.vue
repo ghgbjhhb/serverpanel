@@ -68,7 +68,8 @@
         </div>
       </div>
 
-      <div class="kpi-card">
+      <div class="kpi-card kpi-clickable" :class="{ 'kpi-active': overviewStatusFilter === 'alert' }"
+        title="点击直接筛选超额/预警节点，再次点击恢复全部" @click="toggleAlertFilter">
         <div class="kpi-icon-wrap" :class="alertServersCount > 0 ? 'warn' : 'info'">
           <Server :size="20" />
         </div>
@@ -105,9 +106,15 @@
       <div class="table-header">
         <div class="table-title">
           <span>服务器流量明细列表</span>
-          <span class="count-tag">{{ overviewServers.length }} 台</span>
+          <span class="count-tag">{{ filteredOverviewServers.length }} 台</span>
         </div>
         <div class="table-filter">
+          <el-select v-model="overviewStatusFilter" size="small" style="width: 130px" placeholder="在线状态">
+            <el-option label="全部状态" value="all" />
+            <el-option label="仅在线" value="online" />
+            <el-option label="仅离线" value="offline" />
+            <el-option label="超额/预警" value="alert" />
+          </el-select>
           <el-input
             v-model="overviewFilter"
             placeholder="搜索名称 / IP / 主机名…"
@@ -116,11 +123,14 @@
             clearable
             style="width: 220px;"
           />
+          <el-button size="small" @click="exportOverviewCSV">
+            <Download :size="13" style="margin-right: 4px; vertical-align: -1px;" />导出 CSV
+          </el-button>
         </div>
       </div>
 
       <el-table
-        :data="filteredOverviewServers"
+        :data="pagedOverviewServers"
         style="width: 100%"
         :default-sort="{ prop: 'todayTotal', order: 'descending' }"
         stripe
@@ -217,6 +227,17 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <div class="table-pagination">
+        <el-pagination
+          v-model:current-page="overviewPage"
+          :page-size="overviewPageSize"
+          :total="filteredOverviewServers.length"
+          layout="total, prev, pager, next, jumper"
+          background
+          small
+        />
+      </div>
     </div>
   </template>
 
@@ -640,7 +661,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent } from "echarts/components";
@@ -648,7 +669,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import * as echarts from "echarts/core";
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart2, Calendar, Clock,
-  HardDrive, Layers, RefreshCw, Server, TrendingUp, Zap
+  Download, HardDrive, Layers, RefreshCw, Server, TrendingUp, Zap
 } from "lucide-vue-next";
 import { api, errMsg, fmtBytes } from "../api";
 import PageHead from "../components/PageHead.vue";
@@ -730,6 +751,7 @@ interface TrafficSummaryResponse {
 }
 
 const route = useRoute();
+const router = useRouter();
 const { servers, refresh: refreshServers } = useServers();
 const { theme } = useTheme();
 
@@ -739,13 +761,16 @@ const viewMode = ref<"overview" | "detail">(initialSid ? "detail" : "overview");
 const sid = ref(initialSid);
 
 // 单机分析选项
-const month = ref(new Date().toISOString().slice(0, 7));
+const month = ref(String(route.query.month || new Date().toISOString().slice(0, 7)));
 const dim = ref<"day" | "hour">("day");
 const hours = ref(24);
 const chartType = ref<"bar" | "line">("bar");
 
 // 全网总览过滤
 const overviewFilter = ref("");
+const overviewStatusFilter = ref<"all" | "online" | "offline" | "alert">("all");
+const overviewPage = ref(1);
+const overviewPageSize = 20;
 const summaryItems = ref<TrafficSummaryItem[]>([]);
 
 // 数据集
@@ -913,15 +938,66 @@ async function saveCapLimit() {
 }
 
 const filteredOverviewServers = computed(() => {
+  let list = overviewServers.value;
+  const status = overviewStatusFilter.value;
+  if (status === "online" || status === "offline") {
+    list = list.filter(s => (s.status || "") === status);
+  } else if (status === "alert") {
+    list = list.filter(s => s.trafficLimitGB > 0 && calcCapPercent(s) >= (s.trafficAlertPct || 80));
+  }
   const q = overviewFilter.value.trim().toLowerCase();
-  if (!q) return overviewServers.value;
-  return overviewServers.value.filter(s =>
+  if (!q) return list;
+  return list.filter(s =>
     s.name.toLowerCase().includes(q) ||
     (s.ipv4 && s.ipv4.toLowerCase().includes(q)) ||
     (s.ipv6 && s.ipv6.toLowerCase().includes(q)) ||
     (s.hostname && s.hostname.toLowerCase().includes(q))
   );
 });
+
+const pagedOverviewServers = computed(() => {
+  const start = (overviewPage.value - 1) * overviewPageSize;
+  return filteredOverviewServers.value.slice(start, start + overviewPageSize);
+});
+
+// 筛选条件变化时回到第一页
+watch([overviewFilter, overviewStatusFilter], () => { overviewPage.value = 1; });
+
+function toggleAlertFilter() {
+  overviewStatusFilter.value = overviewStatusFilter.value === "alert" ? "all" : "alert";
+}
+
+// 导出总览明细 CSV（带 UTF-8 BOM，Excel 直接打开不乱码）
+function exportOverviewCSV() {
+  const header = [
+    "服务器", "IP", "主机名", "状态", "今日总吞吐(RX+TX)", "今日RX", "今日TX",
+    "当期已用(GB)", "限额(GB)", "已用百分比", "历史累计总流量"
+  ];
+  const rows = filteredOverviewServers.value.map(s => [
+    s.name,
+    serverAddress(s) || s.ipv4 || s.ipv6 || "",
+    s.hostname || "",
+    s.status === "online" ? "在线" : "离线",
+    fmtBytes(s.todayTotal),
+    fmtBytes(s.todayRx),
+    fmtBytes(s.todayTx),
+    capUsedGB(s).toFixed(2),
+    s.trafficLimitGB > 0 ? String(s.trafficLimitGB) : "不限额",
+    s.trafficLimitGB > 0 ? `${calcCapPercent(s).toFixed(1)}%` : "—",
+    fmtBytes(s.allTimeTotal)
+  ]);
+  const escape = (v: string) => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = [header, ...rows].map(row => row.map(escape).join(",")).join("\r\n");
+  const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `traffic-overview-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 const clusterTodayRx = computed(() => overviewServers.value.reduce((acc, s) => acc + s.todayRx, 0));
 const clusterTodayTx = computed(() => overviewServers.value.reduce((acc, s) => acc + s.todayTx, 0));
@@ -1040,10 +1116,20 @@ function getWeekday(dayStr: string): string {
   }
 }
 
+// 单机上下文写回 URL：刷新浏览器不丢服务器与月份
+function syncDetailQuery() {
+  if (viewMode.value !== "detail") return;
+  const query: Record<string, string> = { ...(route.query as Record<string, string>) };
+  if (sid.value) query.server_id = sid.value;
+  if (dim.value === "day") query.month = month.value;
+  void router.replace({ query });
+}
+
 function setMonthOffset(offset: number) {
   const d = new Date();
   d.setMonth(d.getMonth() + offset);
   month.value = d.toISOString().slice(0, 7);
+  syncDetailQuery();
   loadDetail();
 }
 
@@ -1105,6 +1191,7 @@ async function loadOverview() {
 
 async function loadDetail() {
   if (!sid.value) return;
+  syncDetailQuery();
   const seq = ++generation;
   controller?.abort();
   controller = new AbortController();
@@ -1153,8 +1240,10 @@ function renderOverviewChart() {
   if (!(chart as any).__trafficClickBound) {
     (chart as any).__trafficClickBound = true;
     chart.on("click", (params) => {
-      const srv = overviewServers.value.find(s => s.name === params.name);
-      if (srv) switchToDetail(srv.id);
+      // 直接取 series 数据项上的 server_id，避免重名服务器跳错机器
+      const data = params.data as { value?: number; server_id?: string } | number | undefined;
+      const serverId = data && typeof data === "object" ? data.server_id : undefined;
+      if (serverId) switchToDetail(serverId);
     });
   }
   const dark = isDark();
@@ -1166,8 +1255,9 @@ function renderOverviewChart() {
     .reverse();
 
   const names = sorted.map(s => s.name);
-  const rxData = sorted.map(s => s.todayRx);
-  const txData = sorted.map(s => s.todayTx);
+  // 数据项携带 server_id，图表点击时直接定位，杜绝重名节点跳错机
+  const rxData = sorted.map(s => ({ value: s.todayRx, server_id: s.id }));
+  const txData = sorted.map(s => ({ value: s.todayTx, server_id: s.id }));
 
   overviewChart.setOption({
     tooltip: {
@@ -1426,6 +1516,9 @@ onUnmounted(() => {
 .kpi-card:hover {
   box-shadow: var(--card-shadow-hover);
 }
+.kpi-card.kpi-clickable { cursor: pointer; }
+.kpi-card.kpi-clickable:hover { border-color: var(--brand); }
+.kpi-card.kpi-active { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand), var(--card-shadow); }
 .kpi-icon-wrap {
   width: 44px;
   height: 44px;
@@ -1544,6 +1637,17 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 600;
   color: var(--ink);
+}
+.table-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.table-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
 .count-tag {
   background: var(--hover);

@@ -32,42 +32,42 @@ type ApplyRecord struct {
 }
 
 type Server struct {
-	ID              string          `gorm:"primaryKey;size:36" json:"id"`
-	Name            string          `gorm:"size:128" json:"name"`
-	Hostname        string          `gorm:"size:128" json:"hostname"`
-	IPv4            string          `gorm:"size:64" json:"ipv4"`
-	IPv6            string          `gorm:"size:128" json:"ipv6"`
-	OS              string          `gorm:"size:64" json:"os"`
-	Arch            string          `gorm:"size:32" json:"arch"`
-	AgentVersion    string          `gorm:"size:32" json:"agent_version"`
-	AgentFeatures   string          `gorm:"type:text" json:"-"`
-	CPUModel        string          `gorm:"size:128" json:"cpu_model"`
-	CPUCores        int             `json:"cpu_cores"`
-	MemTotal        uint64          `json:"mem_total"`
-	BootTime        uint64          `json:"boot_time"`
-	Status          string          `gorm:"size:16;default:offline" json:"status"`
-	Group           string          `gorm:"column:group_name;size:64" json:"group"`
-	Tags            []string        `gorm:"serializer:json;type:text" json:"tags"`
-	Note            string          `gorm:"size:255" json:"note"`
-	LastApply       string          `gorm:"size:255" json:"last_apply"`
+	ID                  string                 `gorm:"primaryKey;size:36" json:"id"`
+	Name                string                 `gorm:"size:128" json:"name"`
+	Hostname            string                 `gorm:"size:128" json:"hostname"`
+	IPv4                string                 `gorm:"size:64" json:"ipv4"`
+	IPv6                string                 `gorm:"size:128" json:"ipv6"`
+	OS                  string                 `gorm:"size:64" json:"os"`
+	Arch                string                 `gorm:"size:32" json:"arch"`
+	AgentVersion        string                 `gorm:"size:32" json:"agent_version"`
+	AgentFeatures       string                 `gorm:"type:text" json:"-"`
+	CPUModel            string                 `gorm:"size:128" json:"cpu_model"`
+	CPUCores            int                    `json:"cpu_cores"`
+	MemTotal            uint64                 `json:"mem_total"`
+	BootTime            uint64                 `json:"boot_time"`
+	Status              string                 `gorm:"size:16;default:offline" json:"status"`
+	Group               string                 `gorm:"column:group_name;size:64" json:"group"`
+	Tags                []string               `gorm:"serializer:json;type:text" json:"tags"`
+	Note                string                 `gorm:"size:255" json:"note"`
+	LastApply           string                 `gorm:"size:255" json:"last_apply"`
 	LastApplyByKindJSON string                 `gorm:"column:last_apply_by_kind;type:text" json:"-"`
 	LastApplyByKind     map[string]ApplyRecord `gorm:"-" json:"last_apply_by_kind,omitempty"`
-	LastMetrics     string          `gorm:"type:text" json:"-"`
-	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
+	LastMetrics         string                 `gorm:"type:text" json:"-"`
+	LastMetricsView     json.RawMessage        `gorm:"-" json:"last_metrics,omitempty"`
 	// Capabilities 运行时能力标记（不入库）：前端据此选择流式或回退通道。
 	Capabilities map[string]bool `gorm:"-" json:"capabilities,omitempty"`
 	// Probes 最近三网探测摘要（不入库）：前端总览卡片/状态大屏直显
 	Probes map[string]ProbeSummary `gorm:"-" json:"probes,omitempty"`
 	// 流量限额与预警保护（0 表示不限额，AlertPct 缺省 80%）
-	TrafficLimitGB  float64    `gorm:"default:0" json:"traffic_limit_gb"`
-	TrafficAlertPct int        `gorm:"default:80" json:"traffic_alert_pct"`
+	TrafficLimitGB  float64 `gorm:"default:0" json:"traffic_limit_gb"`
+	TrafficAlertPct int     `gorm:"default:80" json:"traffic_alert_pct"`
 	// 计费周期与口径：重置日 1-31（<=0 按 1），模式 rx_tx/tx/max，校准偏移 >=0（GB）。
-	TrafficResetDay    int     `gorm:"default:1" json:"traffic_reset_day"`
-	TrafficBillingMode string  `gorm:"size:16;default:rx_tx" json:"traffic_billing_mode"`
-	TrafficOffsetGB    float64 `gorm:"default:0" json:"traffic_offset_gb"`
+	TrafficResetDay    int        `gorm:"default:1" json:"traffic_reset_day"`
+	TrafficBillingMode string     `gorm:"size:16;default:rx_tx" json:"traffic_billing_mode"`
+	TrafficOffsetGB    float64    `gorm:"default:0" json:"traffic_offset_gb"`
 	LastHeartbeat      *time.Time `json:"last_heartbeat"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type ProbeSummary struct {
@@ -168,7 +168,8 @@ type AlertEvent struct {
 	ServerID string `gorm:"index;size:36" json:"server_id"`
 	Kind     string `gorm:"size:16;index" json:"kind"`
 	// Sub 同类告警的子键（服务告警=服务名），实现同名多实例独立去重/恢复。
-	Sub        string     `gorm:"size:128" json:"-"`
+	// 回显给前端用于按子键重试升级等；灾备版本号等敏感信息不在此字段。
+	Sub        string     `gorm:"size:128" json:"sub,omitempty"`
 	Message    string     `gorm:"size:255" json:"message"`
 	Value      float64    `json:"value"`
 	Status     string     `gorm:"size:16;index" json:"status"`

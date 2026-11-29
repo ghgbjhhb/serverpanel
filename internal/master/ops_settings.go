@@ -192,46 +192,95 @@ func (a *App) handleTestMaintenanceNotify(c *gin.Context) {
 	})
 
 	sent := 0
+	failed := 0
+	type notifyResult struct {
+		Channel string `json:"channel"`
+		OK      bool   `json:"ok"`
+		Error   string `json:"error,omitempty"`
+	}
+	results := make([]notifyResult, 0, 6)
+	// 每条通道独立执行：spawn 一个测试专用 AlertEvent，读取通知日志中
+	// event_id=999999 且 channel 匹配的最新一条作为真实投递回执，不再盲目 sent++。
+	testEventID := testEv.ID
+	notifyOK := func(ch string) bool {
+		var row MaintenanceNotification
+		err := a.DB.Where("event_id = ? AND channel = ?", testEventID, ch).Order("id desc").First(&row).Error
+		return err == nil && row.Success
+	}
+	run := func(ch string, deliver func()) {
+		deliver()
+		ok := notifyOK(ch)
+		r := notifyResult{Channel: ch, OK: ok}
+		if !ok {
+			r.Error = "delivery failed; check channel configuration and logs"
+			failed++
+		} else {
+			sent++
+		}
+		results = append(results, r)
+	}
+
 	if (channel == "all" || channel == "webhook") && cfg.WebhookEnabled && cfg.WebhookURL != "" {
-		a.sendMaintenanceNotification(testEv, "webhook", cfg.WebhookURL, body, cfg)
-		sent++
+		run("webhook", func() { a.sendMaintenanceNotification(testEv, "webhook", cfg.WebhookURL, body, cfg) })
 	}
 	if (channel == "all" || channel == "telegram") && cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
-		text := fmt.Sprintf("[%s] %s / %s\n%s\n%s", testEv.Status, testEv.ServerID, testEv.Kind, testEv.Message, now.Format(time.RFC3339))
-		payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
-		a.sendMaintenanceNotification(testEv, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload, cfg)
-		sent++
+		run("telegram", func() {
+			text := fmt.Sprintf("[%s] %s / %s\n%s\n%s", testEv.Status, testEv.ServerID, testEv.Kind, testEv.Message, now.Format(time.RFC3339))
+			payload, _ := json.Marshal(map[string]any{"chat_id": cfg.TelegramChatID, "text": text})
+			a.sendMaintenanceNotification(testEv, "telegram", "https://api.telegram.org/bot"+cfg.TelegramToken+"/sendMessage", payload, cfg)
+		})
 	}
 	if (channel == "all" || channel == "bark") && cfg.BarkEnabled && cfg.BarkURL != "" {
-		barkPayload, _ := json.Marshal(map[string]any{
-			"title": "【服务器面板】通道测试",
-			"body":  fmt.Sprintf("%s (%s)", testEv.Message, now.Format("15:04:05")),
-			"group": "server-panel",
+		run("bark", func() {
+			barkPayload, _ := json.Marshal(map[string]any{
+				"title": "【服务器面板】通道测试",
+				"body":  fmt.Sprintf("%s (%s)", testEv.Message, now.Format("15:04:05")),
+				"group": "server-panel",
+			})
+			a.sendMaintenanceNotification(testEv, "bark", cfg.BarkURL, barkPayload, cfg)
 		})
-		a.sendMaintenanceNotification(testEv, "bark", cfg.BarkURL, barkPayload, cfg)
-		sent++
 	}
 	if (channel == "all" || channel == "feishu") && cfg.FeishuEnabled && cfg.FeishuURL != "" {
-		feishuPayload, _ := json.Marshal(map[string]any{
-			"msg_type": "text",
-			"content":  map[string]any{"text": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+		run("feishu", func() {
+			feishuPayload, _ := json.Marshal(map[string]any{
+				"msg_type": "text",
+				"content":  map[string]any{"text": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+			})
+			a.sendMaintenanceNotification(testEv, "feishu", cfg.FeishuURL, feishuPayload, cfg)
 		})
-		a.sendMaintenanceNotification(testEv, "feishu", cfg.FeishuURL, feishuPayload, cfg)
-		sent++
 	}
 	if (channel == "all" || channel == "wecom") && cfg.WecomEnabled && cfg.WecomURL != "" {
-		wecomPayload, _ := json.Marshal(map[string]any{
-			"msgtype": "text",
-			"text":    map[string]any{"content": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+		run("wecom", func() {
+			wecomPayload, _ := json.Marshal(map[string]any{
+				"msgtype": "text",
+				"text":    map[string]any{"content": fmt.Sprintf("【服务器管理面板·通道测试】\n状态: 正常\n详情: %s\n时间: %s", testEv.Message, now.Format("2006-01-02 15:04:05"))},
+			})
+			a.sendMaintenanceNotification(testEv, "wecom", cfg.WecomURL, wecomPayload, cfg)
 		})
-		a.sendMaintenanceNotification(testEv, "wecom", cfg.WecomURL, wecomPayload, cfg)
-		sent++
 	}
-	if sent == 0 {
-		c.JSON(400, gin.H{"error": "未启用任何通知通道或未配置对应地址，请先配置并启用通道"})
+	// SMTP 通道走全局 Settings 配置：与告警邮件同款有效性判定。
+	if s := a.loadSettings(); (channel == "all" || channel == "smtp") && s.SmtpHost != "" && s.NotifyMail != "" && s.SmtpPass != "" {
+		run("smtp", func() {
+			msg := []byte("From: " + s.SmtpFrom + "\r\n" +
+				"To: " + s.NotifyMail + "\r\n" +
+				"Subject: 面板通知通道测试\r\n" +
+				"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+				"这是一封测试邮件，说明 SMTP 告警通道已成功接入。\n")
+			ok := sendMail(s, s.NotifyMail, msg) == nil
+			if err := retrySQLiteWrite(func() error {
+				return a.DB.Create(&MaintenanceNotification{EventID: testEv.ID, Channel: "smtp", EventStatus: testEv.Status, Success: ok, CreatedAt: time.Now()}).Error
+			}); err != nil {
+				logHub("notification log persist fail: " + err.Error())
+			}
+		})
+	}
+	if len(results) == 0 {
+		c.JSON(400, gin.H{"error": "未启用任何通知通道或未配置对应地址，请先配置并启用通道", "sent": 0, "failed": 0, "results": []notifyResult{}})
 		return
 	}
-	c.JSON(200, gin.H{"ok": true, "sent": sent, "message": "测试通知已投递，请在接收端检查"})
+	ok := sent > 0 && failed == 0
+	c.JSON(200, gin.H{"ok": ok, "sent": sent, "failed": failed, "results": results,
+		"message": fmt.Sprintf("测试通知已投递：成功 %d 条，失败 %d 条，请在接收端检查", sent, failed)})
 }
 
 func (a *App) maintenanceView(s MaintenanceConfig) gin.H {

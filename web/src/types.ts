@@ -96,11 +96,16 @@ export interface MetricRow {
 export interface AlertItem {
   id: number; server_id: string; kind: string; message: string;
   status: string; created_at: string;
+  // 子键：apply 下发失败的模块名（upgrade/firewall/realm/frp/general）或服务名。非必返。
+  sub?: string;
+  // 告警最近一次活跃时间（持续超限会不断刷新），用于展示「最近活跃」。
+  updated_at?: string;
 }
 
 export interface AuditItem {
   id: number; action: string; target: string; ip: string;
   status: string; detail?: string; created_at: string;
+  user_id?: number; username?: string;
 }
 
 export interface BackupItem {

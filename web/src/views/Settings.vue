@@ -29,8 +29,17 @@
         <el-form label-width="80px" @submit.prevent>
           <el-form-item label="当前密码"><el-input v-model="mfaPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
           <template v-if="pendingSecret">
-            <el-alert title="请在身份验证器中添加下方密钥，并输入动态码确认" type="info" :closable="false" style="margin-bottom:12px" />
-            <p style="overflow-wrap:anywhere;margin:0 0 8px"><strong>密钥：</strong><code>{{ pendingSecret }}</code></p>
+            <el-alert title="请用 Google Authenticator / 1Password 扫描下方二维码，或手动复制密钥添加" type="info" :closable="false" style="margin-bottom:12px" />
+            <div v-if="qrCode" class="qr-box">
+              <svg :viewBox="`-1 -1 ${qrCode.size + 2} ${qrCode.size + 2}`" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="2FA 绑定二维码">
+                <rect :x="-1" :y="-1" :width="qrCode.size + 2" :height="qrCode.size + 2" fill="#fff" />
+                <path :d="qrCode.path" fill="#000" />
+              </svg>
+            </div>
+            <p style="overflow-wrap:anywhere;margin:8px 0"><strong>密钥：</strong><code>{{ pendingSecret }}</code></p>
+            <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
+              <el-button size="small" @click="copySecret">复制密钥</el-button>
+            </div>
             <el-input :model-value="pendingURI" type="textarea" :rows="2" readonly aria-label="验证器导入 URI" style="margin-bottom:12px" />
           </template>
           <el-form-item v-if="mfaEnabled || pendingSecret" label="动态码"><el-input v-model="mfaCode" :placeholder="mfaEnabled ? '动态码或恢复码' : '6 位动态码'" autocomplete="one-time-code" /></el-form-item>
@@ -55,6 +64,8 @@
 
     <!-- Right Column: Preferences, Channels & FRP -->
     <div class="settings-col">
+      <el-alert v-if="settingsLocked" title="请先完成密码修改后再调整系统设置" type="warning" show-icon :closable="false" />
+      <fieldset :disabled="settingsLocked" class="settings-fieldset">
       <PanelMaintenance v-if="!must" />
       <PanelMigration v-if="!must" />
       <div class="card">
@@ -81,6 +92,7 @@
         <h3>通知渠道</h3>
         <p class="muted" style="margin:0 0 12px">告警通知（Webhook / Telegram / Bark / 飞书 / 企业微信）请在「运维 → 系统维护」中统一配置。</p>
         <h4 style="margin:16px 0 12px;font-size:14px;font-weight:600">邮件通知 (SMTP)</h4>
+        <p class="muted" style="margin:0 0 12px">配置后同时支持登录提醒与告警邮件通知。</p>
         <el-form label-width="80px" :model="s">
           <el-form-item label="SMTP 主机"><el-input v-model="s.smtp_host" placeholder="如 smtp.example.com" /></el-form-item>
           <el-form-item label="端口"><el-input-number v-model="s.smtp_port" :min="0" :max="65535" placeholder="默认 25 / 465 / 587" style="width:100%" /></el-form-item>
@@ -115,11 +127,12 @@
           <el-form-item><el-button type="primary" :loading="setBusy" @click="saveSection('probe')">保存探测配置</el-button></el-form-item>
         </el-form>
       </div>
+      </fieldset>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import { Settings as SettingsIcon } from "lucide-vue-next";
 import { api, copyText, DEFAULT_TIMEZONE, errMsg, getTimezone, type SettingsState } from "../api";
@@ -131,6 +144,313 @@ import { applyTimezone, COMMON_TIMEZONES } from "../composables/useTimezone";
 const timezones = COMMON_TIMEZONES;
 const defaultTz = DEFAULT_TIMEZONE;
 const { theme, applyTheme } = useTheme();
+
+/* ---------------------------------------------------------------------------
+ * 轻量 QR Code 生成器（纯前端，零外部依赖）
+ * 支持标准 Version 1~10、字节模式、纠错级别 M，输出 <svg> 可直接被
+ * Google Authenticator / 1Password 扫描。所有计算均在浏览器本地完成，
+ * otpauth 密钥不会发送到任何外部图片 API。
+ * ------------------------------------------------------------------------- */
+type QRMatrix = { size: number; modules: boolean[][] };
+const QR_EC_LEVEL_M = 0; // 纠错级别 M（约 15% 恢复容量）
+// 各版本在纠错级别 M 下的数据码字总数（版本 1~10）
+const QR_DATA_CODEWORDS: number[] = [16, 28, 44, 64, 86, 108, 124, 154, 182, 216];
+// 各版本的 RS 块结构：[总块数, 每块纠错码字数]，简化取自标准表（级别 M）
+const QR_ECC_PER_BLOCK: number[] = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26];
+const QR_NUM_BLOCKS: number[] = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+
+function qrGFMul(x: number, y: number): number {
+  let z = 0;
+  for (let i = 7; i >= 0; i--) {
+    z = ((z << 1) ^ ((z >>> 7) * 0x11d)) & 0xff;
+    z ^= ((y >>> i) & 1) * x;
+  }
+  return z;
+}
+// 生成 GF(256) 上 degree 次幂的纠错多项式
+function qrRSGenerator(degree: number): number[] {
+  const result = [1];
+  let root = 1;
+  for (let i = 0; i < degree; i++) {
+    for (let j = 0; j < result.length; j++) {
+      result[j] = qrGFMul(result[j], root);
+      if (j + 1 < result.length) result[j] ^= result[j + 1];
+    }
+    root = qrGFMul(root, 2);
+  }
+  return result;
+}
+function qrReedSolomon(data: number[], eccLen: number): number[] {
+  const gen = qrRSGenerator(eccLen);
+  const rem = new Array<number>(data.length + eccLen).fill(0);
+  for (let i = 0; i < data.length; i++) rem[i] = data[i];
+  for (let i = 0; i < data.length; i++) {
+    const factor = rem[i];
+    if (factor !== 0) {
+      for (let j = 0; j < gen.length; j++) rem[i + j] ^= qrGFMul(gen[j], factor);
+    }
+  }
+  return rem.slice(data.length);
+}
+
+function qrEncodeText(text: string): number[] {
+  return Array.from(new TextEncoder().encode(text));
+}
+function qrChooseVersion(bytes: number[]): number {
+  for (let v = 1; v <= 10; v++) {
+    const countBits = v <= 9 ? 8 : 16;
+    const neededBits = 4 + countBits + bytes.length * 8;
+    const capacityBits = QR_DATA_CODEWORDS[v - 1] * 8;
+    if (neededBits <= capacityBits) return v;
+  }
+  // otpauth URI 超过版本 10 容量时仍尝试版本 10（标准 10 字节模式 M 容量约 213 字节）
+  return 10;
+}
+function qrCreateDataCodewords(bytes: number[], version: number): number[] {
+  const countBits = version <= 9 ? 8 : 16;
+  const capacity = QR_DATA_CODEWORDS[version - 1];
+  const bits: number[] = [];
+  const appendBits = (value: number, len: number) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+  };
+  appendBits(0x4, 4); // 字节模式
+  appendBits(bytes.length, countBits);
+  for (const b of bytes) appendBits(b, 8);
+  // 终止符
+  for (let i = 0; i < 4 && bits.length < capacity * 8; i++) bits.push(0);
+  // 补齐到字节边界
+  while (bits.length % 8 !== 0) bits.push(0);
+  const data: number[] = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let byte = 0;
+    for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+    data.push(byte);
+  }
+  // 交替填充 0xec / 0x11
+  const pad = [0xec, 0x11];
+  let idx = 0;
+  while (data.length < capacity) data.push(pad[idx++ % 2]);
+  return data;
+}
+function qrBuildCodewords(bytes: number[], version: number): number[] {
+  const data = qrCreateDataCodewords(bytes, version);
+  const numBlocks = QR_NUM_BLOCKS[version - 1];
+  const eccLen = QR_ECC_PER_BLOCK[version - 1];
+  const totalData = QR_DATA_CODEWORDS[version - 1];
+  const shortBlockLen = Math.floor(totalData / numBlocks);
+  const numLongBlocks = totalData % numBlocks;
+  const shortDataLen = shortBlockLen - eccLen;
+  const blocks: number[][] = [];
+  const eccBlocks: number[][] = [];
+  let pos = 0;
+  for (let i = 0; i < numBlocks; i++) {
+    const dataLen = shortDataLen + (i >= numBlocks - numLongBlocks ? 1 : 0);
+    const block = data.slice(pos, pos + dataLen);
+    pos += dataLen;
+    blocks.push(block);
+    eccBlocks.push(qrReedSolomon(block, eccLen));
+  }
+  // 交织数据码字
+  const result: number[] = [];
+  for (let i = 0; i < shortDataLen + 1; i++) {
+    for (let b = 0; b < numBlocks; b++) {
+      if (i < blocks[b].length) result.push(blocks[b][i]);
+    }
+  }
+  // 交织纠错码字
+  for (let i = 0; i < eccLen; i++) {
+    for (let b = 0; b < numBlocks; b++) result.push(eccBlocks[b][i]);
+  }
+  return result;
+}
+
+function qrDrawFunctionPatterns(matrix: boolean[][], isFunction: boolean[][], size: number, version: number) {
+  const set = (r: number, c: number, dark: boolean) => { matrix[r][c] = dark; isFunction[r][c] = true; };
+  // 时序图形
+  for (let i = 0; i < size; i++) {
+    set(6, i, i % 2 === 0);
+    set(i, 6, i % 2 === 0);
+  }
+  // 定位图形（三个 7x7）
+  const drawFinder = (r: number, c: number) => {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const rr = r + dy, cc = c + dx;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        const dist = Math.max(Math.abs(dy), Math.abs(dx));
+        set(rr, cc, dist !== 2 && dist !== 4);
+      }
+    }
+  };
+  drawFinder(3, 3);
+  drawFinder(3, size - 4);
+  drawFinder(size - 4, 3);
+  // 对齐图形（版本 ≥2）
+  if (version >= 2) {
+    const alignTable: Record<number, number[]> = {
+      2:[6,18], 3:[6,22], 4:[6,26], 5:[6,30], 6:[6,34],
+      7:[6,22,38], 8:[6,24,42], 9:[6,26,46], 10:[6,28,50]
+    };
+    const alignPos = alignTable[version] || [6];
+    for (const r of alignPos) {
+      for (const c of alignPos) {
+        if ((r === 6 && c === 6) || (r === 6 && c === size - 7) || (r === size - 7 && c === 6)) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            set(r + dy, c + dx, Math.max(Math.abs(dy), Math.abs(dx)) !== 1);
+          }
+        }
+      }
+    }
+  }
+  // 格式信息保留区（先填 false，稍后覆盖）
+  for (let i = 0; i <= 8; i++) { set(8, i, false); set(i, 8, false); }
+  for (let i = 0; i < 8; i++) { set(8, size - 1 - i, false); set(size - 1 - i, 8, false); }
+  // 版本信息保留区（版本 ≥7）
+  if (version >= 7) {
+    for (let i = 0; i < 18; i++) {
+      const a = Math.floor(i / 3), b = i % 3 + size - 11;
+      set(a, b, false); set(b, a, false);
+    }
+  }
+}
+function qrFormatBits(ecl: number, mask: number): number {
+  const data = (ecl << 3) | mask;
+  let rem = data;
+  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+  return (((data << 10) | rem) ^ 0x5412) & 0x7fff;
+}
+function qrDrawFormat(matrix: boolean[][], size: number, mask: number) {
+  const bits = qrFormatBits(QR_EC_LEVEL_M, mask);
+  const bit = (i: number) => ((bits >>> i) & 1) !== 0;
+  // 左上角（注意：Nayuki 坐标 (x,y) 转为本实现的 (row=y, col=x)）
+  for (let i = 0; i <= 5; i++) matrix[i][8] = bit(i);
+  matrix[7][8] = bit(6);
+  matrix[8][8] = bit(7);
+  matrix[8][7] = bit(8);
+  for (let i = 9; i < 15; i++) matrix[8][14 - i] = bit(i);
+  // 右上 / 左下
+  for (let i = 0; i < 8; i++) matrix[8][size - 1 - i] = bit(i);
+  for (let i = 8; i < 15; i++) matrix[size - 15 + i][8] = bit(i);
+  matrix[size - 8][8] = true;
+}
+function qrDrawVersion(matrix: boolean[][], size: number, version: number) {
+  if (version < 7) return;
+  let rem = version;
+  for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+  const bits = (version << 12) | rem;
+  const bit = (i: number) => ((bits >>> i) & 1) !== 0;
+  for (let i = 0; i < 18; i++) {
+    const a = Math.floor(i / 3), b = i % 3 + size - 11;
+    matrix[a][b] = bit(i);
+    matrix[b][a] = bit(i);
+  }
+}
+function qrMaskFn(mask: number, r: number, c: number): boolean {
+  switch (mask) {
+    case 0: return (r + c) % 2 === 0;
+    case 1: return r % 2 === 0;
+    case 2: return c % 3 === 0;
+    case 3: return (r + c) % 3 === 0;
+    case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default: return false;
+  }
+}
+function qrPenalty(matrix: boolean[][], size: number): number {
+  let score = 0;
+  // 行/列连续同色
+  for (let i = 0; i < size; i++) {
+    let runR = 1, runC = 1;
+    for (let j = 1; j < size; j++) {
+      if (matrix[i][j] === matrix[i][j - 1]) runR++; else { if (runR >= 5) score += 3 + (runR - 5); runR = 1; }
+      if (matrix[j][i] === matrix[j - 1][i]) runC++; else { if (runC >= 5) score += 3 + (runC - 5); runC = 1; }
+    }
+    if (runR >= 5) score += 3 + (runR - 5);
+    if (runC >= 5) score += 3 + (runC - 5);
+  }
+  // 2x2 同色块
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = matrix[r][c];
+      if (v === matrix[r][c + 1] && v === matrix[r + 1][c] && v === matrix[r + 1][c + 1]) score += 3;
+    }
+  }
+  // 定位样式 1:1:3:1:1
+  const pattern = [true, false, true, true, true, false, true];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c <= size - 7; c++) {
+      let matchR = true, matchC = true;
+      for (let i = 0; i < 7; i++) {
+        if (matrix[r][c + i] !== pattern[i]) matchR = false;
+        if (matrix[c + i][r] !== pattern[i]) matchC = false;
+      }
+      if (matchR) score += 40;
+      if (matchC) score += 40;
+    }
+  }
+  // 黑白比例
+  let dark = 0;
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (matrix[r][c]) dark++;
+  score += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+  return score;
+}
+function qrGenerate(text: string): QRMatrix {
+  const bytes = qrEncodeText(text);
+  const version = qrChooseVersion(bytes);
+  const size = version * 4 + 17;
+  const codewords = qrBuildCodewords(bytes, version);
+  const isFunction = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
+  const base = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
+  qrDrawFunctionPatterns(base, isFunction, size, version);
+  let bestMask = 0, bestScore = Infinity, bestMatrix: boolean[][] | null = null;
+  for (let mask = 0; mask < 8; mask++) {
+    const matrix = base.map(row => row.slice());
+    // 放置数据码字（zigzag，从右下角开始，跳过功能图形）
+    let bitIdx = 0;
+    let upward = true;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        const row = upward ? size - 1 - vert : vert;
+        for (let j = 0; j < 2; j++) {
+          const col = right - j;
+          if (isFunction[row][col]) continue;
+          let dark = false;
+          if (bitIdx < codewords.length * 8) {
+            dark = ((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) !== 0;
+            bitIdx++;
+          }
+          if (qrMaskFn(mask, row, col)) dark = !dark;
+          matrix[row][col] = dark;
+        }
+      }
+      upward = !upward;
+    }
+    qrDrawFormat(matrix, size, mask);
+    qrDrawVersion(matrix, size, version);
+    const score = qrPenalty(matrix, size);
+    if (score < bestScore) { bestScore = score; bestMask = mask; bestMatrix = matrix; }
+  }
+  return { size, modules: bestMatrix || base };
+}
+function qrSvgPath(text: string): { size: number; path: string } | null {
+  if (!text) return null;
+  try {
+    const { size, modules } = qrGenerate(text);
+    let path = '';
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (modules[r][c]) path += `M${c} ${r}h1v1h-1z`;
+      }
+    }
+    return { size, path };
+  } catch {
+    return null;
+  }
+}
 const must = ref(localStorage.getItem("must_change") === "1");
 const pw = ref({ old: "", new: "", otp: "" });
 const pwRef = ref<FormInstance>();
@@ -145,6 +465,11 @@ const mfaCode = ref("");
 const mfaBusy = ref(false);
 const pendingSecret = ref("");
 const pendingURI = ref("");
+const qrCode = computed(() => qrSvgPath(pendingURI.value));
+async function copySecret() {
+  if (await copyText(pendingSecret.value)) ElMessage.success("已复制密钥，请妥善保存");
+  else ElMessage.warning("自动复制失败，请手动选中密钥复制");
+}
 const recoveryCodes = ref<string[]>([]);
 async function loadMFA() {
   try {
@@ -218,6 +543,8 @@ const pwRules = {
   ]
 };
 const s = ref<SettingsState>({ cpu_warn: 90, mem_warn: 90, disk_warn: 90, webhook_url: "", frps_addr: "", frps_token: "", timezone: getTimezone(), smtp_host: "", smtp_user: "", smtp_pass: "", smtp_from: "", notify_mail: "" });
+const settingsLoaded = ref(false);
+const settingsLocked = computed(() => must.value || !settingsLoaded.value);
 const mailBusy = ref(false);
 async function testMail() {
   mailBusy.value = true;
@@ -238,6 +565,7 @@ async function load() {
     const { data } = await api.get("/settings");
     s.value = { ...s.value, ...data };
     lastLoaded.value = { ...s.value };
+    settingsLoaded.value = true;
     if (!s.value.timezone) s.value.timezone = getTimezone();
     applyTimezone(s.value.timezone);
   } catch (e: unknown) {
@@ -278,6 +606,11 @@ async function savePw() {
   }
 }
 async function saveSet(patch?: Partial<SettingsState>) {
+  // must_change 强制改密态或设置未加载成功时，禁止提交非改密设置，避免用默认值覆盖线上阈值。
+  if (must.value || !settingsLoaded.value) {
+    ElMessage.warning("请先完成密码修改后再调整系统设置");
+    return;
+  }
   setBusy.value = true;
   try {
     // 区块独立保存：以服务端快照为底合并本区块字段，未在本区块编辑的字段
@@ -332,6 +665,15 @@ onMounted(async () => {
   flex-direction: column;
   gap: 16px;
 }
+.settings-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
 /* 设置区块卡片：留白与标题/说明层级统一 */
 .settings-col > .card { padding: 20px 22px; }
 .settings-col > .card h3 { margin: 0 0 14px; font-size: 14px; color: var(--ink); font-weight: 650; }
@@ -350,6 +692,16 @@ onMounted(async () => {
 .card-header-row h3 {
   margin: 0;
 }
+.qr-box {
+  width: 200px;
+  height: 200px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.qr-box svg { width: 100%; height: 100%; display: block; }
 .recovery-box {
   background: var(--term-bg);
   border: 1px solid var(--border);

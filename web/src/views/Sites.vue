@@ -1,10 +1,16 @@
 <template>
   <PageHead title="我的服务" desc="常用服务与网址快捷直达">
     <template #icon><Globe class="hicon" /></template>
-    <template #actions><el-button type="primary" @click="openAdd">＋ 添加网址</el-button></template>
+    <template #actions>
+      <el-input v-model="q" placeholder="搜索名称 / 网址 / 备注" clearable style="width:200px" :prefix-icon="Search" />
+      <el-button @click="exportJson">导出 JSON</el-button>
+      <el-button @click="pickImport">导入 JSON</el-button>
+      <el-button type="primary" @click="openAdd">＋ 添加网址</el-button>
+      <input ref="file" type="file" accept="application/json,.json" class="hidef" @change="onFile" />
+    </template>
   </PageHead>
-  <div v-if="sites.length" class="grid">
-    <div v-for="s in sites" :key="s.id" class="scard" @click="go(s)">
+  <div v-if="view.length" class="grid">
+    <div v-for="s in view" :key="s.id" class="scard" @click="go(s)">
       <div class="stop">
         <span class="favicon">{{ favicon(s.url) }}</span>
         <strong class="sname">{{ s.name }}</strong>
@@ -14,11 +20,14 @@
       <div class="sops" @click.stop>
         <el-button link type="primary" size="small" @click="go(s)">打开</el-button>
         <el-button link size="small" @click="openEdit(s)">编辑</el-button>
+        <el-button link size="small" :disabled="idxOf(s) <= 0" @click="move(s, -1)">上移</el-button>
+        <el-button link size="small" :disabled="idxOf(s) >= sites.length - 1" @click="move(s, 1)">下移</el-button>
+        <el-button link type="primary" size="small" :disabled="idxOf(s) === 0" @click="top(s)">置顶</el-button>
         <el-button link type="danger" size="small" @click="remove(s)">删除</el-button>
       </div>
     </div>
   </div>
-  <div v-else class="card"><el-empty description="暂无收藏网址，点击右上角添加" /></div>
+  <div v-else class="card"><el-empty :description="sites.length ? '没有匹配的网址' : '暂无收藏网址，点击右上角添加'" /></div>
   <el-dialog v-model="show" :title="ed.id ? '编辑网址' : '添加网址'" width="440px">
     <el-form :model="ed" label-width="52px">
       <el-form-item label="名称" required><el-input v-model="ed.name" maxlength="30" show-word-limit placeholder="如：探针" /></el-form-item>
@@ -32,11 +41,12 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Globe } from "lucide-vue-next";
+import { Globe, Search } from "lucide-vue-next";
 import PageHead from "../components/PageHead.vue";
 // 网址导航：本机 localStorage，与终端常用命令同策略（免后端、即改即用）。
+// 导入/导出 JSON 解决换浏览器/清缓存后收藏丢失的痛点。
 interface Site { id: string; name: string; url: string; note: string }
 const SITE_KEY = "my-sites";
 function loadSites(): Site[] {
@@ -47,7 +57,8 @@ function loadSites(): Site[] {
 }
 const sites = ref<Site[]>(loadSites());
 function persist() {
-  try { localStorage.setItem(SITE_KEY, JSON.stringify(sites.value)); } catch { /* ignore */ }
+  try { localStorage.setItem(SITE_KEY, JSON.stringify(sites.value)); }
+  catch { ElMessage.error("本地存储写入失败（可能被浏览器禁用或空间已满），修改不会被保存"); }
 }
 // 网址归一化：缺协议默认 https；只允许 http(s)，防 javascript: 注入。
 function normUrl(u: string): string {
@@ -70,6 +81,76 @@ function go(s: Site) {
     if (u.protocol !== "http:" && u.protocol !== "https:") { ElMessage.warning("只支持 http(s) 网址"); return; }
   } catch { ElMessage.warning("网址格式不对"); return; }
   window.open(url, "_blank", "noopener");
+}
+// 顶部搜索：按名称/网址/备注过滤（不区分大小写），只影响展示不动数据。
+const q = ref("");
+const view = computed<Site[]>(() => {
+  const k = q.value.trim().toLowerCase();
+  if (!k) return sites.value;
+  return sites.value.filter((s) => [s.name, s.url, s.note].some((v) => (v || "").toLowerCase().includes(k)));
+});
+function idxOf(s: Site) { return sites.value.findIndex((x) => x.id === s.id); }
+// 排序：置顶/上移/下移直接改数组顺序并落盘。
+function top(s: Site) { const i = idxOf(s); if (i > 0) { sites.value.splice(i, 1); sites.value.unshift(s); persist(); } }
+function move(s: Site, d: number) {
+  const i = idxOf(s); const j = i + d;
+  if (i < 0 || j < 0 || j >= sites.value.length) return;
+  [sites.value[i], sites.value[j]] = [sites.value[j], sites.value[i]];
+  persist();
+}
+// 导出全部收藏（含搜索框无关的完整数据），文件名带日期。
+function exportJson() {
+  if (!sites.value.length) { ElMessage.warning("还没有收藏可导出"); return; }
+  const blob = new Blob([JSON.stringify(sites.value, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `my-sites-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  ElMessage.success(`已导出 ${sites.value.length} 条网址收藏`);
+}
+// 导入：解析 JSON 数组，字段校验 + 归一化，按 id 合并去重（同名同网址也算重复）。
+const file = ref<HTMLInputElement>();
+function pickImport() { file.value?.click(); }
+function isValidUrl(u: unknown): u is string {
+  if (typeof u !== "string" || !u.trim()) return false;
+  try {
+    const p = new URL(normUrl(u)).protocol;
+    return p === "http:" || p === "https:";
+  } catch { return false; }
+}
+function normSite(o: unknown): Site | null {
+  if (!o || typeof o !== "object") return null;
+  const r = o as Record<string, unknown>;
+  const name = typeof r.name === "string" ? r.name.trim().slice(0, 30) : "";
+  if (!isValidUrl(r.url)) return null;
+  return {
+    id: typeof r.id === "string" && r.id ? r.id : "w" + Date.now() + Math.random().toString(36).slice(2, 6),
+    name: name || hostOf(r.url as string),
+    url: normUrl(r.url as string),
+    note: typeof r.note === "string" ? r.note.trim().slice(0, 60) : "",
+  };
+}
+async function onFile(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = ""; // 允许连续导入同一文件
+  if (!f) return;
+  let raw: unknown;
+  try { raw = JSON.parse(await f.text()); }
+  catch { ElMessage.error("文件不是合法 JSON"); return; }
+  const arr: unknown[] | null = Array.isArray(raw) ? raw : (raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).sites) ? (raw as { sites: unknown[] }).sites : null);
+  if (!arr) { ElMessage.error("JSON 需要是网址数组（或 { sites: [...] }）"); return; }
+  const incoming = arr.map(normSite).filter((s): s is Site => !!s);
+  if (!incoming.length) { ElMessage.error("没有可导入的网址（需含 name/url 字段）"); return; }
+  // 合并去重：以 (name, url) 为业务键，已有的跳过，新条目按导入顺序追加。
+  const key = (s: Site) => `${s.name}|${s.url}`.toLowerCase();
+  const exist = new Set(sites.value.map(key));
+  const add = incoming.filter((s) => !exist.has(key(s)));
+  if (!add.length) { ElMessage.warning(`导入 ${incoming.length} 条全部重复，未新增`); return; }
+  sites.value = [...sites.value, ...add];
+  persist();
+  ElMessage.success(`导入完成：新增 ${add.length} 条，去重跳过 ${incoming.length - add.length} 条`);
 }
 const show = ref(false);
 const ed = ref<Site>({ id: "", name: "", url: "", note: "" });
@@ -109,7 +190,7 @@ async function remove(s: Site) {
 .sname { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .url { font-size: 12px; margin: 8px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }
 .note { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
-.sops { display: flex; gap: 2px; margin-top: 10px; }
+.sops { display: flex; gap: 2px; margin-top: 10px; flex-wrap: wrap; }
 @media (max-width: 1100px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
 </style>

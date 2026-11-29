@@ -90,7 +90,7 @@
     </div>
 
     <div class="filters-right">
-      <el-input v-model="searchQ" size="small" placeholder="搜索名称 / IP / 备注" clearable style="width:170px" />
+      <el-input v-model="searchQ" size="small" placeholder="搜索名称 / 主机名 / IP / 备注" clearable style="width:190px" />
       <el-select v-if="allGroups.length" v-model="selectedGroup" size="small" placeholder="全部分组" clearable style="width:115px">
         <el-option label="全部分组" value="" />
         <el-option v-for="g in allGroups" :key="g" :label="`${g} (${groupCount(g)})`" :value="g" />
@@ -147,6 +147,24 @@
             <button v-if="s.status === 'online'" class="qbtn" title="浏览文件管理" @click="openFiles(s.id)">
               <FolderTree class="qico" />
             </button>
+            <el-dropdown trigger="click" @command="(cmd: string) => onMoreCommand(cmd, s)">
+              <button class="qbtn" title="更多操作" aria-label="更多操作">
+                <MoreHorizontal class="qico" />
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="firewall">防火墙</el-dropdown-item>
+                  <el-dropdown-item command="logs">日志</el-dropdown-item>
+                  <el-dropdown-item command="realm">端口转发</el-dropdown-item>
+                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item command="note">编辑备注</el-dropdown-item>
+                  <el-dropdown-item command="copyIp">复制 IP</el-dropdown-item>
+                  <el-dropdown-item divided command="restart">重启 Agent</el-dropdown-item>
+                  <el-dropdown-item command="upgrade">升级 Agent</el-dropdown-item>
+                  <el-dropdown-item command="reapply">重推全部配置</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <span v-if="firingIds.has(s.id)" class="badge-alert">告警</span>
             <span v-if="failedIds.has(s.id)" class="badge-fail">下发失败</span>
           </div>
@@ -246,6 +264,10 @@
         <div v-else class="offline-placeholder">
           <WifiOff class="offline-icon" />
           <span>离线 · 最后心跳 {{ fmtTime(s.last_heartbeat) }}</span>
+          <div class="offline-ops" @click.stop>
+            <button class="offline-btn" title="连接诊断" @click="$router.push(`/servers/${s.id}/manage`)">连接诊断</button>
+            <button class="offline-btn" title="查看告警" @click="$router.push('/alerts')">查看告警</button>
+          </div>
         </div>
       </div>
     </div>
@@ -371,12 +393,28 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="130" fixed="right">
+      <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
           <div class="table-actions" @click.stop>
             <el-button v-if="row.status === 'online'" link type="primary" size="small" @click="openTerminal(row.id)">终端</el-button>
             <el-button v-if="row.status === 'online'" link type="primary" size="small" @click="openFiles(row.id)">文件</el-button>
             <el-button link type="info" size="small" @click="$router.push(`/servers/${row.id}`)">详情</el-button>
+            <el-button link type="info" size="small" @click="startRename(row)">重命名</el-button>
+            <el-button link type="info" size="small" @click="startNote(row)">备注</el-button>
+            <el-button link type="info" size="small" @click="copyIp(serverAddress(row) || row.hostname || '')">复制 IP</el-button>
+            <el-dropdown trigger="click" @command="(cmd: string) => onMoreCommand(cmd, row)">
+              <el-button link type="info" size="small" class="more-btn" aria-label="更多操作">更多 ▾</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="firewall">防火墙</el-dropdown-item>
+                  <el-dropdown-item command="logs">日志</el-dropdown-item>
+                  <el-dropdown-item command="realm">端口转发</el-dropdown-item>
+                  <el-dropdown-item divided command="restart">重启 Agent</el-dropdown-item>
+                  <el-dropdown-item command="upgrade">升级 Agent</el-dropdown-item>
+                  <el-dropdown-item command="reapply">重推全部配置</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </template>
       </el-table-column>
@@ -384,11 +422,11 @@
   </div>
 
   <!-- 需要处理（折叠收起区） -->
-  <div v-if="attention.length" class="attention-block">
+  <div v-if="attention.length || firingAlerts.length" class="attention-block">
     <div class="attention-header" @click="attentionCollapsed = !attentionCollapsed">
       <div class="attention-title">
         <span class="bad-dot"></span>
-        <strong>需要处理（{{ attention.length }}）</strong>
+        <strong>需要处理（{{ attention.length + firingAlerts.length }}）</strong>
         <span class="muted tip-text">{{ attentionCollapsed ? '已默认折叠，点击展开查看' : '点击收起' }}</span>
       </div>
       <el-button link size="small" type="primary">
@@ -397,6 +435,18 @@
     </div>
     <el-collapse-transition>
       <div v-show="!attentionCollapsed" class="card list attention-list">
+        <div v-if="firingAlerts.length" class="attention-alerts">
+          <div v-for="a in firingAlerts" :key="a.id" class="alert-row">
+            <span class="bad-dot"></span>
+            <span class="alert-msg" :title="a.message">{{ a.message }}</span>
+            <span class="muted alert-src">{{ alertServerName(a) }}</span>
+            <el-button
+              link type="primary" size="small"
+              :loading="ackingIds.has(a.id)"
+              @click.stop="ackAlert(a)"
+            >已读/确认</el-button>
+          </div>
+        </div>
         <div v-for="s in attention" :key="s.id" class="row" @click="$router.push(`/servers/${s.id}`)">
           <span class="st" :class="s.status === 'online' ? 'ok' : 'bad'">{{ s.status === 'online' ? '在线' : '离线' }}</span>
           <span class="name">{{ s.name }}<span class="muted"> · {{ serverAddress(s) || s.hostname || '—' }}</span></span>
@@ -428,10 +478,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import {
   Activity, FolderTree, LayoutDashboard, LayoutGrid, ListFilter,
-  Server, ShieldAlert, TerminalSquare, WifiOff
+  MoreHorizontal, Server, ShieldAlert, TerminalSquare, WifiOff
 } from "lucide-vue-next";
 import {
   api, ago, copyText, errMsg, fmtBps, fmtBytes, fmtTime, fmtUptime, memPct,
@@ -681,7 +731,9 @@ const shownServers = computed(() => {
   if (q) {
     list = list.filter(
       (s) =>
-        (s.name || s.hostname || s.id).toLowerCase().includes(q) ||
+        (s.name || "").toLowerCase().includes(q) ||
+        (s.hostname || "").toLowerCase().includes(q) ||
+        (s.id || "").toLowerCase().includes(q) ||
         (s.ipv4 || "").toLowerCase().includes(q) ||
         (s.ipv6 || "").toLowerCase().includes(q) ||
         (s.note || "").toLowerCase().includes(q)
@@ -731,10 +783,85 @@ function openFiles(id: string) {
   router.push(`/servers/${id}/files`);
 }
 
+/** 网格卡片与表格视图共用的「更多」菜单命令。 */
+async function onMoreCommand(cmd: string, s: Srv) {
+  if (cmd === "firewall") { router.push(`/servers/${s.id}/firewall`); return; }
+  if (cmd === "logs") { router.push(`/servers/${s.id}/logs`); return; }
+  if (cmd === "realm") { router.push(`/servers/${s.id}/realm`); return; }
+  if (cmd === "rename") { startRename(s); return; }
+  if (cmd === "note") { startNote(s); return; }
+  if (cmd === "copyIp") { await copyIp(serverAddress(s) || s.hostname || ""); return; }
+  if (cmd === "restart") {
+    try {
+      await ElMessageBox.confirm(`重启 ${s.name || s.hostname || s.id} 的 Agent？约 5 秒后自动重连。`, "确认重启", {
+        type: "warning", confirmButtonText: "重启", cancelButtonText: "取消"
+      });
+    } catch { return; }
+    try {
+      await api.post(`/servers/${s.id}/restart`);
+      ElMessage.success("已下发，正在等待 Agent 重连…");
+      void refresh();
+    } catch (e: unknown) { ElMessage.error(errMsg(e, "重启失败")); }
+    return;
+  }
+  if (cmd === "upgrade") {
+    try {
+      await ElMessageBox.confirm(`从 Master 拉取新 Agent 二进制并重启 ${s.name || s.hostname || s.id}？升级失败时 5 分钟内自动回滚。`, "确认升级", {
+        type: "warning", confirmButtonText: "升级", cancelButtonText: "取消"
+      });
+    } catch { return; }
+    try {
+      await api.post(`/servers/${s.id}/upgrade`);
+      ElMessage.success("已下发升级，正在等待 Agent 重启…");
+      void refresh();
+    } catch (e: unknown) { ElMessage.error(errMsg(e, "升级失败")); }
+    return;
+  }
+  if (cmd === "reapply") {
+    try {
+      await ElMessageBox.confirm(`重新下发 ${s.name || s.hostname || s.id} 的全部已保存配置（防火墙、转发、容器等）？离线节点将无法下发。`, "确认重新下发", {
+        type: "warning", confirmButtonText: "重新下发", cancelButtonText: "取消"
+      });
+    } catch { return; }
+    try {
+      const { data } = await api.post<{ ok?: boolean }>(`/servers/${s.id}/reapply`, { confirm: true });
+      if (data?.ok === false) ElMessage.warning("部分配置下发失败，请前往服务器管理查看详情");
+      else ElMessage.success("全部配置已重新下发");
+      void refresh();
+    } catch (e: unknown) { ElMessage.error(errMsg(e, "重新下发失败（服务器可能离线）")); }
+  }
+}
+
 async function copyIp(ip: string) {
   if (!ip) return;
   await copyText(ip);
   ElMessage.success(`已复制 IP: ${ip}`);
+}
+
+// 顶部「需要处理」中的可确认告警（尚未 ack/resolved 的条目）。
+const firingAlerts = computed(() => alerts.value.filter((a) => a.status === "firing"));
+const ackingIds = ref<Set<number>>(new Set());
+function alertServerName(a: AlertItem): string {
+  return servers.value.find((s) => s.id === a.server_id)?.name || a.server_id;
+}
+async function ackAlert(a: AlertItem) {
+  if (ackingIds.value.has(a.id)) return;
+  const next = new Set(ackingIds.value);
+  next.add(a.id);
+  ackingIds.value = next;
+  try {
+    await api.post(`/alerts/${a.id}/ack`);
+    // 局部移除该条，同时同步计数，避免整块重新渲染或跳转页面。
+    alerts.value = alerts.value.filter((x) => x.id !== a.id);
+    firingCount.value = Math.max(0, firingCount.value - 1);
+    ElMessage.success("已确认");
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "确认失败"));
+  } finally {
+    const done = new Set(ackingIds.value);
+    done.delete(a.id);
+    ackingIds.value = done;
+  }
 }
 
 async function handleRefresh() {
@@ -1265,6 +1392,18 @@ usePolling(() => { now.value = Date.now(); }, 10000);
   padding: 24px 0 12px;
 }
 .offline-icon { width: 18px; height: 18px; color: var(--bad); }
+.offline-ops { display: flex; gap: 6px; margin-left: auto; }
+.offline-btn {
+  border: 1px solid var(--card-border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.offline-btn:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-bg); }
 
 /* 表格视图样式 */
 .table-card { padding: 8px 16px; }
@@ -1293,7 +1432,8 @@ usePolling(() => { now.value = Date.now(); }, 10000);
 .table-net .net-row { display: inline-flex; align-items: center; gap: 4px; }
 .table-net b { font-size: 12px; font-weight: 700; color: var(--ink); }
 .table-load-val { font-size: 13px; font-weight: 700; color: var(--ink); }
-.table-actions { display: flex; gap: 2px; }
+.table-actions { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; }
+.table-actions .more-btn { padding: 0 2px; }
 
 /* 辅助语义颜色 */
 .text-ok { color: var(--ok); }
@@ -1327,6 +1467,26 @@ usePolling(() => { now.value = Date.now(); }, 10000);
 .name { font-weight: 600; flex: 1; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name .muted { font-weight: 400; margin-left: 6px; }
 .why { font-size: 12px; }
+.attention-alerts { border-bottom: 1px solid var(--border); padding: 4px 0; }
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+}
+.alert-row + .alert-row { border-top: 1px solid var(--border); }
+.alert-row .bad-dot { width: 6px; height: 6px; box-shadow: none; }
+.alert-msg {
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alert-src { font-size: 12px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 三网微胶囊与账期流量条 */
 .card-probes {
   display: grid;

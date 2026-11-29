@@ -90,6 +90,23 @@ func addCalendarMonths(base time.Time, months int) time.Time {
 	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC)
 }
 
+// renewalBase 计算续期起算日：原到期日已逾期时从今天（UTC 日期）起顺延，
+// 否则仍从原到期日起顺延。避免一次性补费后连续数月反复续期还停留在过去。
+func renewalBase(oldRenewalDate string, now time.Time) (time.Time, error) {
+	today := now.UTC().Truncate(24 * time.Hour)
+	if oldRenewalDate == "" {
+		return today, nil
+	}
+	parsed, err := time.Parse("2006-01-02", oldRenewalDate)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if parsed.Before(today) {
+		return today, nil
+	}
+	return parsed, nil
+}
+
 func (a *App) handleAssetRenew(c *gin.Context) {
 	serverID := c.Param("id")
 	var asset VPSAsset
@@ -112,14 +129,10 @@ func (a *App) handleAssetRenew(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "续费月数须为 1、3、6、12、24 或 36"})
 		return
 	}
-	base := time.Now().UTC().Truncate(24 * time.Hour)
-	if asset.RenewalDate != "" {
-		parsed, err := time.Parse("2006-01-02", asset.RenewalDate)
-		if err != nil {
-			c.JSON(400, gin.H{"error": "原到期日期格式无效"})
-			return
-		}
-		base = parsed
+	base, err := renewalBase(asset.RenewalDate, time.Now())
+	if err != nil {
+		c.JSON(400, gin.H{"error": "原到期日期格式无效"})
+		return
 	}
 	asset.RenewalDate = addCalendarMonths(base, months).Format("2006-01-02")
 	asset.UpdatedAt = time.Now()

@@ -27,18 +27,27 @@
       </el-table-column>
       <el-table-column label="服务器" width="200" show-overflow-tooltip>
         <template #default="{ row }">
-          <span v-if="row.server_id === 'master'">Master 本机</span>
+          <span v-if="row.server_id === 'master'" class="tag-static">面板主控</span>
+          <span v-else-if="row.server_id === 'cluster'" class="tag-static">集群告警</span>
           <a v-else class="go" @click.prevent="$router.push(`/servers/${row.server_id}`)">{{ names[row.server_id] || row.server_id }}</a>
         </template>
       </el-table-column>
       <el-table-column prop="message" label="内容" min-width="280" show-overflow-tooltip />
       <el-table-column label="状态" width="90"><template #default="{ row }">{{ statusName(row.status) }}</template></el-table-column>
       <el-table-column label="触发时间" width="180"><template #default="{ row }"><span class="muted">{{ fmtTime(row.created_at) }}</span></template></el-table-column>
+      <el-table-column label="最近活跃" width="140">
+        <template #default="{ row }">
+          <el-tooltip v-if="lastActive(row)" :content="fmtTime(lastActive(row))" placement="top">
+            <span class="muted">{{ ago(lastActive(row)) }}</span>
+          </el-tooltip>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="恢复时间" width="180"><template #default="{ row }"><span class="muted">{{ row.resolved_at ? fmtTime(row.resolved_at) : '—' }}</span></template></el-table-column>
       <el-table-column label="操作" width="250" class-name="alert-actions">
         <template #default="{ row }">
           <el-button v-if="serviceOf(row)" link type="primary" :loading="fixId === row.id" @click="fix(row)">一键修复</el-button>
-          <el-button v-if="row.kind === 'apply' && row.sub === 'upgrade' && row.status === 'firing'" link type="primary" @click="retryUpgrade(row)">重试升级</el-button>
+          <el-button v-if="isUpgradeAlert(row)" link type="primary" :loading="retryId === row.id" @click="retryUpgrade(row)">重试升级</el-button>
           <el-button v-if="row.status === 'firing'" link type="info" @click="ack(row)">忽略</el-button>
           <el-button link type="primary" size="small" @click="copyAiPrompt(row)">
             <Bot :size="13" style="margin-right: 3px; vertical-align: middle;" />丢给 AI 排障
@@ -61,6 +70,7 @@
       </el-form-item>
       <el-form-item label="证书阈值(天)" title="站点证书剩余天数低于此值告警">
         <el-input-number v-model="cfg.cert_warn_days" :min="1" :max="365" />
+        <span class="field-hint">作用于各节点监控清单中的站点 TLS 证书（Master 自身证书阈值在「维护」页设置）</span>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" :loading="cfgBusy" @click="saveCfg">保存规则</el-button>
@@ -74,11 +84,12 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ShieldAlert, Bot } from "lucide-vue-next";
-import { api, copyText, errMsg, fmtTime, type AlertItem } from "../api";
+import { api, copyText, errMsg, fmtTime, ago, type AlertItem } from "../api";
 import { runExecAndWait } from "../utils/installScripts";
 import PageHead from "../components/PageHead.vue";
 import { useServers } from "../composables/useServers";
-const rows = ref<(AlertItem & { resolved_at?: string | null })[]>([]);
+type AlertRow = AlertItem & { resolved_at?: string | null; fired_at?: string };
+const rows = ref<AlertRow[]>([]);
 const names = ref<Record<string, string>>({});
 const { servers } = useServers();
 function syncNames() {
@@ -105,13 +116,31 @@ const statusNames: Record<string, string> = { firing: "进行中", resolved: "�
 function statusName(s: string) {
   return statusNames[s] || s;
 }
+// lastActive 持续告警的最近活跃时间：优先后端刷新的 updated_at，缺失时回退 fired_at/created_at。
+// 零值时间（0001-01-01）视为缺失，避免「最近活跃」显示成离谱的天数。
+function lastActive(row: AlertRow): string {
+  for (const s of [row.updated_at, row.fired_at, row.created_at]) {
+    if (!s) continue;
+    const t = new Date(s).getTime();
+    if (Number.isFinite(t) && t > 0) return s;
+  }
+  return "";
+}
+// isUpgradeAlert 升级下发失败告警：sub 为 upgrade；后端 App 未透出 sub 时按内容兜底识别。
+function isUpgradeAlert(row: AlertRow): boolean {
+  if (row.kind !== "apply" || row.status !== "firing") return false;
+  if (row.server_id === "master" || row.server_id === "cluster") return false;
+  if (row.sub) return row.sub === "upgrade";
+  return /下发失败\s*\(\s*upgrade\s*\)/i.test(row.message || "");
+}
 
-async function copyAiPrompt(row: AlertItem & { resolved_at?: string | null }) {
+async function copyAiPrompt(row: AlertRow) {
   const isMaster = row.server_id === "master";
+  const isCluster = row.server_id === "cluster";
   const s = servers.value.find(x => x.id === row.server_id);
-  const srvName = isMaster ? "Master 本机" : (s?.name || s?.hostname || row.server_id);
-  const srvIp = isMaster ? "127.0.0.1 / 本机" : (s?.ipv4 || s?.ipv6 || "未知");
-  const srvOs = isMaster ? "Linux" : (s ? `${s.os || 'Linux'} (${s.arch || ''})` : "未知");
+  const srvName = isCluster ? "集群（多节点集合告警）" : isMaster ? "Master 本机" : (s?.name || s?.hostname || row.server_id);
+  const srvIp = isCluster ? "集群内多节点" : isMaster ? "127.0.0.1 / 本机" : (s?.ipv4 || s?.ipv6 || "未知");
+  const srvOs = isCluster ? "多节点混合" : isMaster ? "Linux" : (s ? `${s.os || 'Linux'} (${s.arch || ''})` : "未知");
   const srvCpu = s ? `${s.cpu_cores || '?'} 核 (${s.cpu_model || '通用 CPU'})` : "未知";
   const srvMem = s?.mem_total ? `${(s.mem_total / (1024 * 1024 * 1024)).toFixed(1)} GB` : "未知";
 
@@ -188,12 +217,17 @@ async function ack(row: AlertItem) {
   try { await api.post(`/alerts/${row.id}/ack`); load(); }
   catch (e: unknown) { ElMessage.error(errMsg(e, "忽略失败")); }
 }
-async function retryUpgrade(row: AlertItem) {
+async function retryUpgrade(row: AlertRow) {
+  if (!isUpgradeAlert(row)) return;
+  retryId.value = row.id;
   try {
     await api.post(`/servers/${row.server_id}/upgrade`);
     ElMessage.success("已触发升级重试命令");
+    load();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "触发重试失败"));
+  } finally {
+    retryId.value = 0;
   }
 }
 async function ackAll() {
@@ -230,6 +264,7 @@ function serviceOf(row: AlertItem): string {
   return /^[A-Za-z0-9_.@:-]{1,64}$/.test(name) ? name : "";
 }
 const fixId = ref(0);
+const retryId = ref(0);
 async function fix(row: AlertItem & { server_id: string }) {
   const name = serviceOf(row);
   if (!name) return;
@@ -311,6 +346,10 @@ onUnmounted(() => window.clearInterval(timer));
 .alert-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* 超长节点名/告警原因省略，悬浮查看完整内容 */
 :deep(.el-table .go) { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+/* 非节点实体（面板主控 / 集群告警）只做静态标识，不可点击跳转 */
+:deep(.el-table .tag-static) { display: inline-block; padding: 0 7px; border-radius: 4px; font-size: 12px; line-height: 20px; color: var(--el-text-color-secondary); background: var(--el-fill-color-light); }
+/* 表单字段补充说明：inline 表单下与控件并排，空间不足自动换行 */
+.field-hint { max-width: 360px; margin-left: 10px; font-size: 12px; line-height: 1.5; color: var(--el-text-color-secondary); }
 /* 操作按钮间距均匀、不折行 */
 :deep(.el-table .alert-actions .cell) { white-space: nowrap; }
 :deep(.el-table .alert-actions .cell .el-button + .el-button) { margin-left: 10px; }

@@ -499,6 +499,12 @@ func (a *App) handleResetToken(c *gin.Context) {
 	a.handleRotateToken(c)
 }
 
+// auditView 在原 AuditLog 全部字段之上附加操作人用户名（零破坏性兼容）。
+type auditView struct {
+	AuditLog
+	Username string `json:"username,omitempty"`
+}
+
 // handleListAudit audit logs.
 func (a *App) handleListAudit(c *gin.Context) {
 	page, size := auditPage(c)
@@ -513,10 +519,42 @@ func (a *App) handleListAudit(c *gin.Context) {
 		countQ = countQ.Where("action = ?", act)
 	}
 	var rows []AuditLog
-	q.Find(&rows)
+	if err := q.Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "audit list unavailable"})
+		return
+	}
 	var total int64
-	countQ.Count(&total)
-	c.JSON(200, gin.H{"items": rows, "page": page, "size": size, "total": total})
+	if err := countQ.Count(&total).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "audit count unavailable"})
+		return
+	}
+	// 批量查出涉及的 UserID -> Username，避免逐条查库（N+1）。
+	names := map[uint]string{}
+	if len(rows) > 0 {
+		ids := make([]uint, 0, len(rows))
+		seen := map[uint]bool{}
+		for _, row := range rows {
+			if row.UserID != 0 && !seen[row.UserID] {
+				seen[row.UserID] = true
+				ids = append(ids, row.UserID)
+			}
+		}
+		if len(ids) > 0 {
+			var users []User
+			if err := a.DB.Select("id", "username").Where("id IN ?", ids).Find(&users).Error; err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "audit users unavailable"})
+				return
+			}
+			for _, u := range users {
+				names[u.ID] = u.Username
+			}
+		}
+	}
+	out := make([]auditView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, auditView{AuditLog: row, Username: names[row.UserID]})
+	}
+	c.JSON(200, gin.H{"items": out, "page": page, "size": size, "total": total})
 }
 
 // auditPage 分页参数：默认 1/100，上限 500。
