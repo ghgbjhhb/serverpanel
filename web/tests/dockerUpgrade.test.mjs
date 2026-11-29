@@ -30,6 +30,9 @@ case "$cmd" in
   container)
     [ "$1" = inspect ] || exit 4
     test -f "$MOCK_ROOT/$2";;
+  image)
+    [ "$1" = inspect ] && [ "$2" = -f ] || exit 4
+    printf '%s\\n' "$MOCK_IMAGE_CONFIG";;
   inspect)
     [ "$1" = -f ] || exit 4
     fmt="$2"; name="$3"
@@ -39,13 +42,21 @@ case "$cmd" in
       *io.server-panel.app*) [ "$state" = old-running ] || [ "$state" = old-stopped ] && printf '%s\\n' "$MOCK_OLD_APP" || printf 'dozzle\\n';;
       *io.server-panel.config*) printf '%s\\n' "$MOCK_CONFIG";;
       *io.server-panel.job*) if [[ "$state" == new* ]]; then echo test-upgrade-0088; else echo none; fi;;
+      *RestartPolicy*) if [ -f "$MOCK_ROOT/drift" ]; then echo "unless-stopped/0"; else echo "$MOCK_RESTART"; fi;;
+      *PortBindings*) printf '%s\\n' "$MOCK_PORTS";;
+      *HostConfig.Binds*) printf '%s\\n' "$MOCK_BINDS";;
+      *Mounts*) printf '%s\\n' "$MOCK_MOUNTS";;
+      *NetworkMode*) printf '%s\\n' "$MOCK_NETWORK";;
+      *Config.Env*) printf '%s\\n' "$MOCK_LIVE_CONFIG";;
+      *.Image*) echo old-image-id;;
       *.Id*) if [[ "$state" == old* ]]; then echo original-old-id; else echo fresh-new-id; fi;;
       *.Running*) if [[ "$state" == *running ]]; then echo true; else echo false; fi;;
       *.Health*) if [ "$MOCK_UNHEALTHY" = yes ] && [[ "$state" == new* ]]; then echo unhealthy; else echo none; fi;;
       *) exit 5;;
     esac;;
   pull)
-    if [ "$MOCK_PULL_FAIL" = yes ]; then exit 52; fi;;
+    if [ "$MOCK_PULL_FAIL" = yes ]; then exit 52; fi
+    if [ "$MOCK_DRIFT_AFTER_PULL" = yes ]; then touch "$MOCK_ROOT/drift"; fi;;
   stop)
     name="$1"; [ -f "$MOCK_ROOT/$name" ] || exit 1
     state="$(cat "$MOCK_ROOT/$name")"
@@ -75,7 +86,11 @@ esac
     ...process.env, PATH: `${dir}:${process.env.PATH}`,
     MOCK_ROOT: dir, MOCK_LOG: log, MOCK_PULL_FAIL: "no", MOCK_RUN_FAIL: "no",
     MOCK_UNHEALTHY: "no", MOCK_STOP_FAIL: "no", MOCK_OLD_APP: "dozzle",
-    MOCK_CONFIG: managedDockerConfigSignature(spec), ...overrides
+    MOCK_CONFIG: managedDockerConfigSignature(spec), MOCK_RESTART: "always/0",
+    MOCK_PORTS: "8080/tcp|:8080", MOCK_BINDS: "/var/run/docker.sock:/var/run/docker.sock:ro",
+    MOCK_MOUNTS: "bind|/var/run/docker.sock|/var/run/docker.sock|false", MOCK_NETWORK: "default|bridge ",
+    MOCK_LIVE_CONFIG: '["PATH=/usr/bin"]|null|null|""|""|null',
+    MOCK_IMAGE_CONFIG: '["PATH=/usr/bin"]|null|null|""|""|null', MOCK_DRIFT_AFTER_PULL: "no", ...overrides
   };
   try {
     testFn({ dir, log, env });
@@ -192,4 +207,30 @@ test("upgrade background job uses the same durable status model as install", () 
   assert.match(job.startScript, /DEPLOY_JOB_STARTED/);
   assert.match(job.statusScript, /DEPLOY_STATE:/);
   assert.equal(parseDockerDeployStatus("DEPLOY_STATE:SUCCESS\nUPGRADE_OK"), "success");
+});
+
+for (const [field, override] of [
+  ["restart", { MOCK_RESTART: "on-failure/3" }],
+  ["ports", { MOCK_PORTS: "8080/tcp|:9999" }],
+  ["binds", { MOCK_BINDS: "" }],
+  ["mounts", { MOCK_MOUNTS: "volume|/data|/data|true" }],
+  ["network", { MOCK_NETWORK: "default|bridge other " }],
+  ["env/command", { MOCK_LIVE_CONFIG: "SECRET=not-in-output" }],
+  ["drift after pull", { MOCK_DRIFT_AFTER_PULL: "yes" }]
+]) {
+  test(`actual ${field} mismatch preserves original container`, () => {
+    runMock(({ dir, log, env }) => {
+      const res = spawnSync("bash", ["-c", buildManagedDockerUpgradeScript(spec, jobId)], { env: { ...env, ...override }, encoding: "utf8" });
+      assert.equal(res.status, 19, res.stdout + res.stderr);
+      assert.equal(fs.readFileSync(path.join(dir, "dozzle"), "utf8").trim(), "old-running");
+      assert.ok(!commands(log).includes("stop"));
+      assert.doesNotMatch(res.stdout + res.stderr, /SECRET=not-in-output/);
+    });
+  });
+}
+
+test("unsupported settings are rejected before upgrade script creation", () => {
+  assert.throws(() => buildManagedDockerUpgradeScript({ ...spec, environment: { TZ: "UTC" } }, jobId));
+  assert.throws(() => buildManagedDockerUpgradeScript({ ...spec, commandArgs: ["--debug"] }, jobId));
+  assert.throws(() => buildManagedDockerUpgradeScript({ ...spec, extraArgs: ["--network", "host"] }, jobId));
 });

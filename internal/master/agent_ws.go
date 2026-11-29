@@ -328,12 +328,12 @@ func (a *App) handleBrowserTerminal(c *gin.Context) {
 	a.logTerminal(c, serverID, session, "terminal open")
 	defer a.logTerminal(c, serverID, session, "terminal close")
 
+	ch, unsub := a.Hub.SubscribeTerminal(session)
 	if err := a.Hub.Send(serverID, proto.CmdTerminal, map[string]any{"session": session, "op": "open"}); err != nil {
+		unsub()
 		_ = bconn.WriteMessage(websocket.TextMessage, []byte(`{"error":"agent unavailable or terminal unsupported"}`))
 		return
 	}
-
-	ch, unsub := a.Hub.SubscribeTerminal(session)
 	defer func() {
 		unsub()
 		// 只有最后一个订阅者退出才向 Agent 发 close：多端共用显式会话时

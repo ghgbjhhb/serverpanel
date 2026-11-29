@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { LiveMetrics, Server } from "./types";
+// —— 以下类型定义集中在 types.ts，统一从这里 re-export，页面无需关心拆分 ——
 
 export const api = axios.create({ baseURL: "/api/v1" });
 

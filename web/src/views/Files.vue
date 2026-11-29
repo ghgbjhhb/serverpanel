@@ -40,11 +40,36 @@
               </el-breadcrumb-item>
             </el-breadcrumb>
             <span class="grow"></span>
-            <el-input v-model="searchQuery" placeholder="搜索当前目录..." clearable size="small" style="width:160px" />
+            <el-input v-model="searchQuery" placeholder="当前目录筛选..." clearable size="small" style="width:160px" />
+            <el-dropdown trigger="click" @command="onSearchCommand">
+              <el-button size="small">
+                搜索 <ChevronDown :size="12" style="margin-left:4px;" />
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="name">全目录递归搜索（按文件名）</el-dropdown-item>
+                  <el-dropdown-item command="content">全目录递归搜索（按文件内容）</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button size="small" :disabled="!segs.length" @click="goUp">上一级</el-button>
             <el-button size="small" @click="refresh">刷新</el-button>
             <el-button size="small" @click="promptMkdir">新建目录</el-button>
             <el-button size="small" @click="promptNewFile">新建文件</el-button>
+            <el-button size="small" @click="openTerminalHere" title="在新终端标签中打开当前目录">
+              <TerminalSquare :size="14" style="margin-right:4px;" />在终端打开此目录
+            </el-button>
+            <el-dropdown trigger="click" @command="onArchiveCommand">
+              <el-button size="small">
+                打包压缩 <ChevronDown :size="12" style="margin-left:4px;" />
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="tar.gz">打包当前目录为 tar.gz（不含子目录）</el-dropdown-item>
+                  <el-dropdown-item command="zip">打包当前目录为 zip（不含子目录）</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
 
             <!-- 多选文件与文件夹上传下拉按钮 -->
             <el-dropdown trigger="click" @command="handleUploadCommand">
@@ -101,11 +126,21 @@
             <button class="bookmark-add" @click="addBookmark">+ 收藏当前</button>
           </div>
 
-          <el-table :data="displayRows" v-loading="loading" size="small" class="files-table" row-class-name="file-row" highlight-current-row @row-dblclick="(r: any) => openRow(r)">
+          <el-table
+            :data="displayRows"
+            v-loading="loading"
+            size="small"
+            class="files-table"
+            row-class-name="file-row"
+            highlight-current-row
+            @row-dblclick="(r: any) => openRow(r)"
+            @selection-change="onSelectionChange"
+          >
+            <el-table-column type="selection" width="42" />
             <el-table-column label="名称" min-width="260">
               <template #default="{ row }">
                 <a class="fname" @click.prevent="openRow(row)">
-                  <Folder v-if="row.dir" class="ficon dir" /><FileText v-else class="ficon file" />
+                  <Folder v-if="row.dir" class="ficon dir" /><FileImage v-else-if="isImage(row.name)" class="ficon image" /><FileText v-else class="ficon file" />
                   <span class="ftext">{{ row.name }}</span>
                 </a>
               </template>
@@ -113,20 +148,56 @@
             <el-table-column label="大小" width="110">
               <template #default="{ row }">{{ row.dir ? '—' : fmtBytes(row.size) }}</template>
             </el-table-column>
+            <el-table-column label="权限" width="90">
+              <template #default="{ row }"><span class="mono muted">{{ row.mode || '—' }}</span></template>
+            </el-table-column>
             <el-table-column label="修改时间" width="180">
               <template #default="{ row }"><span class="muted">{{ fmtTime(row.mod_time) }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="240" align="right">
+            <el-table-column label="操作" width="270" align="right">
               <template #default="{ row }">
+                <el-button v-if="!row.dir && isImage(row.name)" link size="small" @click="previewImage(row)">预览</el-button>
                 <el-button v-if="!row.dir" link type="primary" size="small" @click="edit(row)">编辑</el-button>
                 <el-button v-if="!windows && !row.dir && isArchive(row.name)" link type="warning" size="small" :loading="extracting === row.name" @click="extractArchive(row)">解压</el-button>
-                <el-button v-if="!row.dir" link size="small" @click="download(row)">下载</el-button>
+                <el-button v-if="!windows && !row.dir && !isArchive(row.name)" link type="warning" size="small" :loading="packingKey === packKey(row)" @click="promptPack(row)">压缩</el-button>
+                <el-button v-if="!windows && !row.dir && isScript(row.name)" link type="success" size="small" :loading="runningScript === row.name" @click="runScript(row)">执行脚本</el-button>
+                <el-button v-if="!row.dir" link size="small" @click="download(join(path, row.name), row.name, sid())">下载</el-button>
                 <el-button link size="small" @click="rename(row)">改名</el-button>
-                <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
+                <el-dropdown trigger="click" @command="(c: string) => onRowCommand(c, row)">
+                  <el-button link size="small">更多<ChevronDown :size="11" style="margin-left:2px;" /></el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="perm">权限/属性</el-dropdown-item>
+                      <el-dropdown-item v-if="!windows && isArchive(row.name)" command="extract">解压到当前目录</el-dropdown-item>
+                      <el-dropdown-item v-if="!windows && !row.dir && !isArchive(row.name)" command="pack">打包压缩…</el-dropdown-item>
+                      <el-dropdown-item v-if="!windows && !row.dir && isScript(row.name)" command="script">执行脚本</el-dropdown-item>
+                      <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </template>
             </el-table-column>
           </el-table>
           <el-empty v-if="!loading && !displayRows.length" :description="searchQuery ? '未找到匹配文件' : '空目录'" />
+
+          <!-- 悬浮批量操作栏 -->
+          <transition name="slide-up">
+            <div v-if="selectedRows.length" class="bulk-bar">
+              <span class="bulk-count">已选 <strong>{{ selectedRows.length }}</strong> 项</span>
+              <el-button size="small" type="danger" plain :loading="bulkBusy" @click="bulkDelete">批量删除</el-button>
+              <el-button size="small" :loading="bulkBusy" @click="openBulkPerm">批量 chmod</el-button>
+              <el-dropdown trigger="click" :disabled="bulkBusy" @command="(c: string) => bulkPack(c)">
+                <el-button size="small">批量打包<ChevronDown :size="11" style="margin-left:3px;" /></el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="tar.gz">tar.gz</el-dropdown-item>
+                    <el-dropdown-item command="zip">zip</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-button link size="small" @click="clearSelection">取消选择</el-button>
+            </div>
+          </transition>
         </div>
 
         <el-dialog v-model="editorOpen" :title="`编辑 ${editName}`" width="72%" destroy-on-close class="file-editor-dialog">
@@ -144,6 +215,88 @@
               </div>
             </div>
           </template>
+        </el-dialog>
+
+        <!-- 大文件提示：不做在线编辑，给出末尾查看/下载 -->
+        <el-dialog v-model="largeOpen" title="文件超过 2MB 在线编辑限制" width="520px">
+          <p class="large-tip">{{ largeName }}（{{ fmtBytes(largeSize) }}）超过 2MB，无法在浏览器中直接编辑，避免占用内存或截断内容。</p>
+          <template #footer>
+            <el-button @click="largeOpen = false">关闭</el-button>
+            <el-button v-if="!windows" type="primary" :loading="tailLoading" @click="viewTail">查看末尾 300 行</el-button>
+            <el-button @click="download(largePath, largeName, largeServerId)">下载文件</el-button>
+          </template>
+        </el-dialog>
+
+        <!-- 末尾 300 行只读预览 -->
+        <el-dialog v-model="tailOpen" :title="`${tailName} · 末尾 300 行`" width="76%" class="file-editor-dialog">
+          <el-alert v-if="tailTruncated" type="warning" :closable="false" show-icon title="输出较长，仅展示末尾 300 行（只读）" />
+          <el-input :model-value="tailContent" type="textarea" :rows="22" readonly class="mono" />
+          <template #footer>
+            <el-button @click="tailOpen = false">关闭</el-button>
+            <el-button type="primary" @click="download(largePath, largeName, largeServerId)">下载完整文件</el-button>
+          </template>
+        </el-dialog>
+
+        <!-- 图片轻量预览（base64，>5MB 拒绝） -->
+        <el-dialog v-model="imageOpen" :title="`预览 ${imageName}`" width="70%" class="image-preview-dialog">
+          <div v-if="imgError" class="img-err">{{ imgError }}</div>
+          <img v-else-if="imageDataUrl" :src="imageDataUrl" :alt="imageName" class="preview-img" />
+          <el-skeleton v-else :rows="12" animated />
+        </el-dialog>
+
+        <!-- 权限/属性弹窗 -->
+        <el-dialog v-model="permOpen" title="权限/属性" width="600px" destroy-on-close>
+          <div class="perm-head">
+            <div class="perm-target mono">{{ permTarget }}</div>
+            <div class="muted">{{ permEntry?.dir ? '目录' : '文件' }} · {{ permEntry ? fmtBytes(permEntry.size) : '' }} · 修改时间 {{ permEntry ? fmtTime(permEntry.mod_time) : '' }}</div>
+          </div>
+          <el-form label-position="top" size="small">
+            <el-form-item label="权限（八进制，如 0755 / 0644）">
+              <el-input v-model="permOctal" class="mono" maxlength="4" style="width:180px" @input="onOctalInput" />
+            </el-form-item>
+            <el-form-item label="rwx 勾选（与八进制联动）">
+              <div class="perm-grid">
+                <div v-for="g in permGroups" :key="g.key" class="perm-group">
+                  <div class="perm-group-title">{{ g.label }}</div>
+                  <el-checkbox v-for="(flag, i) in g.flags" :key="flag" v-model="permBits[g.key][i]" @change="syncBitsToOctal">{{ flag }}</el-checkbox>
+                </div>
+              </div>
+            </el-form-item>
+            <el-form-item label="所有者:用户组（chown，仅 Linux）">
+              <el-input v-model="permOwner" class="mono" placeholder="如 root:root，留空不改" :disabled="windows" />
+            </el-form-item>
+          </el-form>
+          <div class="stat-box">
+            <div class="stat-title">stat / SHA-256</div>
+            <div v-if="statText" class="stat-content mono">{{ statText }}</div>
+            <div v-else class="muted">点击「读取属性」获取 stat 与校验值</div>
+            <div class="stat-ops">
+              <el-button size="small" :loading="statLoading" @click="loadStat">读取属性</el-button>
+              <el-button v-if="sha256" size="small" @click="copyStr(sha256)">复制 SHA-256</el-button>
+            </div>
+            <div v-if="sha256" class="sha mono">SHA-256: {{ sha256 }}</div>
+          </div>
+          <template #footer>
+            <el-button @click="permOpen = false">取消</el-button>
+            <el-button type="primary" :loading="permSaving" @click="applyPerm">应用更改</el-button>
+          </template>
+        </el-dialog>
+
+        <!-- 全目录递归搜索结果 -->
+        <el-dialog v-model="searchOpen" :title="searchTitle" width="80%" class="search-dialog">
+          <div class="search-meta muted">{{ searchHint }}</div>
+          <el-table :data="searchResults" v-loading="searching" size="small" max-height="52vh">
+            <el-table-column label="路径" min-width="380">
+              <template #default="{ row }"><span class="mono search-path">{{ row }}</span></template>
+            </el-table-column>
+            <el-table-column label="操作" width="160" align="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="jumpToResult(row)">跳转目录</el-button>
+                <el-button link size="small" @click="openResultFile(row)">打开编辑</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!searching && !searchResults.length" description="无匹配结果" :image-size="60" />
         </el-dialog>
 
         <!-- 批量上传任务进度浮窗 -->
@@ -225,19 +378,20 @@
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
-  FileText, Folder, UploadCloud, FileUp, FolderUp,
-  ChevronDown, ChevronUp, CheckCircle2, AlertCircle, X
+  FileText, FileImage, Folder, UploadCloud, FileUp, FolderUp,
+  ChevronDown, ChevronUp, CheckCircle2, AlertCircle, X, TerminalSquare
 } from "lucide-vue-next";
-import { api, errMsg, fmtBytes, fmtTime } from "../api";
+import { api, copyText, errMsg, fmtBytes, fmtTime } from "../api";
 import StatusBanner from "../components/StatusBanner.vue";
 import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
 import { createRequestEpoch } from "../utils/requestEpoch";
 import { filePathParts, fileRoot, isWindows, joinFilePath, normalizeFilePath, parentFilePath, supportsFiles } from "../utils/nodePlatform";
 const route = useRoute();
+const router = useRouter();
 const { server: s } = useServer(() => route.params.id as string);
 const sid = () => route.params.id as string;
 const filesCap = computed(() => supportsFiles(s.value));
@@ -294,6 +448,12 @@ const segs = computed(() => pathParts.value.segments);
 function prefix(i: number) { return pathParts.value.root + segs.value.slice(0, i + 1).join(windows.value ? "\\" : "/"); }
 function join(dir: string, name: string) { return joinFilePath(dir, name, windows.value); }
 
+/** 所有进入 Shell 的路径/文件名都先 base64 编码，远端 base64 -d 还原；绝不拼接进命令。 */
+function b64Shell(s: string): string { return btoa(unescape(encodeURIComponent(s))).replace(/=+$/, ""); }
+function shellVal(s: string): string { return `$(printf '%s' '${b64Shell(s)}' | base64 -d)`; }
+function b64Arg(s: string): string { return btoa(unescape(encodeURIComponent(s))); }
+function shQuote(s: string): string { return `'${s.replace(/'/g, "'\\''")}'`; }
+
 async function refresh() {
   const serverId = sid();
   const directory = path.value;
@@ -305,11 +465,13 @@ async function refresh() {
     if (data?.status !== "ok") throw new Error("Agent 未返回有效的目录列表");
     if (!directoryRequests.isCurrent(request) || sid() !== serverId || path.value !== directory) return;
     rows.value = data.entries ?? [];
+    clearSelection();
     if (data.truncated) ElMessage.warning("目录条目过多，仅显示前 2000 项");
   } catch (e: unknown) {
     if (!directoryRequests.isCurrent(request) || sid() !== serverId || path.value !== directory) return;
     ElMessage.error(errMsg(e, "读取目录失败"));
     rows.value = []; // Never expose stale rows as actionable files.
+    clearSelection();
   } finally {
     if (directoryRequests.isCurrent(request) && sid() === serverId && path.value === directory) {
       loading.value = false;
@@ -326,12 +488,17 @@ function goTo(p: string) {
   pathInput.value = normalized;
   // Clear old-directory actions immediately, before the new request resolves.
   rows.value = [];
+  clearSelection();
   void refresh();
 }
 function goUp() { goTo(parentFilePath(path.value, windows.value)); }
 function openRow(row: FileEntry) {
   if (row.dir) goTo(join(path.value, row.name));
+  else if (isImage(row.name)) void previewImage(row);
   else edit(row);
+}
+function openTerminalHere() {
+  router.push(`/servers/${encodeURIComponent(sid())}/terminal?path=${encodeURIComponent(path.value)}`);
 }
 
 // 读/编辑
@@ -370,8 +537,14 @@ async function edit(row: FileEntry) {
       throw new Error("Agent 未返回有效的文件内容");
     }
     if (sid() !== serverId || path.value !== directory) return;
+    const size = data.size ?? 0;
+    if (size > 2 * 1024 * 1024) {
+      largePath.value = p; largeName.value = row.name; largeSize.value = size;
+      largeServerId.value = serverId; largeOpen.value = true;
+      return;
+    }
     editPath.value = p; editName.value = row.name; editServerId.value = serverId;
-    editSize.value = data.size ?? 0; editMode.value = data.mode ?? "";
+    editSize.value = size; editMode.value = data.mode ?? "";
     originalContentB64.value = data.content_b64 || "";
     editContent.value = decodeB64(data.content_b64);
     editorOpen.value = true;
@@ -383,6 +556,66 @@ function decodeB64(b64: string): string {
 function encodeB64(text: string): string {
   return btoa(unescape(encodeURIComponent(text)));
 }
+
+const largeOpen = ref(false);
+const largeName = ref("");
+const largeSize = ref(0);
+const largePath = ref("");
+const largeServerId = ref("");
+const tailOpen = ref(false);
+const tailName = ref("");
+const tailContent = ref("");
+const tailTruncated = ref(false);
+const tailLoading = ref(false);
+async function viewTail() {
+  const p = largePath.value;
+  const serverId = largeServerId.value;
+  if (!p || !serverId || windows.value) return;
+  tailLoading.value = true;
+  try {
+    // 路径与文件名以 base64 传入，远端还原后再交给 tail。
+    const res = await runExecAndWait(serverId, `tail -n 300 -- ${shellVal(p)}`);
+    if (!res.ok) throw new Error(res.output);
+    const all = res.output || "(空)";
+    const lines = all.split("\n");
+    tailTruncated.value = lines.length > 300;
+    tailContent.value = lines.slice(-300).join("\n");
+    tailName.value = largeName.value;
+    tailOpen.value = true;
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "读取末尾失败")); }
+  finally { tailLoading.value = false; }
+}
+
+// 图片预览：base64 内容为 data URL，超过 5MB 保护（先按 base64 字符数粗判再精判字节数）。
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
+function isImage(name: string): boolean { return IMAGE_EXT.test(name); }
+const imageOpen = ref(false);
+const imageName = ref("");
+const imageDataUrl = ref("");
+const imgError = ref("");
+function mimeForImage(name: string): string {
+  const l = name.toLowerCase();
+  if (l.endsWith(".png")) return "image/png";
+  if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
+  if (l.endsWith(".gif")) return "image/gif";
+  if (l.endsWith(".webp")) return "image/webp";
+  return "image/svg+xml";
+}
+async function previewImage(row: FileEntry) {
+  const serverId = sid();
+  const p = join(path.value, row.name);
+  imageName.value = row.name; imageDataUrl.value = ""; imgError.value = ""; imageOpen.value = true;
+  try {
+    const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: p } });
+    if (status === 202) throw new Error("Agent 仍在读取，请稍后重试");
+    if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("未返回有效图片内容");
+    if (sid() !== serverId) return;
+    const bytes = Math.floor(data.content_b64.length * 3 / 4);
+    if (bytes > 5 * 1024 * 1024) throw new Error("图片超过 5MB，已跳过在线预览，请下载后查看");
+    imageDataUrl.value = `data:${mimeForImage(row.name)};base64,${data.content_b64}`;
+  } catch (e: unknown) { imgError.value = errMsg(e, "图片预览失败"); }
+}
+
 async function saveEdit() {
   const serverId = editServerId.value;
   if (!serverId || sid() !== serverId || !editorOpen.value || saving.value) {
@@ -427,56 +660,160 @@ async function saveEdit() {
   finally { saving.value = false; }
 }
 
-// 解压压缩包
+// ==================== 多选 / 批量操作 / 压缩包 ====================
+const selectedRows = ref<FileEntry[]>([]);
+const bulkBusy = ref(false);
+function onSelectionChange(rows: FileEntry[]) { selectedRows.value = rows || []; }
+function clearSelection() { selectedRows.value = []; }
 const extracting = ref("");
+const packingKey = ref("");
+const runningScript = ref("");
 function isArchive(name: string): boolean {
   const l = name.toLowerCase();
   return l.endsWith(".zip") || l.endsWith(".tar.gz") || l.endsWith(".tgz") || l.endsWith(".tar") || l.endsWith(".tar.bz2");
 }
+function isScript(name: string): boolean { return /\.sh$/i.test(name); }
+function packKey(row: FileEntry): string { return join(path.value, row.name); }
+function cmdOk(res: { ok: boolean; output: string }, fail: string) {
+  if (!res.ok) throw new Error(res.output || fail);
+  return res.output;
+}
 
+/** 解压：目录与文件名均 base64 编码，在远端还原（防 $()/反引号注入）。 */
 async function extractArchive(row: FileEntry) {
   const serverId = sid();
   const directory = path.value;
   try {
     await ElMessageBox.confirm(`解压文件 “${row.name}” 到当前目录（${directory}）？`, "解压压缩包", {
-      type: "info",
-      confirmButtonText: "开始解压",
-      cancelButtonText: "取消",
+      type: "info", confirmButtonText: "开始解压", cancelButtonText: "取消",
     });
   } catch { return; }
   if (sid() !== serverId || path.value !== directory) {
     ElMessage.warning("服务器或目录已切换，已取消解压");
     return;
   }
-
   extracting.value = row.name;
   try {
-    const cur = directory;
     const l = row.name.toLowerCase();
-    const safeName = row.name.replace(/'/g, "'\\''");
-    const safePath = cur.replace(/'/g, "'\\''");
-    let cmd = "";
-    if (l.endsWith(".zip")) {
-      cmd = `cd '${safePath}' && unzip -o '${safeName}'`;
-    } else if (l.endsWith(".tar.gz") || l.endsWith(".tgz")) {
-      cmd = `cd '${safePath}' && tar -xzf '${safeName}'`;
-    } else if (l.endsWith(".tar.bz2")) {
-      cmd = `cd '${safePath}' && tar -xjf '${safeName}'`;
-    } else if (l.endsWith(".tar")) {
-      cmd = `cd '${safePath}' && tar -xf '${safeName}'`;
+    const dir = shellVal(directory);
+    const file = shellVal(row.name);
+    let cmd: string;
+    if (l.endsWith(".zip")) cmd = `cd ${dir} && unzip -o -- ${file}`;
+    else if (l.endsWith(".tar.gz") || l.endsWith(".tgz")) cmd = `cd ${dir} && tar -xzf ${file}`;
+    else if (l.endsWith(".tar.bz2")) cmd = `cd ${dir} && tar -xjf ${file}`;
+    else if (l.endsWith(".tar")) cmd = `cd ${dir} && tar -xf ${file}`;
+    else throw new Error("不支持的压缩包格式");
+    cmdOk(await runExecAndWait(serverId, cmd), "解压失败");
+    ElMessage.success(`“${row.name}” 解压完成`);
+    void refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "解压失败")); }
+  finally { extracting.value = ""; }
+}
+
+/** 打包：所有名称 base64 传参；输出名做白名单校验，杜绝路径穿越与 Shell 注入。 */
+function safeArchiveName(): string | null {
+  const n = `files_${Date.now()}`;
+  return /^[A-Za-z0-9_.-]+$/.test(n) ? n : null;
+}
+function archiveCmd(kind: string, names: string[], dir: string): string {
+  const base = safeArchiveName();
+  if (!base) throw new Error("非法的压缩包名称");
+  const ext = kind === "zip" ? "zip" : "tar.gz";
+  const outName = `${base}.${ext}`;
+  const arr = `[${names.map(n => `'${b64Arg(n)}'`).join(",")}]`;
+  const decode = `NAMES=(); for n in ${arr}; do NAMES+=("$(printf '%s' "$n" | base64 -d)"); done`;
+  const cd = `cd ${shellVal(dir)}`;
+  const cmd = kind === "zip"
+    ? `printf '%s\\n' "\${NAMES[@]}" | zip -q -r ${shQuote(outName)} -@`
+    : `tar -czf ${shQuote(outName)} -- "\${NAMES[@]}"`;
+  return `${decode} && ${cd} && ${cmd}`;
+}
+async function promptPack(row: FileEntry) {
+  try {
+    await ElMessageBox.confirm(`将 “${row.name}” 打包压缩为 tar.gz 到当前目录？`, "打包压缩", {
+      type: "info", confirmButtonText: "开始打包", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  await packSelected("tar.gz", [row]);
+}
+async function onArchiveCommand(kind: string) {
+  if (kind !== "tar.gz" && kind !== "zip") return;
+  const targets = rows.value.filter(r => !r.dir);
+  if (!targets.length) { ElMessage.warning("当前目录没有可打包的文件"); return; }
+  await packSelected(kind, targets);
+}
+async function bulkPack(kind: string) {
+  if (kind !== "tar.gz" && kind !== "zip") return;
+  const targets = selectedRows.value;
+  if (!targets.length) return;
+  await packSelected(kind, targets);
+}
+async function packSelected(kind: string, targets: FileEntry[]) {
+  const serverId = sid();
+  const directory = path.value;
+  if (windows.value) { ElMessage.warning("打包压缩仅支持 Linux 节点"); return; }
+  if (!targets.length) return;
+  const key = `${kind}:${directory}`;
+  packingKey.value = key;
+  try {
+    const cmd = archiveCmd(kind, targets.map(r => r.name), directory);
+    const cmdOk = (res: { ok: boolean; output: string }) => { if (!res.ok) throw new Error(res.output || "打包失败"); };
+    if (kind === "zip" || kind === "tar.gz") cmdOk(await runExecAndWait(serverId, cmd));
+    ElMessage.success(`已将 ${targets.length} 项打包为 ${kind}`);
+    void refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "打包失败")); }
+  finally { packingKey.value = ""; }
+}
+
+async function runScript(row: FileEntry) {
+  const serverId = sid();
+  if (windows.value) return;
+  try {
+    await ElMessageBox.confirm(`确认执行脚本 “${row.name}”？脚本将以面板的执行身份运行。`, "执行脚本", {
+      type: "warning", confirmButtonText: "执行", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  if (sid() !== serverId) return;
+  runningScript.value = row.name;
+  try {
+    const cmd = `bash -- ${shellVal(join(path.value, row.name))}`;
+    const out = cmdOk(await runExecAndWait(serverId, cmd), "脚本执行失败");
+    ElMessageBox.alert(out || "(无输出)", `执行结果：${row.name}`, { confirmButtonText: "关闭" });
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "脚本执行失败")); }
+  finally { runningScript.value = ""; }
+}
+function onRowCommand(command: string, row: FileEntry) {
+  if (command === "perm") openPerm(row);
+  else if (command === "extract") void extractArchive(row);
+  else if (command === "pack") void promptPack(row);
+  else if (command === "script") void runScript(row);
+  else if (command === "delete") void remove(row);
+}
+
+async function bulkDelete() {
+  const targets = selectedRows.value.slice();
+  if (!targets.length || bulkBusy.value) return;
+  const serverId = sid();
+  const directory = path.value;
+  try {
+    await ElMessageBox.confirm(`确认删除选中的 ${targets.length} 项（含非空目录需谨慎）？此操作不可撤销。`, "批量删除", {
+      type: "error", confirmButtonText: "删除", cancelButtonText: "取消",
+    });
+  } catch { return; }
+  if (sid() !== serverId || path.value !== directory) return;
+  bulkBusy.value = true;
+  let ok = 0, fail = 0;
+  try {
+    for (const row of targets) {
+      try {
+        const res = await api.delete(`/servers/${serverId}/files`, { data: { path: join(directory, row.name), confirm: true } });
+        if (res.status === 202 || res.data?.status !== "ok") fail++;
+        else ok++;
+      } catch { fail++; }
     }
-    const res = await runExecAndWait(serverId, cmd);
-    if (!res.ok) {
-      ElMessage.error(errMsg(new Error(res.output), "解压失败（可能缺少 unzip/tar 工具或压缩包损坏）"));
-    } else {
-      ElMessage.success(`“${row.name}” 解压完成`);
-      void refresh();
-    }
-  } catch (e: unknown) {
-    ElMessage.error(errMsg(e, "解压失败"));
-  } finally {
-    extracting.value = "";
-  }
+    ElMessage[fail ? "warning" : "success"](`批量删除完成：${ok} 项成功${fail ? `，${fail} 项失败` : ""}`);
+    void refresh();
+  } finally { bulkBusy.value = false; }
 }
 
 // 下载（≤2MB，走 base64 + blob，token 不进 URL）
@@ -499,10 +836,9 @@ function flushRevokes() {
   pendingRevokes.clear();
 }
 
-async function download(row: FileEntry) {
-  const p = join(path.value, row.name);
+async function download(fullPath: string, name: string, serverId: string) {
   try {
-    const { data, status } = await api.get(`/servers/${sid()}/files/content`, { params: { path: p } });
+    const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: fullPath } });
     if (status === 202) throw new Error("Agent 正在准备下载，尚未返回文件内容");
     if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("Agent 未返回有效的文件内容");
     const bin = atob(data.content_b64);
@@ -510,63 +846,311 @@ async function download(row: FileEntry) {
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
     const url = URL.createObjectURL(new Blob([buf]));
     const a = document.createElement("a");
-    a.href = url; a.download = row.name; a.click();
+    a.href = url; a.download = name; a.click();
     scheduleRevoke(url);
   } catch (e: unknown) { ElMessage.error(errMsg(e, "下载失败")); }
 }
 
-// ==================== 拖拽与多文件/文件夹上传引擎 ====================
-interface UploadTaskItem {
-  id: string;
-  relPath: string;
-  targetFullPath: string;
-  isDir: boolean;
-  size: number;
-  file?: File;
-  status: "pending" | "uploading" | "success" | "unconfirmed" | "error";
-  error?: string;
+async function copyStr(s: string) {
+  if (await copyText(s)) ElMessage.success("已复制到剪贴板");
+  else ElMessage.error("复制失败，请手动选择复制");
 }
 
-const isDraggingOver = ref(false);
-let dragCounter = 0;
-const fileInputRef = ref<HTMLInputElement>();
-const folderInputRef = ref<HTMLInputElement>();
+// ==================== 权限 / 属性 ====================
+const permOpen = ref(false);
+const permEntry = ref<FileEntry | null>(null);
+const permTarget = computed(() => permEntry.value ? join(path.value, permEntry.value.name) : `已选择 ${selectedRows.value.length} 项`);
+const permOctal = ref("0755");
+const permOwner = ref("");
+const permSpecial = ref(0);
+const permBits = ref<boolean[][]>([[true,true,true],[true,true,true],[true,true,true]]);
+const statText = ref("");
+const sha256 = ref("");
+const statLoading = ref(false);
+const permSaving = ref(false);
+const permGroups = [
+  { key: 0, label: "所有者 (u)", flags: ["r", "w", "x"] },
+  { key: 1, label: "用户组 (g)", flags: ["r", "w", "x"] },
+  { key: 2, label: "其他人 (o)", flags: ["r", "w", "x"] },
+];
+/**
+ * 将 Agent 返回的 Go FileMode.String（如 "-rw-r--r--"、"drwxr-xr-x"、
+ * "urwxr-xr-x"）或八进制串统一为 4 位八进制（含 setuid/setgid/sticky）。
+ * 有效符号模式必须按 rwx 位精确换算，缺失时才回退到 0755。
+ */
+function normMode(mode: string): string {
+  const raw = mode;
+  const symbolic = raw.slice(-9);
+  if (/^[rwxStTs-]{9}$/.test(symbolic)) {
+    const prefix = raw.slice(0, -9);
+    let special = 0;
+    let perm = 0;
+    if (prefix.includes("u")) special |= 4; // Go: ModeSetuid
+    if (prefix.includes("g")) special |= 2; // Go: ModeSetgid
+    if (prefix.includes("t")) special |= 1; // Go: ModeSticky
+    for (let i = 0; i < 9; i++) {
+      const c = symbolic[i];
+      const bit = 1 << (8 - i);
+      if (c === "r" || c === "w" || c === "x") perm |= bit;
+      else if (c === "s") { perm |= bit; special |= i === 2 ? 4 : 2; }
+      else if (c === "S") special |= i === 2 ? 4 : 2;
+      else if (c === "t") { perm |= bit; special |= 1; }
+      else if (c === "T") special |= 1;
+    }
+    return (special << 9 | perm).toString(8).padStart(4, "0");
+  }
+  const digits = raw.replace(/[^0-7]/g, "");
+  if (!digits) return "0755";
+  return (parseInt(digits.slice(-4), 8) & 0o7777).toString(8).padStart(4, "0");
+}
+function bitsFromOctal(oct: string): boolean[][] {
+  const value = parseInt(normMode(oct).slice(-3), 8);
+  return [0, 1, 2].map(i => [4, 2, 1].map(bit => !!(value & (bit << (6 - i * 3)))));
+}
+function octalFromBits(): string {
+  let perm = 0;
+  permBits.value.forEach((group, i) => group.forEach((on, j) => { if (on) perm |= [4, 2, 1][j] << (6 - i * 3); }));
+  return (permSpecial.value << 9 | perm).toString(8).padStart(4, "0");
+}
+function onOctalInput(v: string) {
+  const digits = (v || "").replace(/[^0-7]/g, "").slice(0, 4);
+  permOctal.value = digits;
+  if (digits.length < 3) return;
+  const normalized = normMode(digits);
+  permSpecial.value = parseInt(normalized.slice(0, 1), 8);
+  permBits.value = bitsFromOctal(normalized);
+}
+function syncBitsToOctal() { permOctal.value = octalFromBits(); }
+function openPerm(row: FileEntry) {
+  permEntry.value = row;
+  const mode = normMode(row.mode);
+  permOctal.value = mode;
+  permSpecial.value = parseInt(mode.slice(0, 1), 8);
+  permBits.value = bitsFromOctal(mode);
+  permOwner.value = "";
+  statText.value = ""; sha256.value = "";
+  permOpen.value = true;
+}
+function openBulkPerm() {
+  const rowsSelected = selectedRows.value.slice();
+  if (!rowsSelected.length) return;
+  permEntry.value = null;
+  permOctal.value = "0755";
+  permSpecial.value = 0;
+  permBits.value = bitsFromOctal(permOctal.value);
+  permOwner.value = "";
+  statText.value = `批量修改 ${rowsSelected.length} 项权限：\n${rowsSelected.map(r => join(path.value, r.name)).join("\n")}`;
+  sha256.value = "";
+  permOpen.value = true;
+}
+async function loadStat() {
+  const target = permEntry.value;
+  if (!target || windows.value) {
+    ElMessage.warning("stat 仅支持 Linux 节点单项查看");
+    return;
+  }
+  statLoading.value = true;
+  try {
+    const p = join(path.value, target.name);
+    // 目录/文件名 base64 编码后在远端还原，避免任何字符串拼接注入。
+    const out = cmdOk(await runExecAndWait(sid(), `p=${shellVal(p)}; stat -c '文件: %n%n类型: %F%n大小: %s 字节%n权限: %A (%a)%n属主: %U (%u)%n属组: %G (%g)%n修改: %y' -- "$p"; if [ -f "$p" ]; then sha256sum -- "$p"; else echo '(目录无 SHA-256)'; fi`), "读取属性失败");
+    statText.value = out;
+    const m = out.match(/^([0-9a-f]{64})\s+/m);
+    sha256.value = m ? m[1] : "";
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "读取 stat 失败")); }
+  finally { statLoading.value = false; }
+}
 
-const uploadQueue = ref<UploadTaskItem[]>([]);
-const showProgressWidget = ref(false);
-const widgetMinimized = ref(false);
-const isUploading = ref(false);
-const abortUpload = ref(false);
-const currentUploadingItem = ref<UploadTaskItem | null>(null);
+async function applyPerm() {
+  const serverId = sid();
+  const directory = path.value;
+  const mode = normMode(permOctal.value);
+  const targets = permEntry.value ? [permEntry.value] : selectedRows.value.slice();
+  if (!targets.length) return;
+  const owner = permOwner.value.trim();
+  if (windows.value && owner) { ElMessage.warning("chown 仅支持 Linux 节点"); return; }
+  if (owner && !/^[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?$/.test(owner)) {
+    ElMessage.warning("所有者格式应为 user 或 user:group（仅允许字母、数字、_ . -）");
+    return;
+  }
+  permSaving.value = true;
+  try {
+    let usedApi = false;
+    // 优先走 Master 专用 chmod 端点；Wave 2 未补时 404 平滑回退到 exec。
+    try {
+      const res = await api.post(`/servers/${serverId}/files/chmod`, {
+        paths: targets.map(r => join(directory, r.name)), mode,
+      });
+      if (res.status === 202 || res.data?.status !== "ok") throw new Error("chmod 未确认");
+      usedApi = true;
+    } catch (e: unknown) {
+      const code = (e as { response?: { status?: number } })?.response?.status;
+      if (code !== 404 && code !== 405) throw e;
+    }
+    if (!usedApi) {
+      if (windows.value) throw new Error("当前 Agent 不支持 chmod 且节点为 Windows");
+      const arr = targets.map(r => shQuote(b64Arg(join(directory, r.name)))).join(" ");
+      const script = [
+        `PATHS=(); for n in ${arr}; do PATHS+=("$(printf '%s' "$n" | base64 -d)"); done`,
+        `echo "CHMOD_RESULT"`,
+        `chmod ${mode} -- "\${PATHS[@]}"`,
+        owner ? `echo "CHOWN_RESULT"; chown -- ${shQuote(owner)} "\${PATHS[@]}"` : "",
+      ].filter(Boolean).join(" && ");
+      cmdOk(await runExecAndWait(serverId, script), "修改权限失败");
+    }
+    ElMessage.success(owner ? "权限与属主已更新" : "权限已更新");
+    permOpen.value = false;
+    void refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "修改权限失败")); }
+  finally { permSaving.value = false; }
+}
 
-const totalUploadBytes = computed(() => {
-  return uploadQueue.value.reduce((sum, item) => sum + (item.isDir ? 0 : item.size), 0);
-});
+// ==================== 全目录递归搜索 ====================
+const searchOpen = ref(false);
+const searching = ref(false);
+const searchResults = ref<string[]>([]);
+const searchMode = ref<"name" | "content">("name");
+const searchTitle = computed(() => searchMode.value === "name" ? "全目录递归搜索（文件名）" : "全目录递归搜索（文件内容）");
+const searchHint = computed(() => searchMode.value === "name"
+  ? `find 搜索 ${path.value} 下名称包含「${searchQuery.value}」的路径（最多 300 条）`
+  : `grep -rn 搜索 ${path.value} 下内容包含「${searchQuery.value}」的行（最多 300 条）`);
 
-const uploadedBytes = computed(() => {
-  return uploadQueue.value.reduce((sum, item) => {
-    if (item.isDir) return sum;
-    if (item.status === "success") return sum + item.size;
-    return sum;
-  }, 0);
-});
+async function onSearchCommand(command: string) {
+  if (command !== "name" && command !== "content") return;
+  const q = searchQuery.value.trim();
+  if (!q) { ElMessage.warning("请先输入搜索关键词（当前目录筛选输入框）"); return; }
+  if (windows.value) { ElMessage.warning("递归搜索仅支持 Linux 节点"); return; }
+  searchMode.value = command;
+  const serverId = sid();
+  const directory = path.value;
+  searching.value = true;
+  searchResults.value = [];
+  searchOpen.value = true;
+  try {
+    // 关键词与起始目录均 base64 编码：find/grep 参数在远端还原，不进入 Shell 字符串。
+    const decodedPattern = shellVal(q);
+    const cmd = command === "name"
+      ? `find ${shellVal(directory)} -type f -name "*${decodedPattern}*" -print 2>/dev/null | head -n 300`
+      : `grep -rIn --binary-files=without-match -m 1 -F -- "${decodedPattern}" ${shellVal(directory)} 2>/dev/null | head -n 300 | cut -d: -f1 | sort -u | head -n 100`;
+    const res = await runExecAndWait(serverId, cmd);
+    const out = cmdOk(res, "搜索失败");
+    const raw = out.split("\n").map(x => x.trim()).filter(Boolean);
+    searchResults.value = (command === "content"
+      ? raw.map(line => line.slice(0, line.indexOf(":")))
+      : raw).slice(0, 300);
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "搜索失败")); }
+  finally { searching.value = false; }
+}
+function jumpToResult(p: string) {
+  const dir = parentFilePath(p, windows.value);
+  searchOpen.value = false;
+  goTo(dir);
+}
+function openResultFile(p: string) {
+  searchOpen.value = false;
+  const serverId = sid();
+  void (async () => {
+    try {
+      const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: p } });
+      if (status === 202) throw new Error("Agent 仍在读取，请稍后重试");
+      if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("未返回有效内容");
+      const size = data.size ?? 0;
+      if (size > 2 * 1024 * 1024) {
+        largeName.value = p.split(/[\\/]/).pop() || p; largeSize.value = size;
+        largePath.value = p; largeServerId.value = serverId;
+        largeOpen.value = true;
+        return;
+      }
+      editPath.value = p; editName.value = p.split(/[\\/]/).pop() || p; editServerId.value = serverId;
+      editSize.value = size; editMode.value = data.mode ?? "";
+      originalContentB64.value = data.content_b64 || "";
+      editContent.value = decodeB64(data.content_b64);
+      editorOpen.value = true;
+    } catch (e: unknown) { ElMessage.error(errMsg(e, "打开失败")); }
+  })();
+}
 
-const uploadSuccessCount = computed(() => {
-  return uploadQueue.value.filter(item => item.status === "success").length;
-});
-
-const uploadFailCount = computed(() => {
-  return uploadQueue.value.filter(item => item.status === "error").length;
-});
-const uploadUnconfirmedCount = computed(() =>
-  uploadQueue.value.filter(item => item.status === "unconfirmed").length
-);
-
-const overallPercentage = computed(() => {
-  if (uploadQueue.value.length === 0) return 0;
-  const doneCount = uploadSuccessCount.value + uploadFailCount.value + uploadUnconfirmedCount.value;
-  return Math.min(100, Math.round((doneCount / uploadQueue.value.length) * 100));
-});
+// 建目录/新建文件/改名/删除
+async function promptMkdir() {
+  const serverId = sid();
+  const directory = path.value;
+  let value: string;
+  try {
+    const r = await ElMessageBox.prompt("新目录名（将创建在当前目录）", "新建目录", { inputValue: "" });
+    value = r.value;
+  } catch { return; } // 取消/关闭不做任何操作
+  if (!value) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消创建目录");
+    return;
+  }
+  try {
+    const res = await api.post(`/servers/${serverId}/files/mkdir`, { path: join(directory, value) });
+    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
+    else ElMessage.success("已创建");
+    refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "创建目录失败")); }
+}
+async function promptNewFile() {
+  const serverId = sid();
+  const directory = path.value;
+  let value: string;
+  try {
+    const r = await ElMessageBox.prompt("新文件名", "新建文件", { inputValue: "" });
+    value = r.value;
+  } catch { return; }
+  if (!value) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消新建文件");
+    return;
+  }
+  try {
+    const res = await api.put(`/servers/${serverId}/files/content`, { path: join(directory, value), content_b64: "" });
+    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
+    else ElMessage.success("已创建");
+    refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "创建文件失败")); }
+}
+async function rename(row: FileEntry) {
+  const serverId = sid();
+  const directory = path.value;
+  const source = join(directory, row.name);
+  let value: string;
+  try {
+    const r = await ElMessageBox.prompt("新名称", "改名", { inputValue: row.name });
+    value = r.value;
+  } catch { return; }
+  if (!value || value === row.name) return;
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，请重新选择文件");
+    return;
+  }
+  try {
+    const res = await api.post(`/servers/${serverId}/files/rename`, { from: source, to: join(directory, value) });
+    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
+    else ElMessage.success("已改名");
+    refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "改名失败")); }
+}
+async function remove(row: FileEntry) {
+  const serverId = sid();
+  const directory = path.value;
+  const target = join(directory, row.name);
+  const kind = row.dir ? "目录（须为空）" : "文件";
+  try {
+    await ElMessageBox.confirm(`删除${kind} ${target}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
+  } catch { return; }
+  if (sid() !== serverId || path.value !== directory) {
+    ElMessage.warning("服务器或目录已切换，已取消删除");
+    return;
+  }
+  try {
+    const res = await api.delete(`/servers/${serverId}/files`, { data: { path: target, confirm: true } });
+    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
+    else ElMessage.success("已删除");
+    refresh();
+  } catch (e: unknown) { ElMessage.error(errMsg(e, "删除失败")); }
+}
 
 function handleUploadCommand(command: string) {
   if (command === "files") {
@@ -800,6 +1384,48 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// ==================== 拖拽与多文件/文件夹上传引擎 ====================
+const isDraggingOver = ref(false);
+let dragCounter = 0;
+const fileInputRef = ref<HTMLInputElement>();
+const folderInputRef = ref<HTMLInputElement>();
+
+const uploadQueue = ref<UploadTaskItem[]>([]);
+const showProgressWidget = ref(false);
+const widgetMinimized = ref(false);
+const isUploading = ref(false);
+const abortUpload = ref(false);
+const currentUploadingItem = ref<UploadTaskItem | null>(null);
+
+const totalUploadBytes = computed(() => {
+  return uploadQueue.value.reduce((sum, item) => sum + (item.isDir ? 0 : item.size), 0);
+});
+
+const uploadedBytes = computed(() => {
+  return uploadQueue.value.reduce((sum, item) => {
+    if (item.isDir) return sum;
+    if (item.status === "success") return sum + item.size;
+    return sum;
+  }, 0);
+});
+
+const uploadSuccessCount = computed(() => {
+  return uploadQueue.value.filter(item => item.status === "success").length;
+});
+
+const uploadFailCount = computed(() => {
+  return uploadQueue.value.filter(item => item.status === "error").length;
+});
+const uploadUnconfirmedCount = computed(() =>
+  uploadQueue.value.filter(item => item.status === "unconfirmed").length
+);
+
+const overallPercentage = computed(() => {
+  if (uploadQueue.value.length === 0) return 0;
+  const doneCount = uploadSuccessCount.value + uploadFailCount.value + uploadUnconfirmedCount.value;
+  return Math.min(100, Math.round((doneCount / uploadQueue.value.length) * 100));
+});
+
 async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = sid()) {
   if (!rawItems.length) return;
   if (sid() !== expectedServerId) {
@@ -916,87 +1542,17 @@ function closeProgressWidget() {
   showProgressWidget.value = false;
 }
 
-// 建目录/新建文件/改名/删除
-async function promptMkdir() {
-  const serverId = sid();
-  const directory = path.value;
-  let value: string;
-  try {
-    const r = await ElMessageBox.prompt("新目录名（将创建在当前目录）", "新建目录", { inputValue: "" });
-    value = r.value;
-  } catch { return; } // 取消/关闭不做任何操作
-  if (!value) return;
-  if (sid() !== serverId || path.value !== directory) {
-    ElMessage.warning("服务器或目录已切换，已取消创建目录");
-    return;
-  }
-  try {
-    const res = await api.post(`/servers/${serverId}/files/mkdir`, { path: join(directory, value) });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success("已创建");
-    refresh();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "创建目录失败")); }
+interface UploadTaskItem {
+  id: string;
+  relPath: string;
+  targetFullPath: string;
+  isDir: boolean;
+  size: number;
+  file?: File;
+  status: "pending" | "uploading" | "success" | "unconfirmed" | "error";
+  error?: string;
 }
-async function promptNewFile() {
-  const serverId = sid();
-  const directory = path.value;
-  let value: string;
-  try {
-    const r = await ElMessageBox.prompt("新文件名", "新建文件", { inputValue: "" });
-    value = r.value;
-  } catch { return; }
-  if (!value) return;
-  if (sid() !== serverId || path.value !== directory) {
-    ElMessage.warning("服务器或目录已切换，已取消新建文件");
-    return;
-  }
-  try {
-    const res = await api.put(`/servers/${serverId}/files/content`, { path: join(directory, value), content_b64: "" });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success("已创建");
-    refresh();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "创建文件失败")); }
-}
-async function rename(row: FileEntry) {
-  const serverId = sid();
-  const directory = path.value;
-  const source = join(directory, row.name);
-  let value: string;
-  try {
-    const r = await ElMessageBox.prompt("新名称", "改名", { inputValue: row.name });
-    value = r.value;
-  } catch { return; }
-  if (!value || value === row.name) return;
-  if (sid() !== serverId || path.value !== directory) {
-    ElMessage.warning("服务器或目录已切换，请重新选择文件");
-    return;
-  }
-  try {
-    const res = await api.post(`/servers/${serverId}/files/rename`, { from: source, to: join(directory, value) });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success("已改名");
-    refresh();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "改名失败")); }
-}
-async function remove(row: FileEntry) {
-  const serverId = sid();
-  const directory = path.value;
-  const target = join(directory, row.name);
-  const kind = row.dir ? "目录（须为空）" : "文件";
-  try {
-    await ElMessageBox.confirm(`删除${kind} ${target}？`, "确认删除", { type: "error", confirmButtonText: "删除", cancelButtonText: "取消" });
-  } catch { return; }
-  if (sid() !== serverId || path.value !== directory) {
-    ElMessage.warning("服务器或目录已切换，已取消删除");
-    return;
-  }
-  try {
-    const res = await api.delete(`/servers/${serverId}/files`, { data: { path: target, confirm: true } });
-    if (res.status === 202) ElMessage.warning("Agent 处理中，请稍后刷新确认");
-    else ElMessage.success("已删除");
-    refresh();
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "删除失败")); }
-}
+
 // Vue may reuse this component across server routes. Invalidate outstanding
 // directory reads, cancel pending uploads and clear files from the prior host.
 watch(sid, () => {
@@ -1007,7 +1563,10 @@ watch(sid, () => {
   pathInput.value = "/";
   searchQuery.value = "";
   editorOpen.value = false;
+  permOpen.value = false;
+  searchOpen.value = false;
   abortUpload.value = true;
+  clearSelection();
 });
 watch(s, server => {
   if (!server || server.id !== sid() || !supportsFiles(server) || server.status !== "online") return;
@@ -1052,6 +1611,15 @@ onUnmounted(() => {
 .ficon { width: 16px; height: 16px; flex-shrink: 0; }
 .ficon.dir { color: var(--warn); }
 .ficon.file { color: var(--ink-3); }
+.ficon.image { color: var(--info); }
+.bulk-bar {
+  position: sticky; bottom: 12px; margin: 12px auto 0; width: fit-content;
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+  background: var(--surface); border: 1px solid var(--brand); border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0,0,0,.18); z-index: 10;
+}
+.bulk-count { font-size: 12px; color: var(--ink-2); }
+.bulk-count strong { color: var(--brand); }
 .mono :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 /* 代码/日志预览弹窗：统一语义色变量 */
 .file-editor-dialog :deep(.el-dialog__body) { padding-top: 12px; }
@@ -1065,6 +1633,21 @@ onUnmounted(() => {
 }
 .editor-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; }
 .editor-footer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.large-tip { font-size: 13px; line-height: 1.7; color: var(--ink-2); overflow-wrap: anywhere; }
+.preview-img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+.img-err { color: var(--bad); font-size: 13px; padding: 18px; text-align: center; }
+.perm-head { margin-bottom: 14px; }
+.perm-target { font-size: 13px; color: var(--brand); overflow-wrap: anywhere; margin-bottom: 4px; }
+.perm-grid { display: flex; gap: 18px; flex-wrap: wrap; }
+.perm-group { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.perm-group-title { font-size: 12px; color: var(--ink-3); }
+.stat-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--hover); }
+.stat-title { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.stat-content { font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow-y: auto; }
+.stat-ops { display: flex; gap: 8px; margin-top: 8px; }
+.sha { font-size: 11px; margin-top: 8px; color: var(--ok); word-break: break-all; }
+.search-meta { font-size: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.search-path { font-size: 11px; word-break: break-all; }
 
 /* 拖拽上传遮罩 & 动效 */
 .file-manager-card {
@@ -1111,7 +1694,6 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   color: var(--brand);
-  animation: floatBounce 2s infinite ease-in-out;
   box-shadow: 0 0 20px rgba(59, 130, 246, 0.25);
 }
 .drag-icon {

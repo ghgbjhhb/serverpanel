@@ -24,45 +24,84 @@
   </PageHead>
 
   <div v-if="blocked" class="card">
-    <p>{{ serverInfo && !supportsTerminal(serverInfo) ? '该节点未报告交互终端能力。' : '目标服务器未在线或连接异常，无法打开终端。' }}</p>
+    <p>{{ blockedNote || '目标服务器未在线或连接异常，无法打开终端。' }}</p>
     <el-button type="primary" size="small" @click="retry">重试连接</el-button>
   </div>
   <template v-else>
+    <!-- 多标签栏：最多 8 个同时在线会话，切换标签不销毁其他会话 -->
+    <div class="term-tabs">
+      <div
+        v-for="t in tabs"
+        :key="t.id"
+        class="term-tab"
+        :class="{ active: t.id === activeTabId, offline: !t.connected }"
+        @click="switchTab(t.id)"
+      >
+        <span class="tab-dot"></span>
+        <span class="tab-name">{{ t.title }}</span>
+        <span class="tab-host">{{ t.serverId }}</span>
+        <button class="tab-close" title="关闭标签（销毁会话）" @click.stop="closeTab(t.id)">×</button>
+      </div>
+      <button class="tab-add" :disabled="tabs.length >= MAX_SESSIONS" title="新建标签（最多 8 个）" @click="newTab()">
+        ＋ 新建标签
+      </button>
+      <span class="tab-count muted">{{ tabs.length }}/{{ MAX_SESSIONS }} 会话</span>
+    </div>
+
     <div class="sharebar">
-      <div v-if="!isWindows(serverInfo)" class="sharebar-left">
+      <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="sharebar-left">
         <el-button type="primary" plain size="small" :disabled="!shareCap" @click="openShare">临时远程链接</el-button>
-        <span v-if="opened && !shareCap" class="muted">需 Agent 0.6.0+</span>
+        <span v-if="activeTab?.opened && !shareCap" class="muted">需 Agent 0.6.0+</span>
       </div>
       <div class="term-actions">
-        <!-- 字体缩放控制 -->
+        <!-- 字体设置（持久化） -->
         <div class="font-controls">
           <button class="t-btn" title="减小字体" @click="adjustFontSize(-1)">A-</button>
           <span class="t-font-lbl">{{ fontSize }}px</span>
           <button class="t-btn" title="增大字体" @click="adjustFontSize(1)">A+</button>
         </div>
+        <el-select v-model="fontFamily" size="small" style="width:150px" @change="applyPrefs">
+          <el-option v-for="f in FONT_OPTIONS" :key="f.label" :label="f.label" :value="f.value" />
+        </el-select>
+        <el-select v-model="themePreset" size="small" style="width:120px" @change="applyPrefs">
+          <el-option v-for="p in THEME_PRESETS" :key="p.name" :label="p.name" :value="p.name" />
+        </el-select>
         <el-button size="small" @click="clearTerminal">清屏</el-button>
         <el-button size="small" @click="retry">重连</el-button>
-        <span class="conn-status" :class="{ on: connected }"><span class="dot"></span>{{ connected ? "已连接" : "重连中" }}</span>
+        <span class="conn-status" :class="{ on: !!activeTab?.connected }"><span class="dot"></span>{{ activeTab?.connected ? '已连接' : '重连中' }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
       </div>
     </div>
 
+    <!-- 输出缓冲关键字查找框（不依赖 npm 包） -->
+    <div class="find-bar">
+      <el-input v-model="findQuery" size="small" clearable placeholder="在当前标签输出缓冲中查找关键字（Ctrl+F）" style="width:320px" @keyup.enter="findNext">
+        <template #prefix><Search :size="13" /></template>
+      </el-input>
+      <el-button size="small" :disabled="!findQuery" @click="findNext">查找</el-button>
+      <el-button size="small" :disabled="!findQuery" @click="findPrev">上一个</el-button>
+      <span v-if="findQuery" class="find-count muted">{{ findMatches.length }} 处匹配</span>
+    </div>
+
     <!-- 连接提示栏 -->
-    <div class="conn-hint" :class="{ 'is-on': connected }">
+    <div class="conn-hint" :class="{ 'is-on': !!activeTab?.connected }">
       <span class="conn-hint-dot"></span>
-      <span>{{ connected ? '终端已连接，可直接输入命令' : '正在连接 Agent PTY，连接后可直接输入命令' }}</span>
-      <span class="conn-hint-note">连接断开时按任意键自动重连</span>
+      <span>{{ activeTab?.connected ? '终端已连接，可直接输入命令' : '正在连接 Agent PTY，连接后可直接输入命令' }}</span>
+      <span v-if="!activeTab?.connected" class="conn-hint-note">
+        <el-button link type="primary" size="small" @click="retry">一键重连</el-button>
+      </span>
     </div>
 
     <!-- 高频常用命令胶囊栏 -->
-    <div v-if="!isWindows(serverInfo)" class="quick-pills-bar">
+    <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="quick-pills-bar">
       <span class="qp-label">常用快捷：</span>
       <button
         v-for="cmd in QUICK_COMMANDS"
         :key="cmd.label"
         class="qp-pill"
+        :class="{ danger: cmd.danger }"
         :title="cmd.cmd"
-        @click="runCmdDirect(cmd.cmd)"
+        @click="runCmdDirect(cmd)"
       >
         {{ cmd.label }}
       </button>
@@ -71,12 +110,23 @@
     <div class="tlayout">
       <div class="term" :class="{ 'term-fullscreen': isFullscreen }">
         <div v-if="isFullscreen" class="fs-exit-bar">
-          <span class="fs-title">终端全屏模式</span>
+          <span class="fs-title">终端全屏模式 · {{ activeTab?.title || '' }}</span>
           <el-button size="small" type="primary" plain @click="toggleFullscreen">退出全屏 (Esc)</el-button>
         </div>
-        <div ref="box" :style="{ height: isFullscreen ? 'calc(100vh - 54px)' : '68vh' }" />
+        <!-- 所有标签容器常驻 DOM：用 v-show 保活，切机器不 reset -->
+        <div
+          v-for="t in tabs"
+          :key="t.id"
+          v-show="t.id === activeTabId"
+          class="term-instance"
+        >
+          <div :ref="el => setBoxRef(t.id, el)" :style="{ height: isFullscreen ? 'calc(100vh - 54px)' : '68vh' }" />
+          <div v-if="!t.connected && t.tried" class="reconnect-overlay">
+            <el-button type="primary" size="small" @click="reconnectTab(t.id)">连接已断开 · 一键重连</el-button>
+          </div>
+        </div>
       </div>
-      <div v-if="!isWindows(serverInfo)" class="snips card">
+      <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="snips card">
         <div class="shead"><strong>常用命令</strong><el-button link type="primary" size="small" @click="openAdd">＋ 添加</el-button></div>
         <div v-for="s in snips" :key="s.id" class="snip" :title="s.cmd">
           <div class="sname">{{ s.name }}</div>
@@ -101,7 +151,7 @@
       <el-button type="primary" @click="save">保存</el-button>
     </template>
   </el-dialog>
-  <el-dialog v-model="showShare" title="给 AI 的临时远程链接" width="600px" class="share-dialog">
+  <el-dialog v-model="showShare" title="给 AI 的临时远程链接" width="760px" class="share-dialog">
     <el-form :model="shareForm" label-position="top" class="share-form">
       <el-form-item label="备注说明">
         <el-input v-model="shareForm.label" maxlength="30" placeholder="如：给 AI 排障诊断（选填）" clearable />
@@ -176,6 +226,8 @@
         <span class="divider-dot">·</span>
         <el-button link size="small" @click="copyStr(shareResult.info_url)">仅复制探测链接</el-button>
         <span class="divider-dot">·</span>
+        <el-button link size="small" @click="copyStr(curlExample)">复制 cURL 示例</el-button>
+        <span class="divider-dot">·</span>
         <el-button link size="small" @click="showPreview = !showPreview">
           {{ showPreview ? '收起说明详情' : '展开查看说明' }}
           <ChevronUp v-if="showPreview" :size="14" style="margin-left: 2px" />
@@ -206,13 +258,19 @@
         <span v-if="shareLinks.length" class="count-badge">{{ shareLinks.length }}</span>
       </div>
       <el-table :data="shareLinks" size="small" class="share-table" max-height="240px">
-        <el-table-column prop="label" label="备注" min-width="110">
+        <el-table-column prop="label" label="备注" min-width="100">
           <template #default="{ row }">
-            {{ row.label || '无备注' }}
+            <span>{{ row.label || '无备注' }}</span>
+            <el-button link type="primary" size="small" style="margin-left:4px" @click="editShareLabel(row)">编辑</el-button>
           </template>
         </el-table-column>
-        <el-table-column prop="expires_at" label="有效期至" min-width="140" :formatter="fmtExp" />
-        <el-table-column label="已用/限次" width="95" :formatter="fmtUses" />
+        <el-table-column prop="expires_at" label="有效期至" min-width="130" :formatter="fmtExp" />
+        <el-table-column label="已用" width="70">
+          <template #default="{ row }"><span class="mono">{{ row.used_count }}</span></template>
+        </el-table-column>
+        <el-table-column label="最近使用" width="140">
+          <template #default="{ row }"><span class="muted">{{ row.last_used_at ? fmtTime(row.last_used_at) : '未使用' }}</span></template>
+        </el-table-column>
         <el-table-column label="状态" width="85">
           <template #default="{ row }">
             <el-tag size="small" :type="getShareStatusType(row)" effect="light">
@@ -220,8 +278,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="65" align="center">
+        <el-table-column label="操作" width="120" align="center">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="copyShareExample(row)">示例</el-button>
             <el-button
               link
               type="danger"
@@ -237,10 +296,10 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
-import { Bot, ChevronDown, ChevronUp, Copy, TerminalSquare } from "lucide-vue-next";
+import { Bot, ChevronDown, ChevronUp, Copy, Search, TerminalSquare } from "lucide-vue-next";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { api, copyText, errMsg, fmtTime, wsTerminalURL } from "../api";
@@ -253,6 +312,40 @@ import { useServers } from "../composables/useServers";
 import PageHead from "../components/PageHead.vue";
 import "@xterm/xterm/css/xterm.css";
 defineOptions({ name: "ServerTerminal" });
+
+// Agent 侧 pty.go maxTermSessions = 8：前端标签数与之对齐。
+const MAX_SESSIONS = 8;
+interface TermTab {
+  id: string;
+  serverId: string;
+  title: string;
+  requestedPath: string;
+  term: Terminal | null;
+  fit: FitAddon | null;
+  ws: WebSocket | null;
+  dataDisp: { dispose(): void } | null;
+  ro: ResizeObserver | null;
+  box: HTMLDivElement | null;
+  epoch: ReturnType<typeof createRequestEpoch>;
+  connSeq: number;
+  pendingInput: string;
+  outputBuf: string;
+  connected: boolean;
+  opened: boolean;
+  tried: boolean;
+  info: Server | null;
+  shareCap: boolean;
+}
+function newTabObj(serverId: string, requestedPath = ""): TermTab {
+  return {
+    id: `t${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    serverId, title: "", requestedPath,
+    term: null, fit: null, ws: null, dataDisp: null, ro: null, box: null,
+    epoch: createRequestEpoch(), connSeq: 0, pendingInput: "", outputBuf: "",
+    connected: false, opened: false, tried: false, info: null, shareCap: false,
+  };
+}
+
 // 常用命令：本机 localStorage，各机器通用；备注必填方便辨认。
 interface Snip { id: string; name: string; cmd: string }
 const SNIP_KEY = "term-snippets";
@@ -299,32 +392,420 @@ async function remove(s: Snip) {
   snips.value = snips.value.filter((x) => x.id !== s.id);
   persist();
 }
-const box = ref<HTMLDivElement>();
+
 const route = useRoute();
 const { servers: serverList, refresh: refreshServers } = useServers();
 const activeServerId = ref(localStorage.getItem("last_term_server") || "");
 const isGlobalView = computed(() => !route.params.id);
 const currentServerId = computed(() => (route.params.id as string) || activeServerId.value);
 
-const fontSize = ref(14);
+// ==================== 终端偏好（持久化） ====================
+const TERM_PREFS_KEY = "term-prefs-v1";
+interface TermPrefs { fontSize: number; fontFamily: string; theme: string }
+const FONT_OPTIONS = [
+  { label: "等宽默认", value: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace' },
+  { label: "Consolas", value: 'Consolas, "Courier New", monospace' },
+  { label: "JetBrains Mono", value: '"JetBrains Mono", Menlo, Consolas, monospace' },
+  { label: "Courier New", value: '"Courier New", Courier, monospace' },
+];
+const THEME_PRESETS = [
+  { name: "暗色经典", fg: "#dbe4f3", bg: "#05080f", cursor: "#7aa2ff", selection: "#264578" },
+  { name: "深蓝", fg: "#c8d8ee", bg: "#0b1426", cursor: "#38bdf8", selection: "#1e3a5f" },
+  { name: "护眼绿", fg: "#d6e9d6", bg: "#0d1710", cursor: "#6ee7a0", selection: "#1d4730" },
+  { name: "浅色", fg: "#1f2937", bg: "#f8fafc", cursor: "#2563eb", selection: "#bfdbfe" },
+  { name: "琥珀终端", fg: "#f5d99a", bg: "#100c05", cursor: "#fbbf24", selection: "#4a3208" },
+];
+function loadPrefs(): TermPrefs {
+  const defaults: TermPrefs = { fontSize: 14, fontFamily: FONT_OPTIONS[0].value, theme: "暗色经典" };
+  try {
+    const raw = localStorage.getItem(TERM_PREFS_KEY);
+    if (!raw) return defaults;
+    const p = JSON.parse(raw) as Partial<TermPrefs>;
+    return {
+      fontSize: typeof p.fontSize === "number" ? Math.min(24, Math.max(10, p.fontSize)) : defaults.fontSize,
+      fontFamily: typeof p.fontFamily === "string" ? p.fontFamily : defaults.fontFamily,
+      theme: THEME_PRESETS.some(t => t.name === p.theme) ? p.theme! : defaults.theme,
+    };
+  } catch { return defaults; }
+}
+const initialPrefs = loadPrefs();
+const fontSize = ref(initialPrefs.fontSize);
+const fontFamily = ref(initialPrefs.fontFamily);
+const themePreset = ref(initialPrefs.theme);
+function activeTheme() { return THEME_PRESETS.find(t => t.name === themePreset.value) || THEME_PRESETS[0]; }
+function persistPrefs() {
+  try {
+    localStorage.setItem(TERM_PREFS_KEY, JSON.stringify({ fontSize: fontSize.value, fontFamily: fontFamily.value, theme: themePreset.value }));
+  } catch { /* ignore */ }
+}
+function applyPrefs() {
+  persistPrefs();
+  for (const t of tabs.value) {
+    if (!t.term) continue;
+    t.term.options.fontSize = fontSize.value;
+    t.term.options.fontFamily = fontFamily.value;
+    const th = activeTheme();
+    t.term.options.theme = { foreground: th.fg, background: th.bg, cursor: th.cursor, selectionBackground: th.selection };
+    sendResize(t);
+  }
+}
 function adjustFontSize(delta: number) {
-  const next = Math.min(22, Math.max(11, fontSize.value + delta));
-  if (next !== fontSize.value) {
-    fontSize.value = next;
-    if (term) {
-      term.options.fontSize = next;
-      sendResize();
+  const next = Math.min(24, Math.max(10, fontSize.value + delta));
+  if (next !== fontSize.value) { fontSize.value = next; applyPrefs(); }
+}
+
+// ==================== 多标签会话管理 ====================
+const tabs = shallowRef<TermTab[]>([]);
+const activeTabId = ref("");
+const activeTab = computed(() => tabs.value.find(t => t.id === activeTabId.value) || null);
+const blocked = ref(false);
+const blockedNote = ref("");
+const isFullscreen = ref(false);
+const findQuery = ref("");
+const findMatches = ref<number[]>([]);
+
+function tabServerInfo(t: TermTab | null): Server | null { return t?.info || null }
+function setBoxRef(id: string, el: unknown) {
+  const t = tabs.value.find(x => x.id === id);
+  if (!t) return;
+  t.box = (el as HTMLDivElement) || null;
+  if (el && t.term && !t.term.element) attachTerminal(t, el as HTMLDivElement);
+}
+function attachTerminal(t: TermTab, box: HTMLDivElement) {
+  const th = activeTheme();
+  t.term = new Terminal({
+    cursorBlink: true, fontSize: fontSize.value, fontFamily: fontFamily.value,
+    theme: { foreground: th.fg, background: th.bg, cursor: th.cursor, selectionBackground: th.selection },
+  });
+  t.fit = new FitAddon();
+  t.term.loadAddon(t.fit);
+  t.term.open(box);
+  t.dataDisp = t.term.onData((d) => {
+    if (!t.ws || t.connSeq !== (t.ws as any).__seq || t.ws.readyState === WebSocket.CLOSED || t.ws.readyState === WebSocket.CLOSING) {
+      bufferInput(t, d); reconnectTab(t.id); return;
+    }
+    if (t.ws.readyState === WebSocket.OPEN) t.ws!.send(JSON.stringify({ op: "input", data: d }));
+    else bufferInput(t, d);
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    t.ro = new ResizeObserver(() => {
+      if (t.id === activeTabId.value) sendResize(t);
+    });
+    t.ro.observe(box);
+  }
+}
+function bufferInput(t: TermTab, d: string) {
+  t.pendingInput += d;
+  if (t.pendingInput.length > 4096) t.pendingInput = "";
+}
+function sendResize(t: TermTab) {
+  if (!t.fit || !t.box || !t.box.isConnected || t.box.offsetParent === null) return;
+  try { t.fit.fit(); } catch { /* 隐藏标签无尺寸，跳过 */ }
+  if (t.ws?.readyState === WebSocket.OPEN && t.term) {
+    t.ws.send(JSON.stringify({ op: "resize", cols: t.term.cols, rows: t.term.rows }));
+  }
+}
+function writeTab(t: TermTab, text: string) {
+  if (!t.term) return;
+  t.term.write(text);
+  t.outputBuf = (t.outputBuf + text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")).slice(-200000);
+}
+
+function switchTab(id: string) {
+  if (id === activeTabId.value) return;
+  activeTabId.value = id;
+  const t = tabs.value.find(x => x.id === id);
+  if (t) {
+    blocked.value = false;
+    nextTick(() => { sendResize(t); t.term?.focus(); });
+  }
+}
+function newTab(serverId = currentServerId.value, requestedPath = ""): TermTab | null {
+  if (!serverId) { ElMessage.warning("请先选择目标服务器"); return null; }
+  if (tabs.value.length >= MAX_SESSIONS) { ElMessage.warning(`最多同时保持 ${MAX_SESSIONS} 个终端会话，请先关闭一个标签`); return null; }
+  const t = newTabObj(serverId, requestedPath);
+  tabs.value = [...tabs.value, t];
+  activeTabId.value = t.id;
+  blocked.value = false;
+  nextTick(() => {
+    if (!t.box) t.box = document.querySelector(`.term-instance:nth-of-type(${tabs.value.length}) > div:first-child`) as HTMLDivElement;
+    void openTab(t);
+  });
+  return t;
+}
+function closeTab(id: string) {
+  const i = tabs.value.findIndex(t => t.id === id);
+  if (i < 0) return;
+  const t = tabs.value[i];
+  closeConn(t);
+  t.epoch.invalidate();
+  try { t.dataDisp?.dispose(); } catch { /* ignore */ }
+  t.dataDisp = null;
+  try { t.ro?.disconnect(); } catch { /* ignore */ }
+  t.ro = null;
+  try { t.term?.dispose(); } catch { /* ignore */ }
+  t.term = null; t.fit = null; t.box = null;
+  tabs.value = tabs.value.filter(x => x.id !== id);
+  if (activeTabId.value === id) {
+    const nextTab = tabs.value[Math.min(i, tabs.value.length - 1)];
+    activeTabId.value = nextTab?.id || "";
+    if (nextTab) nextTick(() => { sendResize(nextTab); nextTab.term?.focus(); });
+  }
+}
+function closeConn(t: TermTab) {
+  t.connSeq++;
+  t.connected = false;
+  try { (t.ws as any).__seq = -1; t.ws?.close(); } catch { /* ignore */ }
+  t.ws = null;
+}
+
+function retry() {
+  const t = activeTab.value;
+  if (!t) { void openDefault(); return; }
+  retryTab(t);
+}
+function retryTab(t: TermTab) {
+  t.epoch.invalidate();
+  t.pendingInput = "";
+  blocked.value = false;
+  t.opened = false;
+  t.tried = false;
+  closeConn(t);
+  void openTab(t);
+}
+function reconnectTab(id: string) {
+  const t = tabs.value.find(x => x.id === id);
+  if (!t) return;
+  if (activeTabId.value !== id) switchTab(id);
+  t.pendingInput = "";
+  connect(t);
+}
+
+function onServerChange(newId: string) {
+  if (!newId) return;
+  activeServerId.value = newId;
+  localStorage.setItem("last_term_server", newId);
+  if (isGlobalView.value && !tabs.value.length) void openDefault();
+  else ElMessage.info("已选择目标服务器，点击「＋ 新建标签」可开新会话");
+}
+async function openDefault() {
+  if (!currentServerId.value || tabs.value.length) return;
+  newTab(currentServerId.value, String(route.query.path || ""));
+}
+async function openTab(t: TermTab) {
+  const request = t.epoch.issue();
+  if (isGlobalView.value && !serverList.value.length) {
+    await refreshServers();
+    if (!t.epoch.isCurrent(request)) return;
+  }
+  if (isGlobalView.value && serverList.value.length &&
+      (!t.serverId || !serverList.value.some(s => s.id === t.serverId))) {
+    const first = serverList.value.find(s => s.status === "online");
+    if (first) {
+      t.serverId = first.id;
+      activeServerId.value = first.id;
+      localStorage.setItem("last_term_server", first.id);
     }
   }
+  if (!t.epoch.isCurrent(request) || !tabs.value.includes(t)) return;
+  if (!t.serverId) { blocked.value = true; return; }
+  if (t.opened) return;
+  t.opened = true;
+  t.tried = true;
+  try {
+    const { data } = await api.get(`/servers/${t.serverId}`);
+    if (!t.epoch.isCurrent(request) || !tabs.value.includes(t)) return;
+    t.info = data;
+    if (data.status !== "online" || !supportsTerminal(data)) {
+      if (activeTab.value === t) {
+        blockedNote.value = !supportsTerminal(data) ? "该节点未报告交互终端能力。" : "目标服务器未在线或连接异常，无法打开终端。";
+        blocked.value = true;
+      }
+      t.opened = false;
+      return;
+    }
+    t.shareCap = !!data.capabilities?.exec_stream;
+    t.title = data.name || data.hostname || t.serverId;
+  } catch {
+    if (t.epoch.isCurrent(request) && activeTab.value === t) {
+      blockedNote.value = "目标服务器未在线或连接异常，无法打开终端。";
+      blocked.value = true;
+    }
+    t.opened = false;
+    return;
+  }
+  await nextTick();
+  if (!t.epoch.isCurrent(request) || !tabs.value.includes(t) || !t.box) return;
+  if (!t.term) attachTerminal(t, t.box);
+  connect(t);
+}
+function connect(t: TermTab) {
+  if (!t.serverId || !tabs.value.includes(t)) return;
+  closeConn(t);
+  const mySeq = t.connSeq;
+  const session = `web-${Date.now()}-${mySeq}-${t.id}`;
+  void openSocket(t, session, mySeq);
+}
+async function openSocket(t: TermTab, session: string, mySeq: number) {
+  let url: string;
+  try {
+    url = await wsTerminalURL(t.serverId, session);
+  } catch {
+    if (mySeq === t.connSeq && t.term) writeTab(t, "\r\n\x1b[31m── 鉴权失败，请点击重连 ──\x1b[0m");
+    return;
+  }
+  if (mySeq !== t.connSeq || !tabs.value.includes(t) || !t.term) return;
+  const sock = new WebSocket(url);
+  (sock as any).__seq = mySeq;
+  t.ws = sock;
+  sock.onmessage = (e) => {
+    if (t.ws !== sock || (sock as any).__seq !== mySeq) return;
+    writeTab(t, String(e.data));
+  };
+  sock.onopen = () => {
+    if (t.ws !== sock || (sock as any).__seq !== mySeq) { try { sock.close(); } catch { /* ignore */ } return; }
+    t.connected = true;
+    if (activeTab.value === t) { blocked.value = false; tabs.value = [...tabs.value]; }
+    sendResize(t);
+    if (t.pendingInput) {
+      const data = t.pendingInput; t.pendingInput = "";
+      try { sock.send(JSON.stringify({ op: "input", data })); } catch { /* ignore */ }
+    }
+    // URL ?path= 自动 cd：路径先 base64 编码，远端 base64 -d 还原后经 printf %q 安全引用。
+    if (t.requestedPath) {
+      const p = t.requestedPath;
+      t.requestedPath = "";
+      const payload = `cd "${b64ShellPath(p)}" 2>/dev/null || cd ${shQuotePosix(p)}; clear\r`;
+      try { sock.send(JSON.stringify({ op: "input", data: payload })); } catch { /* ignore */ }
+    }
+  };
+  sock.onclose = () => {
+    if (t.ws !== sock || (sock as any).__seq !== mySeq) return;
+    t.ws = null;
+    t.connected = false;
+    tabs.value = [...tabs.value];
+    writeTab(t, "\r\n\x1b[33m── 连接已断开，点击标签上的重连按钮恢复 ──\x1b[0m");
+  };
+  writeTab(t, "connecting to agent PTY ...\r\n");
+}
+function b64ShellPath(p: string): string {
+  const b64 = btoa(unescape(encodeURIComponent(p))).replace(/=+$/, "");
+  return `$(printf '%s' '${b64}' | base64 -d)`;
+}
+function shQuotePosix(s: string): string { return `'${s.replace(/'/g, "'\\''")}'`; }
+
+// 一键运行：命令 + 回车直接发 PTY。
+async function run(s: Snip) {
+  const t = activeTab.value;
+  if (!t) { ElMessage.warning("请先打开终端标签"); return; }
+  sendToTab(t, s.cmd + "\r", s.name);
+}
+function runCmdDirect(cmd: { label: string; cmd: string; danger?: boolean }) {
+  const t = activeTab.value;
+  if (!t) { ElMessage.warning("请先打开终端标签"); return; }
+  const execute = () => sendToTab(t, cmd.cmd + "\r", cmd.label);
+  if (cmd.danger) {
+    ElMessageBox.confirm(`高危命令「${cmd.label}」将在服务器上执行：\n${cmd.cmd}`, "高危操作确认", {
+      type: "warning", confirmButtonText: "确认执行", cancelButtonText: "取消",
+    }).then(execute).catch(() => {});
+  } else execute();
+}
+async function sendToTab(t: TermTab, data: string, label: string) {
+  if (t.ws?.readyState === WebSocket.OPEN && t.connected) {
+    t.ws.send(JSON.stringify({ op: "input", data }));
+    ElMessage.success(`已下发：${label}`);
+    return;
+  }
+  ElMessage.info("终端重连中，连上后自动下发");
+  connect(t);
+  const mySeq = t.connSeq;
+  if (await waitOpen(8000, t, mySeq)) {
+    t.ws?.send(JSON.stringify({ op: "input", data }));
+    ElMessage.success(`已下发：${label}`);
+  } else {
+    ElMessage.error("重连失败，命令未下发，请重试");
+  }
+}
+function waitOpen(ms: number, t: TermTab, mySeq: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      if (!tabs.value.includes(t) || mySeq !== t.connSeq) resolve(false);
+      else if (t.ws?.readyState === WebSocket.OPEN && t.connected) resolve(true);
+      else if (Date.now() - t0 > ms) resolve(false);
+      else window.setTimeout(tick, 200);
+    };
+    tick();
+  });
 }
 
 function clearTerminal() {
-  if (term) {
-    term.clear();
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ op: "input", data: "\x0c" }));
-    }
+  const t = activeTab.value;
+  if (!t?.term) return;
+  t.term.clear();
+  t.outputBuf = "";
+  findMatches.value = [];
+  if (t.ws?.readyState === WebSocket.OPEN) t.ws.send(JSON.stringify({ op: "input", data: "\x0c" }));
+}
+function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value;
+  nextTick(() => {
+    const t = activeTab.value;
+    if (t) sendResize(t);
+    t?.term?.focus();
+  });
+}
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key === "Escape" && isFullscreen.value) toggleFullscreen();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    (document.querySelector(".find-bar input") as HTMLInputElement | null)?.focus();
   }
+}
+function onWindowResize() { const t = activeTab.value; if (t) sendResize(t); }
+let windowListenersAttached = false;
+function attachWindowListeners() {
+  if (windowListenersAttached) return;
+  window.addEventListener("resize", onWindowResize);
+  window.addEventListener("keydown", onKeyDown);
+  windowListenersAttached = true;
+}
+function detachWindowListeners() {
+  if (!windowListenersAttached) return;
+  window.removeEventListener("resize", onWindowResize);
+  window.removeEventListener("keydown", onKeyDown);
+  windowListenersAttached = false;
+}
+
+// ==================== 输出缓冲关键字查找 ====================
+function refreshFindMatches() {
+  const t = activeTab.value;
+  const q = findQuery.value;
+  if (!t || !q) { findMatches.value = []; return; }
+  const hay = t.outputBuf.toLowerCase();
+  const needle = q.toLowerCase();
+  const found: number[] = [];
+  let idx = hay.indexOf(needle);
+  while (idx !== -1 && found.length < 500) { found.push(idx); idx = hay.indexOf(needle, idx + needle.length); }
+  findMatches.value = found;
+}
+function findNext() {
+  refreshFindMatches();
+  if (!findMatches.value.length) { ElMessage.info("未找到匹配"); return; }
+  const t = activeTab.value;
+  if (!t) return;
+  const pos = findMatches.value[0];
+  const text = t.outputBuf.slice(Math.max(0, pos - 120), pos + 300).replace(/\r/g, "");
+  ElMessage({ message: text, type: "info", duration: 6000, showClose: true });
+}
+function findPrev() {
+  refreshFindMatches();
+  if (!findMatches.value.length) { ElMessage.info("未找到匹配"); return; }
+  const t = activeTab.value;
+  if (!t) return;
+  const pos = findMatches.value[findMatches.value.length - 1];
+  const text = t.outputBuf.slice(Math.max(0, pos - 120), pos + 300).replace(/\r/g, "");
+  ElMessage({ message: text, type: "info", duration: 6000, showClose: true });
 }
 
 const QUICK_COMMANDS = [
@@ -335,267 +816,29 @@ const QUICK_COMMANDS = [
   { label: "ss -tulpn", cmd: "ss -tulpn" },
   { label: "公网IP", cmd: "curl -s ifconfig.me && echo" },
   { label: "BBR状态", cmd: "sysctl net.ipv4.tcp_congestion_control" },
-  { label: "清理缓存", cmd: "sync; echo 3 > /proc/sys/vm/drop_caches && echo '缓存已清理'" },
+  { label: "清理缓存", cmd: "sync; echo 3 > /proc/sys/vm/drop_caches && echo '缓存已清理'", danger: true },
 ];
 
-function runCmdDirect(cmd: string) {
-  run({ id: "q", name: cmd, cmd });
-}
-
-function onServerChange(newId: string) {
-  if (!newId) return;
-  activeServerId.value = newId;
-  localStorage.setItem("last_term_server", newId);
-  // One watcher handles both dropdown switches and route-parameter changes.
-}
-
-function retry() {
-  openEpoch.invalidate();
-  pendingInput = "";
-  blocked.value = false;
-  opened = false;
-  closeConn();
-  if (term) term.reset();
-  void open();
-}
-
-const blocked = ref(false);
-const connected = ref(false);
-const isFullscreen = ref(false);
-const serverInfo = ref<Server | null>(null);
-let term: Terminal | null = null;
-let ws: WebSocket | null = null;
-let fit: FitAddon | null = null;
-let opened = false;
-const openEpoch = createRequestEpoch();
-let connectedServerId = "";
-let dataDisp: { dispose(): void } | null = null;
-
-function toggleFullscreen() {
-  isFullscreen.value = !isFullscreen.value;
-  nextTick(() => {
-    sendResize();
-    term?.focus();
-  });
-}
-
-function onKeyDown(e: KeyboardEvent) {
-  if (e.key === "Escape" && isFullscreen.value) {
-    toggleFullscreen();
-  }
-}
-// connSeq 连接代次：ticket 换取是异步的，切 tab/重连并发时旧请求后返回会覆盖 ws
-// 并残留 onData 监听，导致一键双发 + 双路回显（打 1 个字母显示 2 个）。
-// 因此 onData 全生命周期只注册一次，openSocket 用代次鉴 stale，过期直接丢弃。
-let connSeq = 0;
-let ro: ResizeObserver | null = null;
-// 断线重连期间用户键入的内容：连上创回补发，避免"点了没反应"。
-let pendingInput = "";
-function bufferInput(d: string) {
-  pendingInput += d;
-  if (pendingInput.length > 4096) pendingInput = ""; // 上限保护，防重连一直没成时的内存/内容错乱
-}
-function sendResize() {
-  fit?.fit();
-  if (ws?.readyState === WebSocket.OPEN && term) {
-    ws.send(JSON.stringify({ op: "resize", cols: term.cols, rows: term.rows }));
-  }
-}
-function onResize() { sendResize(); }
-let windowListenersAttached = false;
-function attachWindowListeners() {
-  if (windowListenersAttached) return;
-  window.addEventListener("resize", onResize);
-  window.addEventListener("keydown", onKeyDown);
-  windowListenersAttached = true;
-}
-function detachWindowListeners() {
-  if (!windowListenersAttached) return;
-  window.removeEventListener("resize", onResize);
-  window.removeEventListener("keydown", onKeyDown);
-  windowListenersAttached = false;
-}
-// closeConn 仅用于页面卸载/重连：关闭 WS（服务端据此回收 PTY），并让 connSeq+1
-// 使挂起的 ticket 请求作废；输入监听不释放（全生命周期单例，见 onData 注释）。
-function closeConn() {
-  connSeq++;
-  connected.value = false;
-  connectedServerId = "";
-  try { ws?.close(); } catch { /* ignore */ }
-  ws = null;
-}
-// 一键运行：命令 + 回车直接发 PTY（与手工输入同一通道）。
-// 连接可能被中间链路静默掐断：非 OPEN 时自动重连一次再下发，而不是点也白点。
-async function run(s: Snip) {
-  const target = currentServerId.value;
-  if (!target) { ElMessage.warning("请先选择目标服务器"); return; }
-  const payload = JSON.stringify({ op: "input", data: s.cmd + "\r" });
-  if (ws?.readyState === WebSocket.OPEN && connectedServerId === target) {
-    ws.send(payload);
-    ElMessage.success(`已下发：${s.name}`);
-    return;
-  }
-  ElMessage.info("终端重连中，连上后自动下发");
-  connect();
-  const requestSeq = connSeq;
-  if (await waitOpen(8000, requestSeq, target) &&
-      ws?.readyState === WebSocket.OPEN && connectedServerId === target) {
-    ws.send(payload);
-    ElMessage.success(`已下发：${s.name}`);
-  } else if (currentServerId.value !== target || connSeq !== requestSeq) {
-    ElMessage.warning("终端目标或连接已切换，旧命令已取消");
-  } else {
-    ElMessage.error("重连失败，命令未下发，请重试");
-  }
-}
-function waitOpen(ms: number, requestSeq: number, target: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const t0 = Date.now();
-    const tick = () => {
-      if (requestSeq !== connSeq || currentServerId.value !== target) resolve(false);
-      else if (ws?.readyState === WebSocket.OPEN && connectedServerId === target) resolve(true);
-      else if (Date.now() - t0 > ms) resolve(false);
-      else window.setTimeout(tick, 200);
-    };
-    tick();
-  });
-}
-async function open() {
-  const request = openEpoch.issue();
-  if (isGlobalView.value && !serverList.value.length) {
-    await refreshServers();
-    if (!openEpoch.isCurrent(request)) return;
-  }
-  if (isGlobalView.value && serverList.value.length &&
-      (!activeServerId.value || !serverList.value.some(s => s.id === activeServerId.value))) {
-    const first = serverList.value.find(s => s.status === "online");
-    if (first) {
-      activeServerId.value = first.id;
-      localStorage.setItem("last_term_server", first.id);
-    }
-  }
-
-  if (!openEpoch.isCurrent(request)) return;
-  const sid = currentServerId.value;
-  if (!sid) {
-    blocked.value = true;
-    return;
-  }
-
-  if (opened) return;
-  opened = true;
-  try {
-    const { data } = await api.get(`/servers/${sid}`);
-    if (!openEpoch.isCurrent(request) || currentServerId.value !== sid) return;
-    serverInfo.value = data;
-    if (data.status !== "online" || !supportsTerminal(data)) { blocked.value = true; return; }
-    shareCap.value = !!data.capabilities?.exec_stream;
-  } catch {
-    if (openEpoch.isCurrent(request) && currentServerId.value === sid) blocked.value = true;
-    return;
-  }
-  await nextTick();
-  if (!openEpoch.isCurrent(request) || currentServerId.value !== sid) return;
-  if (!term) {
-    term = new Terminal({ cursorBlink: true, fontSize: fontSize.value });
-    fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(box.value!);
-  }
-  fit?.fit();
-  // 输入监听全生命周期只注册一次：每次重连都 onData 会叠加监听，一键变多键。
-  if (!dataDisp && term) {
-    dataDisp = term.onData((d) => {
-      if (!ws || connectedServerId !== currentServerId.value ||
-          ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        bufferInput(d);
-        connect();
-        return;
-      }
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: "input", data: d }));
-      else bufferInput(d); // CONNECTING：暂存，待 open 补发，不再丢键
-    });
-  }
-  connect();
-  attachWindowListeners();
-  // 侧栏折叠/抽屉打开只改变容器宽度、不触发 window.resize：用 RO 监听
-  // 终端外壳尺寸，避免 PTY 列数与服务端不一致（输出换行错位）。
-  if (typeof ResizeObserver !== "undefined" && box.value && !ro) {
-    ro = new ResizeObserver(() => sendResize());
-    ro.observe(box.value);
-  }
-}
-function connect() {
-  const serverId = currentServerId.value;
-  if (!serverId || blocked.value) return;
-  // 先占代次再关旧 socket：close 会触发旧 onclose，但 handler 认 sock 身份，不会误清新连接。
-  connSeq++;
-  const mySeq = connSeq;
-  try { ws?.close(); } catch { /* ignore */ }
-  ws = null;
-  connected.value = false;
-  connectedServerId = "";
-  const session = "web-" + Date.now() + "-" + mySeq;
-  void openSocket(serverId, session, mySeq);
-}
-// openSocket ticket 换取是异步的：失败直接提示不断线重连循环。
-async function openSocket(serverId: string, session: string, mySeq: number) {
-  let url: string;
-  try {
-    url = await wsTerminalURL(serverId, session);
-  } catch {
-    if (mySeq === connSeq && term) term.writeln("\r\n\x1b[31m── 鉴权失败，请刷新页面重试 ──\x1b[0m");
-    return;
-  }
-  // 换 ticket 期间若已切走/重建/销毁，丢弃本次结果，不挂旧 socket、不覆盖新 ws。
-  if (mySeq !== connSeq || currentServerId.value !== serverId || !term) return;
-  const sock = new WebSocket(url);
-  ws = sock;
-  connectedServerId = serverId;
-  sock.onmessage = (e) => {
-    if (ws !== sock) return;
-    term?.write(e.data);
-  };
-  sock.onopen = () => {
-    if (ws !== sock || currentServerId.value !== serverId) {
-      try { sock.close(); } catch { /* ignore */ }
-      return;
-    }
-    connected.value = true; sendResize();
-    // 补发重连期间缓冲的输入。
-    if (pendingInput) {
-      const data = pendingInput;
-      pendingInput = "";
-      try { ws?.send(JSON.stringify({ op: "input", data })); } catch { /* ignore */ }
-    }
-  };
-  // 断线不再静默冻住：写出提示，用户按任意键即重连。
-  // 只有当前代次的 socket 才写提示，过期 socket 静默关闭，避免双提示/双回显。
-  sock.onclose = () => {
-    if (ws !== sock) return;
-    ws = null;
-    connectedServerId = "";
-    connected.value = false;
-    if (term) term.writeln("\r\n\x1b[33m── 连接已断开，按任意键重连 ──\x1b[0m");
-  };
-  term?.writeln("connecting to agent PTY ...");
-}
-// 远程链接：给 AI 的临时命令执行入口（share token，有效期+次数+可撤销）。
-// shareCap 老 Agent（<0.6.0）不懂 exec_stream，按钮禁用并提示升级。
-const shareCap = ref(true);
+// ==================== 分享链接 ====================
+const shareCap = computed(() => !!activeTab.value?.shareCap);
 const showShare = ref(false);
 const showPreview = ref(false);
 const creating = ref(false);
 const shareForm = ref({ label: "", ttl: 3600, customTTL: 3600, maxUses: 0 });
 const shareLinks = ref<ShareLink[]>([]);
 const shareResult = ref<ShareLinkCreated | null>(null);
+const curlExample = computed(() => {
+  const r = shareResult.value;
+  if (!r) return "";
+  return `curl -N -X POST "${r.exec_url}" -H "Content-Type: application/json" -d '{"command":"uname -a","timeout_seconds":30}'`;
+});
 
 // 一键复制给 AI 的完整指令与规约说明（带有效期的完整结构化 Prompt）
 const aiGuide = computed(() => {
   const r = shareResult.value;
   if (!r) return "";
-  const srv = serverInfo.value;
-  const srvName = srv?.name || currentServerId.value;
+  const srv = activeTab.value?.info || null;
+  const srvName = srv?.name || activeTab.value?.serverId || currentServerId.value;
   const srvIP = srv?.ipv4 || srv?.hostname || "";
   const maxUsesStr = r.max_uses === 0 ? "不限次数" : `${r.max_uses} 次`;
   const expireStr = fmtTime(r.expires_at);
@@ -625,7 +868,7 @@ const aiGuide = computed(() => {
     `- 请求方法：GET`,
     `- 作用说明：在下发任务前探测当前 Token 是否有效以及剩余可用次数。`,
     `- 响应格式 (JSON)：`,
-    `  {"server_id":"${currentServerId.value}","server_name":"${srvName}","expires_at":"${r.expires_at}","uses_left":${r.max_uses === 0 ? -1 : r.max_uses}}`,
+    `  {"server_id":"${activeTab.value?.serverId || currentServerId.value}","server_name":"${srvName}","expires_at":"${r.expires_at}","uses_left":${r.max_uses === 0 ? -1 : r.max_uses}}`,
     `  (注: uses_left 为 -1 表示不限次数；若返回 HTTP 404 或 401 表示该授权已过期、用尽或被撤销，请立即停止请求并向用户汇报)`,
     ``,
     `#### 2. 命令执行接口 (POST - SSE 流式响应)`,
@@ -684,30 +927,36 @@ const aiGuide = computed(() => {
 });
 
 async function openShare() {
-  const serverId = currentServerId.value;
+  const t = activeTab.value;
+  if (!t) return;
+  const serverId = t.serverId;
   shareResult.value = null;
   showPreview.value = false;
   showShare.value = true;
-  if (!serverInfo.value) {
+  if (!t.info) {
     try {
       const { data } = await api.get(`/servers/${serverId}`);
-      if (serverId === currentServerId.value) serverInfo.value = data;
+      if (activeTab.value?.id === t.id) t.info = data;
     } catch { /* ignore */ }
   }
-  if (currentServerId.value !== serverId) return;
+  if (activeTab.value?.serverId !== serverId) return;
   void loadShares();
 }
 
 async function loadShares() {
-  const serverId = currentServerId.value;
+  const t = activeTab.value;
+  if (!t) return;
+  const serverId = t.serverId;
   try {
     const links = await listShareLinks(serverId);
-    if (serverId === currentServerId.value) shareLinks.value = links;
+    if (activeTab.value?.serverId === serverId) shareLinks.value = links;
   } catch { /* ignore */ }
 }
 
 async function createShare() {
-  const serverId = currentServerId.value;
+  const t = activeTab.value;
+  if (!t) return;
+  const serverId = t.serverId;
   const ttl = shareForm.value.ttl === -1 ? shareForm.value.customTTL : shareForm.value.ttl;
   if (!ttl || ttl < 60 || ttl > 86400) { ElMessage.warning("有效期填 60~86400 秒"); return; }
   creating.value = true;
@@ -715,7 +964,7 @@ async function createShare() {
     const link = await createShareLink(serverId, {
       label: shareForm.value.label.trim(), ttl_seconds: ttl, max_uses: shareForm.value.maxUses || 0,
     });
-    if (currentServerId.value !== serverId) {
+    if (activeTab.value?.serverId !== serverId) {
       ElMessage.warning("目标服务器已切换，旧服务器生成的链接不会展示；请在原服务器查看或撤销");
       return;
     }
@@ -726,17 +975,13 @@ async function createShare() {
       ElNotification({
         title: "已自动复制到剪贴板",
         message: "临时链接与 AI 使用说明已生成并自动复制，可直接粘贴发给 AI！",
-        type: "success",
-        duration: 4500,
+        type: "success", duration: 4500,
       });
     } else {
       ElMessage.success("临时链接已生成，请点击一键复制发给 AI");
     }
-  } catch (e) {
-    ElMessage.error(errMsg(e));
-  } finally {
-    creating.value = false;
-  }
+  } catch (e) { ElMessage.error(errMsg(e)); }
+  finally { creating.value = false; }
 }
 
 async function copyStr(s: string) {
@@ -744,12 +989,39 @@ async function copyStr(s: string) {
   else ElMessage.error("复制失败，请手动选择复制");
 }
 
+async function editShareLabel(row: ShareLink) {
+  let label: string;
+  try {
+    const r = await ElMessageBox.prompt("修改链接备注（仅本地展示标记，服务端备注不可变）", "编辑备注", {
+      inputValue: row.label || "", inputPlaceholder: "如：给 AI 排障", inputValidator: (value: string) => value.length <= 30 || "备注最多 30 字",
+    });
+    label = r.value.trim();
+  } catch { return; }
+  const i = shareLinks.value.findIndex(l => l.id === row.id);
+  if (i >= 0) shareLinks.value[i] = { ...row, label };
+  ElMessage.success("备注已更新（本次会话有效）");
+}
+
+function copyShareExample(row: ShareLink) {
+  const origin = location.origin;
+  const example = [
+    `curl -N -X POST "${origin}/api/v1/share/${row.id}/exec" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -H "Authorization: Bearer <YOUR_SHARE_TOKEN>" \\`,
+    `  -d '{"command":"uname -a","timeout_seconds":30}'`,
+    `# 链接备注：${row.label || '无备注'} | 已用：${row.used_count}/${row.max_uses || '∞'} | 最近使用：${row.last_used_at ? fmtTime(row.last_used_at) : '未使用'}`,
+  ].join("\n");
+  void copyStr(example);
+}
+
 async function revokeShare(row: ShareLink) {
-  const serverId = currentServerId.value;
+  const t = activeTab.value;
+  if (!t) return;
+  const serverId = t.serverId;
   try {
     await ElMessageBox.confirm(`撤销远程链接「${row.label || row.id}」？AI 将立即无法使用。`, "确认撤销", { type: "warning", confirmButtonText: "撤销", cancelButtonText: "取消" });
   } catch { return; }
-  if (currentServerId.value !== serverId) {
+  if (activeTab.value?.serverId !== serverId) {
     ElMessage.warning("目标服务器已切换，已取消撤销操作");
     return;
   }
@@ -757,26 +1029,16 @@ async function revokeShare(row: ShareLink) {
     await revokeShareLink(serverId, row.id);
     ElMessage.success("已撤销");
     void loadShares();
-  } catch (e) {
-    ElMessage.error(errMsg(e));
-  }
+  } catch (e) { ElMessage.error(errMsg(e)); }
 }
 
-function fmtExp(row: ShareLink): string {
-  return fmtTime(row.expires_at);
-}
-
-function fmtUses(row: ShareLink): string {
-  return `${row.used_count}/${row.max_uses === 0 ? "∞" : row.max_uses}`;
-}
-
+function fmtExp(row: ShareLink): string { return fmtTime(row.expires_at); }
 function fmtShareState(row: ShareLink): string {
   if (row.revoked_at) return "已撤销";
   if (new Date(row.expires_at).getTime() < Date.now()) return "已过期";
   if (row.max_uses > 0 && row.used_count >= row.max_uses) return "已用完";
   return "有效";
 }
-
 function getShareStatusType(row: ShareLink): "" | "success" | "warning" | "info" | "danger" {
   if (row.revoked_at) return "danger";
   if (new Date(row.expires_at).getTime() < Date.now()) return "info";
@@ -791,59 +1053,59 @@ watch(serverList, (list) => {
     localStorage.setItem("last_term_server", first.id);
   }
 });
+// 路由/下拉服务器变化不改变已有标签的服务器：新目标用新标签打开，旧标签完全保活。
 watch(currentServerId, (newId, oldId) => {
-  if (newId === oldId) return;
-  openEpoch.invalidate();
-  pendingInput = ""; // Never replay old machine's keystrokes on another host.
-  closeConn();
-  opened = false;
-  blocked.value = false;
-  serverInfo.value = null;
-  shareCap.value = false;
-  shareResult.value = null;
-  shareLinks.value = [];
-  showShare.value = false;
-  term?.reset();
-  if (newId) void open();
+  if (newId === oldId || !newId) return;
+  if (!tabs.value.length && isGlobalView.value) void openDefault();
+  else ElMessage.info("目标服务器已切换，点击「＋ 新建标签」可在新服务器上开会话");
 });
-onMounted(open);
+onMounted(() => {
+  attachWindowListeners();
+  void openDefault();
+});
 onActivated(() => {
-  if (opened) attachWindowListeners();
-  // WS 已死（网络抖动/Master 重启）才重连；正常切 tab 保留远端 shell 与 xterm 缓冲，
-  // 不再 closeConn —— 之前切走会杀掉远端进程（cd 状态、跑了一半的命令全丢），
-  // 重来的是一个全新空 shell，而注释却说"重连恢复"，体验断层。
-  if (opened && term && !blocked.value && (!ws || ws.readyState !== WebSocket.OPEN)) {
-    connect();
-  } else {
-    sendResize();
+  attachWindowListeners();
+  for (const t of tabs.value) {
+    if (t.opened && t.term && !t.connected) connect(t);
+    else sendResize(t);
   }
-  term?.focus();
+  activeTab.value?.term?.focus();
 });
 onDeactivated(() => {
+  // keep-alive 切走仅隐藏：不断开任何标签的 WS，保活全部会话。
   detachWindowListeners();
-  // keep-alive 切走仅隐藏：不关 WS、不销毁 xterm，会话持续。页面卸载才 onUnmounted 清理。
 });
 onUnmounted(() => {
-  openEpoch.invalidate();
-  pendingInput = "";
   detachWindowListeners();
-  ro?.disconnect();
-  ro = null;
-  closeConn();
-  try { dataDisp?.dispose(); } catch { /* ignore */ }
-  dataDisp = null;
-  term?.dispose();
-  term = null;
-  fit = null;
-  opened = false;
+  for (const t of [...tabs.value]) closeTab(t.id);
+  tabs.value = [];
 });
 </script>
 <style scoped>
+/* 多标签栏 */
+.term-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; padding: 6px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.term-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 7px; cursor: pointer; font-size: 12px; color: var(--ink-2); background: var(--hover); }
+.term-tab:hover { border-color: var(--brand); }
+.term-tab.active { background: var(--brand-bg); border-color: var(--brand); color: var(--brand); }
+.tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0; }
+.term-tab:not(.offline) .tab-dot { background: var(--ok); }
+.tab-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tab-host { color: var(--ink-3); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 80px; }
+.tab-close { border: 0; background: none; color: var(--ink-3); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.tab-close:hover { color: var(--bad); }
+.tab-add { border: 1px dashed var(--border); background: transparent; color: var(--brand); border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.tab-add:hover { background: var(--brand-bg); border-color: var(--brand); }
+.tab-add:disabled { opacity: .45; cursor: not-allowed; }
+.tab-count { font-size: 11px; margin-left: auto; }
+.term-instance { position: relative; }
+.reconnect-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); z-index: 3; }
 .tlayout { display: flex; gap: 14px; align-items: stretch; }
 .sharebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .sharebar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .term-head-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .term-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.find-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.find-count { font-size: 12px; }
 .conn-status { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
 .conn-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .conn-status.on { color: var(--ok); }
@@ -865,27 +1127,12 @@ onUnmounted(() => {
 }
 .conn-hint.is-on { border-color: var(--card-border); background: var(--ok-bg); color: var(--ok); }
 .conn-hint-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-.conn-hint-note { margin-left: auto; color: var(--ink-3); font-size: 11px; }
-.share-dialog :deep(.el-dialog__body) {
-  padding-top: 8px;
-}
-.form-row-compact {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-}
-.compact-item {
-  flex: 1;
-  margin-bottom: 12px;
-}
-.ttl-wrap, .uses-wrap {
-  display: flex;
-  align-items: center;
-}
-.gen-btn-wrap {
-  margin-top: 2px;
-  margin-bottom: 4px;
-}
+.conn-hint-note { margin-left: auto; font-size: 11px; }
+.share-dialog :deep(.el-dialog__body) { padding-top: 8px; }
+.form-row-compact { display: flex; gap: 16px; align-items: flex-start; }
+.compact-item { flex: 1; margin-bottom: 12px; }
+.ttl-wrap, .uses-wrap { display: flex; align-items: center; }
+.gen-btn-wrap { margin-top: 2px; margin-bottom: 4px; }
 .share-card {
   margin-top: 14px;
   background: var(--brand-bg);
@@ -896,195 +1143,48 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 12px;
 }
-.share-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.share-card-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  font-size: 14px;
-  color: var(--brand);
-}
-.icon-bot {
-  color: var(--brand);
-}
-.share-meta-badges {
-  display: flex;
-  gap: 6px;
-}
-.share-actions {
-  display: flex;
-  flex-direction: column;
-}
-.copy-main-btn {
-  width: 100%;
-  font-weight: 600;
-  font-size: 14px;
-  height: 42px;
-  letter-spacing: 0.3px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px var(--brand-bg);
-}
-.share-sub-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 12px;
-}
-.divider-dot {
-  color: var(--ink-3);
-  opacity: 0.5;
-}
-.preview-box {
-  margin-top: 4px;
-  border-top: 1px dashed var(--border);
-  padding-top: 10px;
-}
-.preview-label {
-  font-size: 12px;
-  color: var(--ink-3);
-  margin-bottom: 6px;
-}
+.share-card-header { display: flex; align-items: center; justify-content: space-between; }
+.share-card-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--brand); }
+.icon-bot { color: var(--brand); }
+.share-meta-badges { display: flex; gap: 6px; }
+.share-actions { display: flex; flex-direction: column; }
+.copy-main-btn { width: 100%; font-weight: 600; font-size: 14px; height: 42px; letter-spacing: 0.3px; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px var(--brand-bg); }
+.share-sub-actions { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+.divider-dot { color: var(--ink-3); opacity: 0.5; }
+.preview-box { margin-top: 4px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.preview-label { font-size: 12px; color: var(--ink-3); margin-bottom: 6px; }
 .preview-textarea :deep(.el-textarea__inner) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  background: var(--term-bg);
-  color: var(--term-fg);
-  border-color: var(--border);
+  font-size: 12px; line-height: 1.6; background: var(--term-bg); color: var(--term-fg); border-color: var(--border);
 }
-.share-history-section {
-  margin-top: 6px;
-}
-.share-history-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--ink);
-  margin-bottom: 10px;
-}
-.count-badge {
-  background: var(--hover);
-  color: var(--ink-3);
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 10px;
-  font-weight: normal;
-}
-.share-table {
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
+.share-history-section { margin-top: 6px; }
+.share-history-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: var(--ink); margin-bottom: 10px; }
+.count-badge { background: var(--hover); color: var(--ink-3); font-size: 11px; padding: 1px 7px; border-radius: 10px; font-weight: normal; }
+.share-table { border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
 .term { flex: 1; min-width: 0; background: var(--term-bg); border-radius: 14px; padding: 14px; border: 1px solid var(--border); }
 .term-fullscreen {
-  position: fixed !important;
-  inset: 0 !important;
-  z-index: 2100 !important;
-  width: 100vw !important;
-  height: 100vh !important;
-  border-radius: 0 !important;
-  padding: 12px 16px !important;
-  box-sizing: border-box !important;
+  position: fixed !important; inset: 0 !important; z-index: 2100 !important; width: 100vw !important; height: 100vh !important;
+  border-radius: 0 !important; padding: 12px 16px !important; box-sizing: border-box !important;
 }
-.fs-exit-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
-}
-.fs-title {
-  color: var(--term-fg);
-  font-size: 13px;
-  font-weight: 500;
-}
+.fs-exit-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.fs-title { color: var(--term-fg); font-size: 13px; font-weight: 500; }
 .snips { width: 264px; flex-shrink: 0; padding: 14px 16px; max-height: 68vh; overflow-y: auto; }
 .shead { display: flex; align-items: center; justify-content: space-between; }
-.tip { margin: 6px 0 10px; }
 .snip { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
 .sname { font-weight: 600; font-size: 13px; }
 .scmd { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 4px; }
 .sops { display: flex; gap: 2px; }
 .mono { font-family: monospace; }
 .lbl-srv { font-size: 13px; color: var(--ink-2); font-weight: 500; }
-.font-controls {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  overflow: hidden;
-  height: 28px;
-}
-.t-btn {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  padding: 0 8px;
-  height: 100%;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-2);
-  transition: all 0.15s ease;
-}
-.t-btn:hover {
-  background: var(--hover);
-  color: var(--brand);
-}
-.t-font-lbl {
-  font-size: 11px;
-  color: var(--ink-3);
-  padding: 0 4px;
-  min-width: 32px;
-  text-align: center;
-  border-left: 1px solid var(--border);
-  border-right: 1px solid var(--border);
-  user-select: none;
-}
-.quick-pills-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.qp-label {
-  font-size: 12px;
-  color: var(--ink-3);
-  font-weight: 500;
-}
-.qp-pill {
-  border: 1px solid var(--border);
-  background: var(--hover);
-  color: var(--ink-2);
-  border-radius: 14px;
-  padding: 2px 10px;
-  font-size: 12px;
-  font-family: monospace;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.qp-pill:hover {
-  border-color: var(--brand);
-  background: var(--brand-bg);
-  color: var(--brand);
-  transform: translateY(-1px);
-}
+.font-controls { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); overflow: hidden; height: 28px; }
+.t-btn { background: transparent; border: none; cursor: pointer; padding: 0 8px; height: 100%; font-size: 11px; font-weight: 700; color: var(--ink-2); transition: all 0.15s ease; }
+.t-btn:hover { background: var(--hover); color: var(--brand); }
+.t-font-lbl { font-size: 11px; color: var(--ink-3); padding: 0 4px; min-width: 32px; text-align: center; border-left: 1px solid var(--border); border-right: 1px solid var(--border); user-select: none; }
+.quick-pills-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.qp-label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
+.qp-pill { border: 1px solid var(--border); background: var(--hover); color: var(--ink-2); border-radius: 14px; padding: 2px 10px; font-size: 12px; font-family: monospace; cursor: pointer; transition: all 0.15s ease; }
+.qp-pill:hover { border-color: var(--brand); background: var(--brand-bg); color: var(--brand); transform: translateY(-1px); }
+.qp-pill.danger { border-color: var(--bad-bg); color: var(--bad); }
 @media (max-width: 900px) {
   .tlayout { flex-direction: column; }
   .snips { width: auto; max-height: none; }

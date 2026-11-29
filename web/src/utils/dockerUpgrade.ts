@@ -36,6 +36,21 @@ export function buildManagedDockerUpgradeScript(spec: DockerInstallSpec, jobId: 
   const tmplConfig = q('{{index .Config.Labels "io.server-panel.config"}}');
   const configSignature = q(managedDockerConfigSignature({ ...spec, deploymentId: jobId }));
   const tmplJob = q('{{index .Config.Labels "io.server-panel.job"}}');
+  if (Object.keys(spec.environment ?? {}).length || spec.commandArgs?.length) throw new Error("自定义环境变量或启动命令暂不支持自动升级");
+  const binds = spec.extraArgs?.length ? spec.extraArgs : [];
+  const socketBind = "/var/run/docker.sock:/var/run/docker.sock:ro";
+  if (binds.length && (binds.length !== 2 || binds[0] !== "-v" || binds[1] !== socketBind || spec.managedAppId !== "dozzle")) throw new Error("存在无法无损验证的额外参数");
+  const tmplRestart = q('{{printf "%s/%d" .HostConfig.RestartPolicy.Name .HostConfig.RestartPolicy.MaximumRetryCount}}');
+  const tmplPorts = q('{{range $p,$b := .HostConfig.PortBindings}}{{range $b}}{{printf "%s|%s:%s\\n" $p .HostIp .HostPort}}{{end}}{{end}}');
+  const tmplBinds = q('{{range .HostConfig.Binds}}{{println .}}{{end}}');
+  const tmplMounts = q('{{range .Mounts}}{{printf "%s|%s|%s|%t\\n" .Type .Source .Destination .RW}}{{end}}');
+  const tmplNetwork = q('{{.HostConfig.NetworkMode}}|{{range $n,$v := .NetworkSettings.Networks}}{{$n}} {{end}}');
+  const tmplConfigLive = q("{{json .Config.Env}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .Config.User}}|{{json .Config.WorkingDir}}|{{json .Config.Healthcheck}}");
+  const tmplImage = q("{{.Image}}");
+  const wantPorts = q(`${spec.containerPort}/${spec.portProtocol ?? "tcp"}|:${spec.hostPort}`);
+  const wantBinds = q(binds.length ? socketBind : "");
+  const wantMounts = q(binds.length ? "bind|/var/run/docker.sock|/var/run/docker.sock|false" : "");
+  const mismatch = 'echo "UPGRADE_CONFIG_CHANGED: 实际容器配置与模板不符，拒绝替换"; exit 19';
 
   return [
     "set -Eeuo pipefail",
@@ -69,6 +84,19 @@ export function buildManagedDockerUpgradeScript(spec: DockerInstallSpec, jobId: 
     '  exit "$result"',
     "}",
     "trap rollback_upgrade EXIT",
+    "panel_verify_live_config() {",
+    "  local old_image live_config image_config network",
+    `  [ "$(docker inspect -f ${tmplRestart} ${name})" = ${q(`${spec.restartPolicy}/0`)} ] || { ${mismatch}; }`,
+    `  [ "$(docker inspect -f ${tmplPorts} ${name})" = ${wantPorts} ] || { ${mismatch}; }`,
+    `  [ "$(docker inspect -f ${tmplBinds} ${name})" = ${wantBinds} ] || { ${mismatch}; }`,
+    `  [ "$(docker inspect -f ${tmplMounts} ${name})" = ${wantMounts} ] || { ${mismatch}; }`,
+    `  network="$(docker inspect -f ${tmplNetwork} ${name})" || { ${mismatch}; }`,
+    `  case "$network" in "default|bridge "|"bridge|bridge ") ;; *) ${mismatch};; esac`,
+    `  old_image="$(docker inspect -f ${tmplImage} ${name})" || { ${mismatch}; }`,
+    `  live_config="$(docker inspect -f ${tmplConfigLive} ${name})" || { ${mismatch}; }`,
+    `  image_config="$(docker image inspect -f ${tmplConfigLive} "$old_image")" || { ${mismatch}; }`,
+    `  [ "$live_config" = "$image_config" ] || { ${mismatch}; }`,
+    "}",
     `old_id="$(docker inspect -f ${tmplID} ${name})" || { echo "UPGRADE_ERROR: 容器不存在"; exit 12; }`,
     `old_app="$(docker inspect -f ${tmplApp} ${name})"`,
     `[ "$old_app" = ${app} ] || { echo "UPGRADE_UNMANAGED: 该容器并非应用商店管理的实例，拒绝替换"; exit 13; }`,
@@ -76,9 +104,11 @@ export function buildManagedDockerUpgradeScript(spec: DockerInstallSpec, jobId: 
     `[ "$(docker inspect -f ${tmplRunning} ${name})" = true ] || { echo "UPGRADE_ERROR: 旧容器未运行"; exit 14; }`,
     `if docker container inspect ${backup} >/dev/null 2>&1; then echo "UPGRADE_ERROR: 备份名称被占用"; exit 15; fi`,
     `if docker container inspect ${failed} >/dev/null 2>&1; then echo "UPGRADE_ERROR: 失败容器名称被占用"; exit 15; fi`,
+    "panel_verify_live_config",
     "echo '正在拉取新镜像；旧容器仍在运行'",
     `docker pull ${q(spec.image)}`,
     `[ "$(docker inspect -f ${tmplID} ${name})" = "$old_id" ] || { echo "UPGRADE_ERROR: 旧容器在准备过程中被其他操作替换"; exit 16; }`,
+    "panel_verify_live_config",
     "echo '新镜像已就绪，开始短暂停机切换（旧容器将保留）'",
     "OLD_STOPPED=1",
     `docker stop ${name}`,

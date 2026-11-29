@@ -54,6 +54,82 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g.PUT("/rules/:ruleID", m.update)
 	g.DELETE("/rules/:ruleID", m.remove)
 	g.POST("/reload", m.reload)
+	g.POST("/import", m.importRules)
+	g.POST("/batch", m.batch)
+	g.GET("/status", m.status)
+	g.POST("/system", m.systemAction)
+}
+
+// SystemRule 主机实时规则（由 Agent exec 探测后上报给前端展示）。
+type SystemRule struct {
+	Protocol  string `json:"protocol"`
+	PortStart int    `json:"port_start"`
+	PortEnd   int    `json:"port_end"`
+	Source    string `json:"source"`
+	Action    string `json:"action"`
+	Comment   string `json:"comment"`
+}
+
+// status 返回上次 Agent 下发结果中记录的实时防火墙快照（若有），供前端无脚本权限时展示。
+func (m *Module) status(c *gin.Context) {
+	var row struct {
+		LastApply string `gorm:"column:last_apply"`
+	}
+	if err := m.db.Table("servers").Select("last_apply").Where("id = ?", c.Param("id")).Scan(&row).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
+	c.JSON(200, gin.H{"last_apply": row.LastApply})
+}
+
+// systemAction 主机 ufw/firewalld/nftables/iptables 启停/重载便捷操作：
+// 只做白名单命令拼接，动作固定、参数不含用户输入，避免命令注入。
+func (m *Module) systemAction(c *gin.Context) {
+	serverID := c.Param("id")
+	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+		return
+	}
+	var in struct {
+		Backend string `json:"backend"`
+		Action  string `json:"action"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	var cmd string
+	restart := "systemctl restart " + in.Backend
+	reload := "systemctl reload " + in.Backend
+	switch in.Backend + "/" + in.Action {
+	case "ufw/start":
+		cmd = "echo y | ufw enable"
+	case "ufw/stop":
+		cmd = "ufw disable"
+	case "ufw/reload":
+		cmd = "ufw reload"
+	case "firewalld/start":
+		cmd = "systemctl start firewalld"
+	case "firewalld/stop":
+		cmd = "systemctl stop firewalld"
+	case "firewalld/reload":
+		cmd = "firewall-cmd --reload"
+	case "nftables/start":
+		cmd = restart
+	case "nftables/stop":
+		cmd = "systemctl stop nftables"
+	case "nftables/reload":
+		cmd = reload
+	case "iptables/start":
+		cmd = restart
+	case "iptables/stop":
+		cmd = "systemctl stop iptables"
+	case "iptables/reload":
+		cmd = reload
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported backend/action"})
+		return
+	}
+	c.JSON(200, gin.H{"script": cmd, "hint": "请在 Agent 命令通道执行，或直接使用页面的执行按钮"})
 }
 
 // Sender 由 Master 注入：把规则快照下发给 Agent（避免模块反向依赖 Master）。
@@ -138,6 +214,111 @@ func (m *Module) remove(c *gin.Context) {
 	m.db.Where("id = ? AND server_id = ?", c.Param("ruleID"), c.Param("id")).Delete(&Rule{})
 	m.push(c.Param("id"))
 	c.JSON(200, gin.H{"ok": true})
+}
+
+// importRules 批量导入检测到的系统实时规则；按 协议+端口范围+来源+动作 去重，
+// 同时排除库内已有规则与本次请求内部重复项，避免重复下发导致 ufw/firewalld 冲突。
+func (m *Module) importRules(c *gin.Context) {
+	serverID := c.Param("id")
+	var in struct {
+		Rules []Rule `json:"rules"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || len(in.Rules) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "rules required"})
+		return
+	}
+	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+		return
+	}
+	var existing []Rule
+	if err := m.db.Where("server_id = ?", serverID).Find(&existing).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
+	seen := make(map[ruleKey]bool, len(existing)+len(in.Rules))
+	for _, r := range existing {
+		seen[keyOf(r)] = true
+	}
+	toCreate := make([]Rule, 0, len(in.Rules))
+	skipped := 0
+	for _, r := range in.Rules {
+		r.ID = 0
+		r.ServerID = serverID
+		r.Enabled = true
+		if r.Source == "" {
+			r.Source = "0.0.0.0/0"
+		}
+		if err := Validate(&r); err != nil {
+			skipped++
+			continue
+		}
+		k := keyOf(r)
+		if seen[k] {
+			skipped++
+			continue
+		}
+		seen[k] = true
+		toCreate = append(toCreate, r)
+	}
+	if len(toCreate) > 0 {
+		if err := m.db.Create(&toCreate).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+			return
+		}
+		m.push(serverID)
+	}
+	c.JSON(200, gin.H{"imported": len(toCreate), "skipped": skipped, "items": toCreate})
+}
+
+type ruleKey struct {
+	protocol         string
+	portStart, portEnd int
+	source, action   string
+}
+
+func keyOf(r Rule) ruleKey {
+	return ruleKey{r.Protocol, r.PortStart, r.PortEnd, r.Source, r.Action}
+}
+
+// batch 批量启用/禁用/删除规则；ID 必须归属当前机器，其他机器的 ID 会被 WHERE 过滤。
+func (m *Module) batch(c *gin.Context) {
+	serverID := c.Param("id")
+	var in struct {
+		IDs     []uint `json:"ids"`
+		Action  string `json:"action"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil || len(in.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required"})
+		return
+	}
+	if !modules.RequireServerCapability(c, serverID, "firewall.linux.v1") {
+		return
+	}
+	q := m.db.Where("server_id = ? AND id IN ?", serverID, in.IDs)
+	var rowsAffected int64
+	var dbErr error
+	switch in.Action {
+	case "enable", "disable":
+		enabled := in.Action == "enable"
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
+		r := q.Model(&Rule{}).Update("enabled", enabled)
+		rowsAffected, dbErr = r.RowsAffected, r.Error
+	case "delete":
+		r := q.Delete(&Rule{})
+		rowsAffected, dbErr = r.RowsAffected, r.Error
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "action must be enable/disable/delete"})
+		return
+	}
+	if dbErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
+	m.push(serverID)
+	c.JSON(200, gin.H{"ok": true, "affected": rowsAffected})
 }
 
 func (m *Module) reload(c *gin.Context) {

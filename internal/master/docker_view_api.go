@@ -20,14 +20,26 @@ func (a *App) handleDockerView(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "server not found"})
 		return
 	}
-	trace, err := a.Hub.SendTrace(serverID, proto.CmdDockerView, map[string]any{})
-	if errors.Is(err, errUnsupported) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
-		return
-	}
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline or command queue full"})
-		return
+	trace := c.Query("trace")
+	if trace == "" {
+		var err error
+		trace, err = a.Hub.SendTrace(serverID, proto.CmdDockerView, map[string]any{})
+		if errors.Is(err, errUnsupported) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "unsupported"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "agent offline or command queue full"})
+			return
+		}
+	} else {
+		a.Hub.pendMu.Lock()
+		pending := a.Hub.pending[trace]
+		a.Hub.pendMu.Unlock()
+		if pending == nil || pending.serverID != serverID || pending.msgType != proto.CmdDockerView || time.Since(pending.at) > a.Hub.pendingTTL() {
+			c.JSON(http.StatusNotFound, gin.H{"error": "snapshot trace not found or expired", "code": "trace_expired"})
+			return
+		}
 	}
 	raw, ok := a.Hub.Wait(trace, 20*time.Second)
 	if !ok {

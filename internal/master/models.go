@@ -163,6 +163,7 @@ type AlertEvent struct {
 	Value      float64    `json:"value"`
 	Status     string     `gorm:"size:16;index" json:"status"`
 	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `gorm:"autoUpdateTime:false" json:"updated_at"`
 	ResolvedAt *time.Time `json:"resolved_at"`
 }
 

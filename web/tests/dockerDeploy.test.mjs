@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  shellArg, validateDockerInstall, buildDockerInstallScript,
+  shellArg, validateDockerInstall, buildDockerInstallScript, buildManagedDockerUninstallScript,
   buildDockerDeployJob, parseDockerDeployStatus
 } from "../src/utils/dockerDeploy.ts";
 
@@ -133,6 +133,79 @@ test("background task writes durable success status for completed job", async ()
     }
     throw new Error("worker did not complete");
   });
+});
+
+test("managed uninstall verifies app label at execution time and never prunes globally", () => {
+  const spec = { name: "alist", expectedAppId: "alist" };
+  const plain = buildManagedDockerUninstallScript(spec);
+  assert.equal(spawnSync("bash", ["-n"], { input: plain }).status, 0);
+  assert.match(plain, /docker inspect -f .*io\.server-panel\.app/);
+  assert.match(plain, /docker rm -f/);
+  assert.doesNotMatch(plain, /volume prune|docker volume rm|docker rmi|docker rm -f [^"']*\$/);
+  assert.match(plain, /UNINSTALL_OK/);
+
+  const withVolumes = buildManagedDockerUninstallScript({ ...spec, removeNamedVolumes: true });
+  assert.equal(spawnSync("bash", ["-n"], { input: withVolumes }).status, 0);
+  assert.match(withVolumes, /docker volume rm "\$vol"/);
+  assert.match(withVolumes, /docker ps -a --filter "volume=\$vol" -q/);
+  assert.doesNotMatch(withVolumes, /volume prune/);
+  assert.throws(() => buildManagedDockerUninstallScript({ name: "a;rm -rf /", expectedAppId: "alist" }));
+  assert.throws(() => buildManagedDockerUninstallScript({ name: "alist", expectedAppId: "BAD ID" }));
+});
+
+test("uninstall mock: label mismatch aborts; named volumes in use are preserved", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "panel-uninstall-test-"));
+  const docker = path.join(root, "docker");
+  fs.writeFileSync(docker, `#!/bin/sh
+set -eu
+printf '%s %s\\n' "$1" "\${2:-}" >> "$MOCK_LOG"
+case "$1" in
+  info) exit 0;;
+  container) test -f "$MOCK_ROOT/$3";;
+  inspect)
+    [ "$2" = -f ] || exit 4
+    case "$3" in
+      *io.server-panel.app*) printf '%s\\n' "$MOCK_APP";;
+      *Mounts*) printf '%s\\n' "$MOCK_VOLUMES";;
+      *) exit 5;;
+    esac;;
+  rm)
+    if [ "$2" = -f ]; then rm -f "$MOCK_ROOT/$3"; else rm -f "$MOCK_ROOT/$2"; fi;;
+  volume)
+    if [ "$2" = rm ]; then
+      printf '%s\\n' "$3" >> "$MOCK_REMOVED"
+      rm -f "$MOCK_ROOT/vol-$3"
+    fi;;
+  ps)
+    filter=""
+    for arg in "$@"; do case "$arg" in volume=*) filter="\${arg#volume=}";; esac; done
+    if printf '%s\\n' "$MOCK_USED" | grep -qx "$filter"; then echo other-container; fi;;
+  *) exit 99;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, "alist"), "container");
+  const log = path.join(root, "commands.log");
+  const removed = path.join(root, "removed.log");
+  const env = {
+    ...process.env, PATH: `${root}:${process.env.PATH}`, MOCK_ROOT: root, MOCK_LOG: log,
+    MOCK_REMOVED: removed, MOCK_APP: "alist", MOCK_USED: "shared-volume",
+    MOCK_VOLUMES: "data-volume\nshared-volume"
+  };
+  try {
+    let result = spawnSync("bash", ["-c", buildManagedDockerUninstallScript({ name: "alist", expectedAppId: "other" })], { env, encoding: "utf8" });
+    assert.equal(result.status, 13, result.stdout + result.stderr);
+    assert.match(result.stdout, /UNINSTALL_UNMANAGED/);
+    assert.ok(fs.existsSync(path.join(root, "alist")), "mismatched label must not delete container");
+
+    result = spawnSync("bash", ["-c", buildManagedDockerUninstallScript({ name: "alist", expectedAppId: "alist", removeNamedVolumes: true })], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /UNINSTALL_OK/);
+    assert.equal(fs.existsSync(path.join(root, "alist")), false);
+    assert.deepEqual(fs.readFileSync(removed, "utf8").trim().split("\n"), ["data-volume"]);
+    assert.ok(!fs.readFileSync(log, "utf8").includes("prune"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("parse status distinguishes running, failed, success and unknown", () => {

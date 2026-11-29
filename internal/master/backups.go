@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -510,4 +511,169 @@ func (a *App) handleListBackups(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "private, no-store")
 	c.JSON(200, gin.H{"items": items})
+}
+
+// uploadRestoreMaxBytes 限制上传备份体积：备份含全量凭据，拒绝异常大文件
+// （避免上传端点成为磁盘填充/DoS 面）。1 GiB 足够当前面板量级。
+const uploadRestoreMaxBytes int64 = 1 << 30
+
+// handleUploadRestoreBackup 接收管理员上传的 SQLite .db 备份并走与
+// handleRestoreBackup 完全相同的安全恢复流程：校验魔数/大小/完整性与面板
+// schema -> 为当前库生成安全快照 -> 暂存 pending_restore -> 优雅重启后由
+// ApplyPendingRestore 原子替换。路由由 Wave 2 挂载为
+// POST /backups/upload-restore。
+func (a *App) handleUploadRestoreBackup(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadRestoreMaxBytes+1<<20)
+	var in struct {
+		Confirm bool `json:"confirm"`
+	}
+	// multipart 表单与 JSON 两种提交通道均要求显式确认。
+	if v := c.PostForm("confirm"); v == "true" || v == "1" {
+		in.Confirm = true
+	}
+	if !in.Confirm && (c.Query("confirm") == "true" || c.Query("confirm") == "1") {
+		in.Confirm = true
+	}
+	if c.Request.ContentLength > 0 && strings.HasPrefix(c.ContentType(), "application/json") {
+		_ = c.ShouldBindJSON(&in)
+	}
+	if !in.Confirm {
+		c.JSON(400, gin.H{"error": "explicit confirmation required", "code": "confirmation_required"})
+		return
+	}
+	if _, ok := maintenanceApps.Load(a); !ok {
+		c.JSON(503, gin.H{"error": "safe restore startup integration is not initialized"})
+		return
+	}
+
+	fh, err := c.FormFile("file")
+	if err != nil {
+		c.JSON(400, gin.H{"error": "missing backup file (multipart field: file)"})
+		return
+	}
+	if fh.Size <= 0 || fh.Size > uploadRestoreMaxBytes {
+		c.JSON(413, gin.H{"error": "backup file too large (max 1 GiB)"})
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(fh.Filename))
+	if ext != ".db" && ext != ".sqlite" && ext != ".sqlite3" {
+		c.JSON(400, gin.H{"error": "backup file must be a .db SQLite snapshot"})
+		return
+	}
+	src, err := fh.Open()
+	if err != nil {
+		c.JSON(400, gin.H{"error": "cannot read uploaded file"})
+		return
+	}
+	defer src.Close()
+
+	// 先读文件头魔数再落盘，明显非备份的请求不写任何临时文件。
+	var magic [16]byte
+	if err := readFull(src, magic[:]); err != nil {
+		c.JSON(400, gin.H{"error": "cannot read backup header"})
+		return
+	}
+	if string(magic[:]) != "SQLite format 3\x00" {
+		c.JSON(400, gin.H{"error": "not a SQLite database file"})
+		return
+	}
+
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		c.JSON(400, gin.H{"error": "cannot rewind backup file"})
+		return
+	}
+
+	a.migrationMu.Lock()
+	defer a.migrationMu.Unlock()
+	if upgradeBusy() || migrationInProgress(readMigrationStatus(migrationRoot).Phase) {
+		c.JSON(409, gin.H{"error": "已有面板升级或迁移任务"})
+		return
+	}
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	if _, err := os.Lstat(filepath.Join(a.Cfg.DataDir, pendingRestoreName)); !os.IsNotExist(err) {
+		c.JSON(409, gin.H{"error": "a restore is already pending or staging unavailable"})
+		return
+	}
+
+	// 上传内容落在备份目录下的私有临时文件，校验通过由 stageRestore
+	// 做完整 integrity_check + schema 校验并原子暂存；任何失败都不触碰当前库。
+	if err := os.MkdirAll(a.backupDir(), 0700); err != nil {
+		c.JSON(500, gin.H{"error": "cannot prepare upload directory"})
+		return
+	}
+	tmp, err := os.CreateTemp(a.backupDir(), ".upload-restore-*")
+	if err != nil {
+		c.JSON(500, gin.H{"error": "cannot stage upload"})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	written, err := copyWithLimit(tmp, src, uploadRestoreMaxBytes)
+	if err != nil {
+		tmp.Close()
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		c.JSON(500, gin.H{"error": "cannot flush uploaded file"})
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		c.JSON(500, gin.H{"error": "cannot close uploaded file"})
+		return
+	}
+	if written != fh.Size {
+		c.JSON(400, gin.H{"error": "uploaded file size mismatch"})
+		return
+	}
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		c.JSON(500, gin.H{"error": "cannot secure uploaded file"})
+		return
+	}
+
+	// 与既有恢复流程同款安全快照：先保住当前状态再暂存恢复标记。
+	safety, err := a.createSnapshotLocked(false)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "pre-restore safety snapshot failed"})
+		return
+	}
+	if err := stageRestore(tmpPath, a.Cfg.DataDir); err != nil {
+		c.JSON(400, gin.H{"error": "invalid or corrupt panel backup; current database unchanged"})
+		return
+	}
+	uid, _ := c.Get("uid")
+	var uidU uint
+	if u, ok := uid.(uint); ok {
+		uidU = u
+	}
+	_ = retrySQLiteWrite(func() error {
+		return a.DB.Create(&AuditLog{UserID: uidU, ServerID: "", Action: "POST /backups/upload-restore",
+			Target: fh.Filename, IP: c.ClientIP(), Status: "ok", Detail: "staged uploaded backup restore",
+			CreatedAt: time.Now()}).Error
+	})
+	c.JSON(200, gin.H{"ok": true, "restarting": true, "safety_backup": safety.Filename})
+	go func() { time.Sleep(time.Second); os.Exit(0) }()
+}
+
+// 小工具：统一 io.Reader 的满读与限额拷贝，集中在 backups.go 内避免分散
+// 的 io 导入在未来再次漂移。
+func readFull(r io.Reader, buf []byte) error {
+	_, err := io.ReadFull(r, buf)
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	return nil
+}
+
+func copyWithLimit(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	n, err := io.CopyN(dst, src, limit+1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	if n > limit {
+		return n, errors.New("backup file too large (max 1 GiB)")
+	}
+	return n, nil
 }

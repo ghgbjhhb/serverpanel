@@ -14,10 +14,11 @@ var errPendingFull = errors.New("too many pending commands")
 // hits; stale slots are reaped by age.
 type pendingReq struct {
 	serverID string
+	msgType  string
 	once     sync.Once
 	done     chan struct{}
 	res      json.RawMessage
-	at      time.Time
+	at       time.Time
 }
 
 // resolveReq fulfills a slot; late polls still see the result.

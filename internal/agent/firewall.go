@@ -2,8 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -115,34 +121,136 @@ func applyUFW(rules []FirewallRule) error {
 	return nil
 }
 
-// delFirewalld 摘除一条规则在 firewalld 中的三种形态：
-// --add-port、无来源 rich-rule、带当前来源的 rich-rule（allow/reject 都试）。
-func delFirewalld(r FirewallRule, p string) {
-	_ = runFw("firewall-cmd", "--permanent", fmt.Sprintf("--remove-port=%s/%s", ports(r), p))
-	for _, verdict := range []string{"accept", "reject"} {
-		_ = runFw("firewall-cmd", "--permanent",
-			fmt.Sprintf("--remove-rich-rule=rule family=ipv4 port port=%s protocol=%s %s", ports(r), p, verdict))
-		if src := ruleSource(r); src != "" {
-			_ = runFw("firewall-cmd", "--permanent",
-				fmt.Sprintf("--remove-rich-rule=rule family=ipv4 source address=%s port port=%s protocol=%s %s", src, ports(r), p, verdict))
-		}
-	}
+// Firewalld tracks only rich rules added by this agent, never claims pre-existing rules.
+type firewalldOwnedRule struct {
+	Zone string `json:"zone"`
+	Rule string `json:"rule"`
 }
 
-// applyFirewalld 幂等：disabled 只删除，enabled 先删后加，最后统一 reload。
+var firewalldMu sync.Mutex
+
+func firewalldRule(r FirewallRule, protocol string) string {
+	verdict := "accept"
+	if r.Action == "deny" {
+		verdict = "reject"
+	}
+	if src := ruleSource(r); src != "" {
+		return fmt.Sprintf("rule family=%s source address=%s port port=%s protocol=%s %s", fwAddressFamily(src), src, fwFirewalldPorts(r), protocol, verdict)
+	}
+	return fmt.Sprintf("rule port port=%s protocol=%s %s", fwFirewalldPorts(r), protocol, verdict)
+}
+
 func applyFirewalld(rules []FirewallRule) error {
+	firewalldMu.Lock()
+	defer firewalldMu.Unlock()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(filepath.Dir(exe), ".firewalld-agent-rules.json")
+	var owned []firewalldOwnedRule
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &owned); err != nil {
+			return fmt.Errorf("read firewall ownership: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	save := func() error {
+		f, err := os.CreateTemp(filepath.Dir(path), ".firewall-state-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		err = json.NewEncoder(f).Encode(owned)
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return os.Rename(f.Name(), path)
+	}
+	run := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), fwTimeout)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, "firewall-cmd", args...).CombinedOutput()
+		return strings.TrimSpace(string(output)), err
+	}
+	zone, err := run("--get-default-zone")
+	if err != nil || zone == "" {
+		return fmt.Errorf("get firewalld zone: %s (%v)", zone, err)
+	}
+	desired := map[firewalldOwnedRule]bool{}
 	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
 		for _, p := range protos(r) {
-			delFirewalld(r, p)
-			if !r.Enabled {
-				continue
-			}
-			if err := applyOne("firewalld", r, p); err != nil {
-				return err
-			}
+			desired[firewalldOwnedRule{zone, firewalldRule(r, p)}] = true
 		}
 	}
-	_ = runFw("firewall-cmd", "--reload")
+	// Confirm the state can be saved before changing any permanent rules.
+	if err := save(); err != nil {
+		return err
+	}
+	query := func(o firewalldOwnedRule) (bool, error) {
+		output, err := run("--permanent", "--zone="+o.Zone, "--query-rich-rule="+o.Rule)
+		if err == nil && output == "yes" {
+			return true, nil
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && output == "no" {
+			return false, nil
+		}
+		return false, fmt.Errorf("query rich rule: %s (%v)", output, err)
+	}
+	// Check tracked entries even if still desired, so externally removed rules can be restored.
+	for i := len(owned) - 1; i >= 0; i-- {
+		o := owned[i]
+		exists, err := query(o)
+		if err != nil {
+			return err
+		}
+		if exists && desired[o] {
+			delete(desired, o)
+			continue
+		}
+		if exists {
+			if output, err := run("--permanent", "--zone="+o.Zone, "--remove-rich-rule="+o.Rule); err != nil {
+				return fmt.Errorf("remove owned rich rule: %s (%w)", output, err)
+			}
+		}
+		owned = append(owned[:i], owned[i+1:]...)
+		if err := save(); err != nil {
+			return err
+		}
+	}
+	for o := range desired {
+		exists, err := query(o)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		output, err := run("--permanent", "--zone="+o.Zone, "--add-rich-rule="+o.Rule)
+		if err != nil {
+			return fmt.Errorf("add rich rule: %s (%w)", output, err)
+		}
+		if strings.Contains(output, "ALREADY_ENABLED") {
+			continue
+		}
+		owned = append(owned, o)
+		if err := save(); err != nil {
+			return err
+		}
+	}
+	if output, err := run("--reload"); err != nil {
+		return fmt.Errorf("reload firewalld: %s (%w)", output, err)
+	}
 	return nil
 }
 
@@ -163,7 +271,11 @@ func applyNFT(rules []FirewallRule) error {
 			args := []string{"add", "rule", "inet", "panel", "input"}
 			src := r.Source
 			if src != "" && src != "0.0.0.0/0" && src != "any" {
-				args = append(args, "ip", "saddr", src)
+				family := "ip"
+				if strings.Contains(src, ":") {
+					family = "ip6"
+				}
+				args = append(args, family, "saddr", src)
 			}
 			dport := fmt.Sprintf("%d", r.PortStart)
 			if r.PortEnd > r.PortStart {
@@ -209,20 +321,20 @@ func applyOne(be string, r FirewallRule, protocol string) error {
 		if src == "any" {
 			if r.Action == "deny" {
 				return runFw("firewall-cmd", "--permanent",
-					fmt.Sprintf("--add-rich-rule=rule family=ipv4 port port=%s protocol=%s reject", ports(r), protocol))
+					fmt.Sprintf("--add-rich-rule=rule family=ipv4 port port=%s protocol=%s reject", fwFirewalldPorts(r), protocol))
 			}
 			return runFw("firewall-cmd", "--permanent",
-				fmt.Sprintf("--add-port=%s/%s", ports(r), protocol))
+				fmt.Sprintf("--add-port=%s/%s", fwFirewalldPorts(r), protocol))
 		}
 		if r.Action == "deny" {
 			// firewalld rich rule 拒绝。
 			return runFw("firewall-cmd", "--permanent",
-				fmt.Sprintf("--add-rich-rule=rule family=ipv4 source address=%s port port=%s protocol=%s reject", src, ports(r), protocol))
+				fmt.Sprintf("--add-rich-rule=rule family=%s source address=%s port port=%s protocol=%s reject", fwAddressFamily(src), src, fwFirewalldPorts(r), protocol))
 		}
 		// allow 同样走 rich-rule 带 source：与 deny 语义对称，
 		// 否则 --add-port 会丢掉来源限制造成超放行。
 		return runFw("firewall-cmd", "--permanent",
-			fmt.Sprintf("--add-rich-rule=rule family=ipv4 source address=%s port port=%s protocol=%s accept", src, ports(r), protocol))
+			fmt.Sprintf("--add-rich-rule=rule family=%s source address=%s port port=%s protocol=%s accept", fwAddressFamily(src), src, fwFirewalldPorts(r), protocol))
 	case "nft":
 		verdict := "accept"
 		if r.Action == "deny" {
@@ -233,3 +345,11 @@ func applyOne(be string, r FirewallRule, protocol string) error {
 	}
 	return nil
 }
+
+func fwAddressFamily(src string) string {
+	if strings.Contains(src, ":") {
+		return "ipv6"
+	}
+	return "ipv4"
+}
+func fwFirewalldPorts(r FirewallRule) string { return strings.ReplaceAll(ports(r), ":", "-") }

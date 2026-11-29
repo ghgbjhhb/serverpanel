@@ -28,12 +28,18 @@ type Proxy struct {
 	Subdomain  string `gorm:"size:128" json:"subdomain"`
 	PublicURL  string `gorm:"size:255" json:"public_url"`
 	Status     string `gorm:"size:32" json:"status"`
+	// CustomDomains 对应 frpc 的 customDomains（http/https 类型必填），逗号分隔多个域名。
+	CustomDomains string `gorm:"size:255" json:"custom_domains"`
+	// Enabled 为指针以支持"未设置即默认启用"，旧库行 NULL 同样按启用处理。
+	Enabled    *bool  `gorm:"default:true" json:"enabled"`
 }
 
 type Module struct{ db *gorm.DB }
 
 // displayTokenMask 返回给前端的 frpc TOML 中 token 的占位符，避免泄漏服务端密钥。
 const displayTokenMask = "<FRPS_TOKEN>"
+
+func boolPtr(v bool) *bool { return &v }
 
 func New(db *gorm.DB) modules.Module {
 	if err := db.AutoMigrate(&Proxy{}); err != nil {
@@ -147,10 +153,15 @@ func (m *Module) update(c *gin.Context) {
 		return
 	}
 	oldSID := p.ServerID
-	// 禁止跨机搬迁：ServerID/ClientID/Status 由服务端控制，搬迁走专用接口。
+	// client_id/Status 由服务端控制：禁止跨机改 ServerID（保留原有能力校验）。
 	p.Name, p.Type = in.Name, in.Type
 	p.LocalHost, p.LocalPort, p.RemotePort = in.LocalHost, in.LocalPort, in.RemotePort
 	p.Subdomain, p.PublicURL = in.Subdomain, in.PublicURL
+	p.CustomDomains = in.CustomDomains
+	// Enabled 允许更新；nil（旧客户端/未传）保持原值，视觉上仍视为启用。
+	if in.Enabled != nil {
+		p.Enabled = in.Enabled
+	}
 	if err := ValidateProxy(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -217,11 +228,15 @@ func (m *Module) check(c *gin.Context) {
 		up = resp.StatusCode < 500
 	}
 	status := "down"
+	hint := ""
 	if up {
 		status = "up"
+		hint = "拨测成功，服务返回 HTTP 状态正常"
+	} else {
+		hint = "拨测失败：请检查 frpc 是否在线、映射端口与防火墙设置"
 	}
 	m.db.Model(&p).Update("status", status)
-	c.JSON(200, gin.H{"status": status})
+	c.JSON(200, gin.H{"status": status, "hint": hint})
 }
 
 func (m *Module) pushOne(c *gin.Context) {
@@ -320,7 +335,7 @@ func RenderTOML(addr, token string, proxies []Proxy) string {
 		fmt.Fprintf(&b, "auth.method = \"token\"\nauth.token = %q\n", token)
 	}
 	for _, p := range proxies {
-		if p.LocalPort == 0 {
+		if p.LocalPort == 0 || (p.Enabled != nil && !*p.Enabled) {
 			continue
 		}
 		name := p.Name
@@ -339,11 +354,25 @@ func RenderTOML(addr, token string, proxies []Proxy) string {
 		if p.RemotePort > 0 {
 			fmt.Fprintf(&b, "remotePort = %d\n", p.RemotePort)
 		}
-		if p.Subdomain != "" {
+		if p.CustomDomains != "" {
+			fmt.Fprintf(&b, "customDomains = [%s]\n", quotedDomains(p.CustomDomains))
+		} else if p.Subdomain != "" {
 			fmt.Fprintf(&b, "customDomains = [%q]\n", p.Subdomain)
 		}
 	}
 	return b.String()
+}
+
+// quotedDomains 把逗号/空格分隔的域名列表转成 TOML 字符串数组字面量；非法字符丢弃。
+func quotedDomains(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == ';' || r == '\n' })
+	quoted := make([]string, 0, len(parts))
+	for _, d := range parts {
+		if err := validateHostname(d, false); err == nil {
+			quoted = append(quoted, strconv.Quote(d))
+		}
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // ValidateProxy 校验映射：端口范围 + 类型白名单 + 名称长度。
@@ -374,6 +403,16 @@ func ValidateProxy(p *Proxy) error {
 		}
 		if err := validatePublicURL(p.PublicURL); err != nil {
 			return fmt.Errorf("public_url: %w", err)
+		}
+	}
+	if len(p.CustomDomains) > 255 {
+		return fmt.Errorf("custom_domains too long")
+	}
+	if p.CustomDomains != "" {
+		for _, d := range strings.FieldsFunc(p.CustomDomains, func(r rune) bool { return r == ',' || r == ' ' || r == ';' || r == '\n' }) {
+			if err := validateHostname(d, false); err != nil {
+				return fmt.Errorf("custom_domains: %w", err)
+			}
 		}
 	}
 	return nil

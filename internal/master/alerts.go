@@ -12,6 +12,7 @@ import (
 	"github.com/example/server-panel/internal/modules/watchlist"
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // sscanfInt 简单十进制解析（alert 分页用，避免引入多余依赖）。
@@ -238,11 +239,19 @@ func (a *App) fireAlertSub(serverID, kind, sub, msg string, value float64) {
 	if cfg := a.loadSettings(); cfg.MuteUntil != nil && time.Now().Before(*cfg.MuteUntil) {
 		return
 	}
+	// 同类告警仍然只有一条 firing/acked 记录，但持续触发时刷新活跃时间：
+	// 前端据此展示“最近活跃”，并可提示值班人员告警仍在持续。
+	now := time.Now()
 	var ev AlertEvent
 	if err := a.DB.Where("server_id = ? AND kind = ? AND sub = ? AND status IN ?", serverID, kind, sub, []string{"firing", "acked"}).First(&ev).Error; err == nil {
+		if err := retrySQLiteWrite(func() error {
+			return a.DB.Model(&AlertEvent{}).Where("id = ?", ev.ID).Updates(map[string]any{"message": msg, "value": value, "updated_at": now}).Error
+		}); err != nil {
+			logHub("alert activity refresh fail: " + err.Error())
+		}
 		return
 	}
-	ev = AlertEvent{ServerID: serverID, Kind: kind, Sub: sub, Message: msg, Value: value, Status: "firing", CreatedAt: time.Now()}
+	ev = AlertEvent{ServerID: serverID, Kind: kind, Sub: sub, Message: msg, Value: value, Status: "firing", CreatedAt: now, UpdatedAt: now}
 	if err := retrySQLiteWrite(func() error { return a.DB.Create(&ev).Error }); err != nil {
 		logHub("alert persist fail: " + err.Error())
 		return
@@ -382,7 +391,7 @@ func postWebhook(url string, body []byte) bool {
 func (a *App) handleListAlerts(c *gin.Context) {
 	st := c.Query("status")
 	page, size := alertPage(c)
-	q := a.DB.Order("id desc").Limit(size).Offset((page - 1) * size)
+	q := a.DB.Model(&AlertEvent{}).Order("id desc").Limit(size).Offset((page - 1) * size)
 	switch st {
 	case "all":
 	case "":
@@ -394,7 +403,15 @@ func (a *App) handleListAlerts(c *gin.Context) {
 		q = q.Where("server_id = ?", sid)
 	}
 	var rows []AlertEvent
-	q.Find(&rows)
+	if err := q.Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": "db fail"})
+		return
+	}
+	for i := range rows {
+		if rows[i].UpdatedAt.IsZero() {
+			rows[i].UpdatedAt = rows[i].CreatedAt
+		}
+	}
 	var n int64
 	a.DB.Model(&AlertEvent{}).Where("status = ?", "firing").Count(&n)
 	var total int64
@@ -444,15 +461,10 @@ func (a *App) handleAckAlert(c *gin.Context) {
 	c.JSON(200, gin.H{"ok": true})
 }
 
-// handleAckAllAlerts 一键全部忽略正在进行中的告警
+// handleAckAllAlerts 批量忽略进行中的告警；带 server_id/kind/status 时只处理当前筛选范围，
+// 不带过滤则维持“全量”语义。status 限 firing/acked，默认 firing。
 func (a *App) handleAckAllAlerts(c *gin.Context) {
-	q := a.DB.Model(&AlertEvent{}).Where("status = ?", "firing")
-	if sid := c.Query("server_id"); sid != "" {
-		q = q.Where("server_id = ?", sid)
-	}
-	if kind := c.Query("kind"); kind != "" {
-		q = q.Where("kind = ?", kind)
-	}
+	q := applyAlertFilters(a.DB.Model(&AlertEvent{}), c, true)
 	res := q.Update("status", "acked")
 	if res.Error != nil {
 		c.JSON(500, gin.H{"error": "ack all failed"})
@@ -461,9 +473,38 @@ func (a *App) handleAckAllAlerts(c *gin.Context) {
 	c.JSON(200, gin.H{"ok": true, "count": res.RowsAffected})
 }
 
-// handleClearResolvedAlerts 清理所有历史已恢复和已忽略的告警记录
+// applyAlertFilters 把列表页当前筛选条件复用到批量操作，避免“筛选后一键全量”的误操作。
+func applyAlertFilters(q *gorm.DB, c *gin.Context, ackScope bool) *gorm.DB {
+	if sid := c.Query("server_id"); sid != "" {
+		q = q.Where("server_id = ?", sid)
+	}
+	if kind := c.Query("kind"); kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if ackScope {
+		st := c.Query("status")
+		if st != "acked" {
+			st = "firing"
+		}
+		q = q.Where("status = ?", st)
+	}
+	return q
+}
+
+// handleClearResolvedAlerts 清理历史告警；带 server_id/kind/status 时只清理当前筛选范围（仅 resolved/acked），
+// 不带过滤则清理全部已恢复和已忽略记录。
 func (a *App) handleClearResolvedAlerts(c *gin.Context) {
-	res := a.DB.Where("status IN ?", []string{"resolved", "acked"}).Delete(&AlertEvent{})
+	q := a.DB.Model(&AlertEvent{}).Where("status IN ?", []string{"resolved", "acked"})
+	if sid := c.Query("server_id"); sid != "" {
+		q = q.Where("server_id = ?", sid)
+	}
+	if kind := c.Query("kind"); kind != "" {
+		q = q.Where("kind = ?", kind)
+	}
+	if st := c.Query("status"); st == "resolved" || st == "acked" {
+		q = q.Where("status = ?", st)
+	}
+	res := q.Delete(&AlertEvent{})
 	if res.Error != nil {
 		c.JSON(500, gin.H{"error": "clear resolved failed"})
 		return
@@ -494,4 +535,3 @@ func (a *App) cleanOrphanAlerts() {
 		}
 	}
 }
-

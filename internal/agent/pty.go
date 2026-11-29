@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/example/server-panel/internal/proto"
 	"github.com/gorilla/websocket"
@@ -113,20 +114,31 @@ func OpenSession(w *wsConn, serverID, session string) {
 		sessMu.Unlock()
 		_ = term.Close()
 	}()
-	buf := make([]byte, 4096)
+	buf := make([]byte, 4096+utf8.UTFMax-1)
+	carry := 0
 	for {
-		n, err := term.Read(buf)
-		if n > 0 {
+		n, err := term.Read(buf[carry:])
+		total := carry + n
+		end := 0
+		for end < total && utf8.FullRune(buf[end:total]) {
+			_, size := utf8.DecodeRune(buf[end:total])
+			end += size
+		}
+		if err != nil {
+			end = total
+		}
+		if end > 0 {
 			sessMu.Lock()
 			s.lastIO = time.Now()
 			sessMu.Unlock()
-			if sendTermData(w, serverID, session, string(buf[:n])) != nil {
+			if sendTermData(w, serverID, session, string(buf[:end])) != nil {
 				return
 			}
 		}
 		if err != nil {
 			return
 		}
+		carry = copy(buf, buf[end:total])
 	}
 }
 

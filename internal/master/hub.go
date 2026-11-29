@@ -98,16 +98,16 @@ type AgentConn struct {
 
 // Hub online Agent registry + downlink delivery + terminal/logs fanout + exec rendezvous.
 type Hub struct {
-	mu            sync.RWMutex
-	agents        map[string]*AgentConn
-	termFanout    subFanout
-	logsFanout    subFanout
-	execFanout    subFanout
-	pendMu        sync.Mutex
-	pending       map[string]*pendingReq
-	lastReap      time.Time
-	liveMu   sync.RWMutex
-	live     map[string]json.RawMessage
+	mu         sync.RWMutex
+	agents     map[string]*AgentConn
+	termFanout subFanout
+	logsFanout subFanout
+	execFanout subFanout
+	pendMu     sync.Mutex
+	pending    map[string]*pendingReq
+	lastReap   time.Time
+	liveMu     sync.RWMutex
+	live       map[string]json.RawMessage
 	// cfgMu 保护下发配额（App 装配后写入，并发读）。
 	cfgMu           sync.RWMutex
 	pendingMax      int
@@ -341,7 +341,7 @@ func (h *Hub) sendTrace(serverID, msgType string, payload map[string]any, posix 
 		return "", errPendingFull
 	}
 	trace := uuid.NewString()
-	h.pending[trace] = &pendingReq{serverID: serverID, done: make(chan struct{}), at: time.Now()}
+	h.pending[trace] = &pendingReq{serverID: serverID, msgType: msgType, done: make(chan struct{}), at: time.Now()}
 	h.pendMu.Unlock()
 	// 拷贝调用方 map 后再注入 trace_id，避免调用方复用 map 导致 data race。
 	cp := make(map[string]any, len(payload)+1)
