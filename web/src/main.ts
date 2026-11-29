@@ -54,6 +54,7 @@ const router = createRouter({
         { path: "terminal", component: Terminal },
         { path: "firewall", component: Firewall },
         { path: "realm", component: Realm },
+        { path: "frp", component: Frp },
         { path: "containers", component: Containers },
         { path: "logs", component: Logs },
         { path: "files", component: Files },

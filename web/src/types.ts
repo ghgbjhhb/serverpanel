@@ -5,7 +5,7 @@ export interface LiveMetrics {
   net_rx_bps: number; net_tx_bps: number; net_total_rx: number; net_total_tx: number;
   disk_read_bps?: number; disk_write_bps?: number; disk_total_read?: number; disk_total_write?: number;
   load1: number; load5: number; load15: number;
-  procs: { pid: number; user: string; name: string; cpu: number; mem: number }[];
+  procs: { pid: number; user: string; name: string; cmd?: string; cpu: number; mem: number }[];
   services?: Record<string, string>;
   cert_expiry?: Record<string, number>;
 }
@@ -15,11 +15,19 @@ export interface ProbeSummary {
   loss_percent: number;
 }
 
+// 按模块维度记录的最近一次下发结果，last_apply_by_kind[kind] 对应各功能模块。
+export interface ApplyRecord {
+  status: string;      // "ok" | "fail" | "error"
+  message: string;     // 例如 "firewall ok" / "realm fail: ..."
+  updated_at?: string; // RFC3339
+}
+
 export interface Server {
   id: string; name: string; hostname: string; ipv4: string; ipv6: string;
   os: string; arch: string; agent_version: string; cpu_model: string; cpu_cores: number;
   mem_total: number; boot_time: number; status: string;
   group?: string; tags?: string[]; note?: string; last_apply?: string;
+  last_apply_by_kind?: Record<string, ApplyRecord>;
   traffic_limit_gb?: number; traffic_alert_pct?: number;
   traffic_reset_day?: number;
   traffic_billing_mode?: "rx_tx" | "tx" | "max" | string;
@@ -103,17 +111,43 @@ export interface BackupItem {
 export interface FirewallRule {
   id?: number; protocol: string; port_start: number; port_end: number;
   source: string; action: string; comment?: string; enabled: boolean;
+  priority?: number; // 优先级：数字越小越先匹配；旧规则无该字段，后端按创建序处理
+}
+
+// 主机实时规则（Agent 巡检上报），与 proto.FirewallLiveRule 对齐。
+export interface FirewallLiveRule {
+  number?: number;
+  action: string;      // allow / deny / reject / limit
+  protocol: string;    // tcp / udp / icmp / all
+  port?: string;       // "22" / "8000:8100" / ""（icmp）
+  source?: string;     // "any" / IP / CIDR
+  comment?: string;
+  managed?: boolean;   // 是否由本面板纳管
+  raw?: string;
+}
+
+// 主机防火墙实时巡检快照，与 proto.FirewallInspectResult 对齐。
+export interface FirewallInspectResult {
+  engine: string;      // ufw / firewalld / nftables / iptables / none
+  active: boolean;
+  default_in?: string;
+  default_out?: string;
+  ssh_ports?: number[];
+  rules: FirewallLiveRule[];
+  raw?: string;
+  error?: string;
+  observed_at?: string; // RFC3339
 }
 
 export interface RealmRule {
   id?: number; name: string; listen_addr: string; remote_addr: string;
-  protocol: string; enabled: boolean;
+  protocol: string; enabled: boolean; remark?: string;
 }
 
 export interface FrpProxy {
   id?: number; server_id?: string; name: string; type: string;
   local_host: string; local_port: number; remote_port?: number;
-  subdomain?: string; public_url?: string; status?: string;
+  subdomain?: string; public_url?: string; status?: string; enabled?: boolean;
 }
 
 // FrpProxyDraft 新建草稿：name 由后端自动生成（p-<port>），前端可空。

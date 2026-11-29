@@ -4,6 +4,19 @@ package proto
 
 import "time"
 
+// FirewallRule 是面板下发的单条防火墙规则（Agent 与 Master 共用）。
+// Priority/Comment 为可选字段，零值/空串下不参与序列化，保持向后兼容。
+type FirewallRule struct {
+	Protocol  string `json:"protocol"`
+	PortStart int    `json:"port_start"`
+	PortEnd   int    `json:"port_end"`
+	Source    string `json:"source"`
+	Action    string `json:"action"`
+	Enabled   bool   `json:"enabled"`
+	Priority  int    `json:"priority,omitempty"`
+	Comment   string `json:"comment,omitempty"`
+}
+
 const (
 	ProtocolVersion = 1
 	AgentVersion    = "0.8.7"
@@ -28,6 +41,8 @@ const (
 	MsgFileOpResult = "file_op_result"
 	// MsgWindowsServiceResult is the receipt for an explicit SCM control request.
 	MsgWindowsServiceResult = "windows_service_result"
+	// MsgFirewallStatus 是 CmdFirewallInspect 的回执，携带本机防火墙实时快照。
+	MsgFirewallStatus = "firewall.status"
 )
 
 // Master -> Agent command types.
@@ -58,6 +73,8 @@ const (
 	// 与 CmdExec 同语义（Agent 身份执行，多为 root），区别是 Agent 边跑边按
 	// session 回传 MsgExecChunk，Master 以 SSE 实时转给 HTTP 调用方。
 	CmdExecStream = "exec_stream"
+	// CmdFirewallInspect 请求 Agent 上报本机防火墙实时状态（只读）。
+	CmdFirewallInspect = "firewall.inspect"
 )
 
 // WindowsServiceControlPayload is a confirmed Windows SCM operation.
@@ -272,6 +289,31 @@ type NetworkProbePayload struct {
 // CarrierProbeTargetsPayload updates the ICMP endpoints Agent samples per carrier.
 type CarrierProbeTargetsPayload struct {
 	Targets []CarrierProbeTarget `json:"targets"`
+}
+
+// FirewallLiveRule 是 Agent 从本机防火墙读取的一条实时规则。
+type FirewallLiveRule struct {
+	Number   int    `json:"number,omitempty"`
+	Action   string `json:"action"`           // allow / deny / reject / limit
+	Protocol string `json:"protocol"`         // tcp / udp / icmp / all
+	Port     string `json:"port,omitempty"`   // "22", "8000:8100", ""
+	Source   string `json:"source,omitempty"` // "any", "1.2.3.4", "10.0.0.0/8"
+	Comment  string `json:"comment,omitempty"`
+	Managed  bool   `json:"managed,omitempty"` // 是否由本面板管理
+	Raw      string `json:"raw,omitempty"`
+}
+
+// FirewallInspectResult 是一次防火墙实时巡检的完整快照。
+type FirewallInspectResult struct {
+	Engine     string             `json:"engine"`                // ufw / firewalld / nftables / iptables / none
+	Active     bool               `json:"active"`                // 防火墙是否启用/生效
+	DefaultIn  string             `json:"default_in,omitempty"`  // allow / deny / reject / unknown
+	DefaultOut string             `json:"default_out,omitempty"` // allow / deny / unknown
+	SSHPorts   []int              `json:"ssh_ports,omitempty"`   // 探测到的本机 SSH 监听端口
+	Rules      []FirewallLiveRule `json:"rules"`
+	Raw        string             `json:"raw,omitempty"` // 截断至最多 16KB 的原始输出，供高级查看
+	Error      string             `json:"error,omitempty"`
+	ObservedAt string             `json:"observed_at"` // RFC3339
 }
 
 // DefaultCarrierProbeTargets returns the IPv4 targets for Shanghai published by

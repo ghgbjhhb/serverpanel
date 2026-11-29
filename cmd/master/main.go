@@ -2,12 +2,15 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/example/server-panel/internal/master"
 	"github.com/example/server-panel/internal/modules"
@@ -139,7 +142,25 @@ func main() {
 
 	// Module push channels: DB change -> Agent.
 	firewall.Sender = func(serverID string, rules []firewall.Rule) error {
-		return app.Hub.Send(serverID, proto.CmdApplyFW, map[string]any{"rules": rules})
+		return app.Hub.Send(serverID, proto.CmdApplyFW, map[string]any{"rules": firewall.ToProtoRules(rules)})
+	}
+	firewall.Inspector = func(serverID string) (*proto.FirewallInspectResult, error) {
+		if !app.AgentSupports(serverID, "firewall.inspect.v1") {
+			return nil, firewall.ErrInspectorUnsupported
+		}
+		trace, err := app.Hub.SendTrace(serverID, proto.CmdFirewallInspect, nil)
+		if err != nil {
+			return nil, err
+		}
+		raw, ok := app.Hub.Wait(trace, 15*time.Second)
+		if !ok {
+			return nil, errors.New("firewall inspect timeout")
+		}
+		var result proto.FirewallInspectResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
 	}
 	realm.Sender = func(serverID string, rules []realm.Rule) error {
 		return app.Hub.Send(serverID, proto.CmdApplyRealm, map[string]any{"toml": realm.RenderTOML(rules)})

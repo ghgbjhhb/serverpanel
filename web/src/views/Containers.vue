@@ -26,15 +26,38 @@
   </PageHead>
 
   <div v-show="activeTab === 'list'">
-    <div v-if="dockerProblem !== 'other' && error" class="dockact">
-      <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
-      <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
-      <el-button v-if="installing" @click="showProgress">安装进度</el-button>
-    </div>
-    <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-bottom:12px" />
+    <template v-if="dockerUnsupported">
+      <el-alert
+        title="Windows 节点暂不支持 Docker 管理"
+        type="info"
+        show-icon
+        :closable="false"
+        description="当前选中的是 Windows 节点，容器、镜像、网络与 Compose 管理均不可用。面板不会向其下发必然失败的 Docker 请求，请切换到 Linux 节点后重试。"
+      />
+      <div class="card empty-container-card"><el-empty description="请切换到 Linux 节点管理 Docker 资源" /></div>
+    </template>
 
-    <el-tabs v-model="managerTab" class="manager-tabs" @tab-change="onManagerTabChange">
+    <template v-else>
+      <div v-if="error && dockerProblem !== 'other'" class="docker-guide">
+        <div class="docker-guide-main">
+          <strong>{{ dockerProblem === "missing" ? "未检测到 Docker" : "Docker 守护进程未运行" }}</strong>
+          <p class="muted">
+            {{ dockerProblem === "missing"
+              ? "目标节点未安装 Docker CLI（或 docker 不在 PATH 中）。可一键安装 docker.io 并配置开机自启。"
+              : "已检测到 Docker CLI，但守护进程未启动或当前权限不足。可尝试启动 Docker 服务后重新检测。" }}
+          </p>
+        </div>
+        <div class="dockact">
+          <el-button v-if="dockerProblem === 'missing'" type="primary" :loading="instBusy" @click="installDocker">一键安装 Docker</el-button>
+          <el-button v-if="dockerProblem === 'daemon'" type="primary" :loading="instBusy" @click="startDocker">启动 Docker 服务</el-button>
+          <el-button v-if="installing" @click="showProgress">安装进度</el-button>
+          <el-button :loading="loading" @click="refresh">重新检测</el-button>
+        </div>
+      </div>
+      <el-alert v-for="(w, i) in warnings" :key="i" :title="w" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
+      <el-alert v-if="error && dockerProblem === 'other'" :title="error" type="error" :closable="false" show-icon style="margin-bottom:12px" />
+
+      <el-tabs v-model="managerTab" class="manager-tabs" @tab-change="onManagerTabChange">
       <el-tab-pane label="容器" name="containers">
         <div class="card table-wrap">
           <div class="table-top-bar">
@@ -56,6 +79,10 @@
             <el-button size="small" type="warning" plain :loading="batchBusy" @click="batchControl('stop')">批量停止</el-button>
             <el-button size="small" type="danger" plain :loading="batchBusy" @click="batchControl('delete')">批量删除</el-button>
             <el-button link size="small" @click="selectionRef?.clearSelection()">清空选择</el-button>
+            <span class="batch-force">
+              <el-checkbox v-model="batchForceDelete" size="small">强制删除运行中容器 (-f)</el-checkbox>
+              <span class="muted hint">{{ batchForceDelete ? "运行中的容器会被立即停止并删除" : "默认仅删除已停止容器，运行中的会失败" }}</span>
+            </span>
           </div>
           <el-table ref="selectionRef" v-loading="loading" :data="filteredRows" empty-text="该机器没有容器或尚未采集" stripe @selection-change="onSelectionChange">
             <el-table-column type="selection" width="42" />
@@ -125,12 +152,12 @@
       <el-tab-pane label="镜像" name="images">
         <div class="card table-wrap">
           <div class="table-top-bar">
-            <span class="muted font-13">共 {{ images.length }} 个镜像</span>
+            <span class="muted font-13">共 {{ images.length }} 个镜像<template v-if="imagesFetchedAt"> · {{ imagesFetchedAt }} 刷新</template></span>
             <div class="table-tools">
               <el-input v-model="newImage" size="small" clearable placeholder="镜像名:Tag，如 nginx:alpine" style="width: 260px" />
               <el-button size="small" type="primary" :loading="imageBusy" :disabled="!sid || !newImage.trim()" @click="pullImage">拉取镜像</el-button>
               <el-button size="small" type="danger" plain :loading="imageBusy" :disabled="!sid" @click="pruneImages">清理悬空镜像</el-button>
-              <el-button size="small" :loading="imageBusy" :disabled="!sid" @click="fetchImages">刷新</el-button>
+              <el-button size="small" :loading="imageBusy" :disabled="!sid" @click="fetchImages(true)">刷新</el-button>
             </div>
           </div>
           <el-table v-loading="imageBusy" :data="images" empty-text="暂无镜像" stripe>
@@ -153,10 +180,11 @@
         <div class="split-grid">
           <div class="card table-wrap">
             <div class="table-top-bar">
-              <span class="muted font-13">网络（{{ networks.length }}）</span>
+              <span class="muted font-13">网络（{{ networks.length }}）<template v-if="networksBusy"> · 加载中…</template></span>
               <div class="table-tools">
                 <el-input v-model="newNetwork" size="small" clearable placeholder="新网络名称" style="width: 150px" />
                 <el-button size="small" type="primary" :disabled="!sid || !newNetwork.trim()" @click="createNetwork">新建</el-button>
+                <el-button size="small" :loading="networksBusy" :disabled="!sid" @click="fetchNetworksVolumes(true)">刷新</el-button>
               </div>
             </div>
             <el-table :data="networks" empty-text="暂无网络" stripe size="small">
@@ -171,10 +199,11 @@
           </div>
           <div class="card table-wrap">
             <div class="table-top-bar">
-              <span class="muted font-13">存储卷（{{ volumes.length }}）</span>
+              <span class="muted font-13">存储卷（{{ volumes.length }}）<template v-if="networksBusy"> · 加载中…</template></span>
               <div class="table-tools">
                 <el-input v-model="newVolume" size="small" clearable placeholder="新卷名称" style="width: 150px" />
                 <el-button size="small" type="primary" :disabled="!sid || !newVolume.trim()" @click="createVolume">新建</el-button>
+                <el-button size="small" :loading="networksBusy" :disabled="!sid" @click="fetchNetworksVolumes(true)">刷新</el-button>
               </div>
             </div>
             <el-table :data="volumes" empty-text="暂无存储卷" stripe size="small">
@@ -204,14 +233,29 @@
           </div>
           <div class="card table-wrap">
             <div class="table-top-bar">
-              <span class="muted font-13">运行中的 Compose 项目（{{ composeProjects.length }}）</span>
+              <span class="muted font-13">运行中的 Compose 项目（{{ composeProjects.length }}）<template v-if="composeBusy"> · 执行中…</template></span>
               <el-button size="small" :loading="composeBusy" :disabled="!sid" @click="fetchComposeProjects">刷新</el-button>
             </div>
             <el-table :data="composeProjects" empty-text="暂无 Compose 项目" stripe size="small">
-              <el-table-column prop="Name" label="项目名" min-width="150" />
-              <el-table-column prop="Status" label="状态" min-width="180" show-overflow-tooltip />
-              <el-table-column prop="ConfigFiles" label="配置文件" min-width="200" show-overflow-tooltip />
+              <el-table-column prop="Name" label="项目名" min-width="130" />
+              <el-table-column prop="Status" label="状态" min-width="150" show-overflow-tooltip />
+              <el-table-column prop="ConfigFiles" label="配置文件" min-width="180" show-overflow-tooltip />
+              <el-table-column label="操作" width="240" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="success" size="small" :loading="composeRowBusy === row.Name" @click="composeAction(row, 'up')">up -d</el-button>
+                  <el-button link type="primary" size="small" :loading="composeRowBusy === row.Name" @click="composeAction(row, 'restart')">重启</el-button>
+                  <el-button link size="small" :loading="composeRowBusy === row.Name" @click="composeAction(row, 'pull')">拉取</el-button>
+                  <el-button link type="danger" size="small" :loading="composeRowBusy === row.Name" @click="composeAction(row, 'down')">down</el-button>
+                </template>
+              </el-table-column>
             </el-table>
+            <div v-if="composeResult" class="compose-result" :class="composeResult?.ok ? 'ok' : 'fail'">
+              <div class="compose-result-head">
+                <span>{{ composeResult?.ok ? "执行成功" : "执行失败" }} · {{ composeResult?.label }}</span>
+                <el-button link size="small" @click="composeResult = null">收起</el-button>
+              </div>
+              <pre class="compose-result-body mono">{{ composeResult?.output }}</pre>
+            </div>
           </div>
         </div>
       </el-tab-pane>
@@ -227,18 +271,31 @@
     </el-dialog>
 
     <!-- 容器实时日志 -->
-    <el-dialog v-model="cLogShow" :title="`容器日志 · ${cLogName}`" width="68%" destroy-on-close class="log-dialog">
+    <el-dialog v-model="cLogShow" :title="`容器日志 · ${cLogName}`" width="68%" destroy-on-close class="log-dialog" @closed="stopLogAutoRefresh">
       <div class="log-dialog-toolbar">
-        <span class="muted">最近 {{ logLines }} 行日志</span>
-        <el-select v-model="logLines" size="small" style="width: 100px">
-          <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" />
-        </el-select>
-        <el-button size="small" :loading="cLogLoading" @click="fetchContainerLogs(cLogId)">刷新日志</el-button>
+        <span class="muted">最近 {{ logLines }} 行日志<template v-if="cLogAutoSec"> · 每 {{ cLogAutoSec }}s 自动刷新</template></span>
+        <div class="log-tools">
+          <el-select v-model="logLines" size="small" style="width: 100px" @change="fetchContainerLogs(cLogId)">
+            <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" />
+          </el-select>
+          <el-select v-model="cLogAutoSec" size="small" style="width: 140px" aria-label="日志自动刷新间隔" @change="onLogAutoRefreshChange">
+            <el-option :value="0" label="自动刷新：关闭" />
+            <el-option :value="3" label="自动刷新：3s" />
+            <el-option :value="5" label="自动刷新：5s" />
+          </el-select>
+          <el-input v-model="cLogKeyword" size="small" clearable placeholder="高亮关键词" style="width: 170px" />
+          <el-button size="small" :loading="cLogLoading" @click="fetchContainerLogs(cLogId)">刷新日志</el-button>
+        </div>
       </div>
-      <el-input v-model="cLogText" type="textarea" :rows="18" readonly class="log-textarea mono" />
+      <div class="log-view">
+        <pre v-if="cLogText" class="log-pre mono" v-html="highlightedLog"></pre>
+        <div v-else class="log-empty muted">{{ cLogLoading ? "正在读取日志…" : "（无日志输出）" }}</div>
+      </div>
+      <div v-if="cLogKeyword.trim()" class="log-match muted">匹配到 {{ logMatchCount }} 处关键词</div>
       <template #footer>
         <el-button @click="cLogShow = false">关闭</el-button>
-        <el-button type="primary" @click="copyStr(cLogText)">复制日志</el-button>
+        <el-button :disabled="!cLogText" @click="downloadLog">下载日志</el-button>
+        <el-button type="primary" :disabled="!cLogText" @click="copyStr(cLogText)">复制日志</el-button>
       </template>
     </el-dialog>
 
@@ -302,10 +359,22 @@
       <el-input v-model="shellOutput" type="textarea" :rows="16" readonly class="log-textarea mono" />
       <template #footer><el-button @click="shellShow = false">关闭</el-button></template>
     </el-dialog>
+    </template>
   </div>
 
   <div v-show="activeTab === 'store'">
+    <template v-if="dockerUnsupported">
+      <el-alert
+        title="Windows 节点暂不支持 Docker 管理"
+        type="info"
+        show-icon
+        :closable="false"
+        description="应用商店的部署与管理依赖 Linux 版 Docker，当前 Windows 节点无法使用。请切换到 Linux 节点。"
+      />
+      <div class="card empty-container-card"><el-empty description="请切换到 Linux 节点后再使用应用商店" /></div>
+    </template>
     <DockerStore
+      v-else
       :server-id="sid"
       :containers="rows"
       hide-head
@@ -325,12 +394,12 @@ import ServerPicker from "../components/ServerPicker.vue";
 import DockerStore from "./DockerStore.vue";
 import { useServers } from "../composables/useServers";
 import { createRequestEpoch } from "../utils/requestEpoch";
+import { isWindows } from "../utils/nodePlatform";
 import { DOCKER_INSTALL_SCRIPT, DOCKER_LOG, DOCKER_START_SCRIPT, dockerProblemKind, runExecAndWait, tailInstallLog } from "../utils/installScripts";
 import {
   buildDockerBackgroundJob, composeCommand, containerControlCommand, escapedCommand,
   isValidDockerPath, shellArg, writeComposeFileScript
 } from "../utils/dockerDeploy";
-
 const route = useRoute();
 const router = useRouter();
 const activeTab = ref<"list" | "store">((route.query.tab as string) === "store" ? "store" : "list");
@@ -340,7 +409,16 @@ function onTabChange(tab: string | number | boolean | undefined) {
   if (tab === "store") query.tab = "store"; else delete query.tab;
   router.replace({ query });
 }
-function onServerChange() { refresh(); }
+function onServerChange() {
+  // 切换节点时清理上一节点的资源与弹窗，避免误操作落到错误机器。
+  stopLogAutoRefresh();
+  cLogShow.value = false;
+  images.value = []; imagesFetchedAt.value = "";
+  networks.value = []; volumes.value = [];
+  composeProjects.value = []; composeResult.value = null;
+  selectedRows.value = []; batchForceDelete.value = false;
+  refresh();
+}
 function onStoreServerChange(newSid: string) { sid.value = newSid; refresh(); }
 watch(() => route.query.tab, tab => {
   if (tab === "store" && activeTab.value !== "store") activeTab.value = "store";
@@ -408,6 +486,8 @@ async function showProgress() {
 }
 
 const curServer = computed(() => servers.value.find(s => s.id === sid.value));
+// Windows 节点没有 Docker 管理能力：提前拦截，避免下发必然失败的请求。
+const dockerUnsupported = computed(() => isWindows(curServer.value));
 const cBusy = ref("");
 const cLogShow = ref(false);
 const cLogName = ref("");
@@ -467,6 +547,7 @@ async function deleteContainer(row: Container, force: boolean): Promise<boolean>
 
 async function viewLogs(row: Container) {
   cLogName.value = row.name; cLogId.value = row.name; cLogText.value = ""; cLogShow.value = true;
+  cLogKeyword.value = ""; cLogAutoSec.value = 0; stopLogAutoRefresh();
   await fetchContainerLogs(row.name);
 }
 async function fetchContainerLogs(name: string) {
@@ -478,6 +559,57 @@ async function fetchContainerLogs(name: string) {
     cLogText.value = r.output || "（无日志输出）";
   } catch (e: unknown) { cLogText.value = errMsg(e, "获取日志失败"); }
   finally { cLogLoading.value = false; }
+}
+
+// ---- 日志自动刷新 / 高亮 / 下载 ----
+const cLogAutoSec = ref(0); // 0=关闭，3=3s，5=5s
+const cLogKeyword = ref("");
+let logTimer: number | undefined;
+function stopLogAutoRefresh() {
+  if (logTimer) { window.clearInterval(logTimer); logTimer = undefined; }
+}
+function startLogAutoRefresh() {
+  stopLogAutoRefresh();
+  const sec = cLogAutoSec.value;
+  if (!sec || !cLogShow.value) return;
+  logTimer = window.setInterval(() => {
+    if (!cLogShow.value || !cLogId.value || cLogLoading.value) return;
+    void fetchContainerLogs(cLogId.value);
+  }, sec * 1000);
+}
+function onLogAutoRefreshChange() {
+  if (cLogAutoSec.value) startLogAutoRefresh(); else stopLogAutoRefresh();
+}
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const highlightedLog = computed(() => {
+  const text = cLogText.value;
+  const kw = cLogKeyword.value.trim();
+  if (!kw) return escapeHtml(text);
+  const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  let out = ""; let last = 0; let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    out += escapeHtml(text.slice(last, m.index)) + `<mark class="log-hit">${escapeHtml(m[0])}</mark>`;
+    last = m.index + m[0].length;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  return out + escapeHtml(text.slice(last));
+});
+const logMatchCount = computed(() => {
+  const kw = cLogKeyword.value.trim();
+  if (!kw || !cLogText.value) return 0;
+  const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  return (cLogText.value.match(re) || []).length;
+});
+function downloadLog() {
+  if (!cLogText.value) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const safeName = (cLogName.value || "container").replace(/[^a-zA-Z0-9_.-]/g, "_");
+  const blob = new Blob([cLogText.value], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `${safeName}-${stamp}.log`;
+  document.body.appendChild(a); a.click(); a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ---- Inspect ----
@@ -562,27 +694,46 @@ async function onRowCommand(cmd: string, row: Container) {
 const selectionRef = ref<{ clearSelection(): void } | null>(null);
 const selectedRows = ref<Container[]>([]);
 const batchBusy = ref(false);
-function onSelectionChange(rows: Container[]) { selectedRows.value = rows; }
+const batchForceDelete = ref(false);
+function onSelectionChange(rows: Container[]) {
+  selectedRows.value = rows;
+  // 选择清空后恢复默认（非强制），避免「强制删除」状态被无意带到下一批操作。
+  if (!rows.length) batchForceDelete.value = false;
+}
 async function batchControl(action: "start" | "stop" | "delete") {
   if (!selectedRows.value.length || !sid.value) return;
   const list = [...selectedRows.value];
   const label = { start: "启动", stop: "停止", delete: "删除" }[action];
+  const force = action === "delete" && batchForceDelete.value;
+  const running = action === "delete" ? list.filter(c => c.state === "running").length : 0;
+  const tip = action !== "delete"
+    ? `确认批量${label} ${list.length} 个容器？`
+    : force
+      ? `将以 rm -f 强制删除 ${list.length} 个容器${running ? `（其中 ${running} 个正在运行，会被立即停止）` : ""}，无法恢复，请确认！`
+      : `将删除 ${list.length} 个容器（仅限已停止容器${running ? `，当前有 ${running} 个运行中，会删除失败` : ""}）。如需删除运行中容器，请勾选「强制删除」。`;
   try {
-    await ElMessageBox.confirm(`确认批量${label} ${list.length} 个容器？`, `批量${label}`, { type: action === "delete" ? "error" : "warning", confirmButtonText: `确认${label}`, cancelButtonText: "取消" });
+    await ElMessageBox.confirm(tip, `批量${label}`, { type: action === "delete" ? "error" : "warning", confirmButtonText: force ? "确认强制删除" : `确认${label}`, cancelButtonText: "取消" });
   } catch { return; }
   batchBusy.value = true;
+  const serverId = sid.value;
   let ok = 0;
+  const failures: string[] = [];
   try {
     for (const row of list) {
+      if (sid.value !== serverId) { ElMessage.warning("服务器已切换，已中止批量操作"); break; }
       if (action === "delete") {
-        const r = await runExecAndWait(sid.value!, containerControlCommand("rm -f", row.name));
-        if (r.ok) ok++;
+        const r = await runExecAndWait(serverId, containerControlCommand(force ? "rm -f" : "rm", row.name));
+        if (r.ok) ok++; else failures.push(`${row.name}：${r.output.trim().slice(0, 120) || "失败"}`);
       } else {
-        const r = await runExecAndWait(sid.value!, containerControlCommand(action, row.name));
-        if (r.ok) ok++;
+        const r = await runExecAndWait(serverId, containerControlCommand(action, row.name));
+        if (r.ok) ok++; else failures.push(`${row.name}：${r.output.trim().slice(0, 120) || "失败"}`);
       }
     }
     ElMessage[ok === list.length ? "success" : "warning"](`批量${label}完成：${ok}/${list.length} 个成功`);
+    if (failures.length) {
+      // 失败明细可复制排查：常见原因是运行中容器未强制删除。
+      void ElMessageBox.alert(failures.slice(0, 12).join("\n") + (failures.length > 12 ? `\n… 另有 ${failures.length - 12} 条` : ""), `批量${label}失败明细`, { type: "warning" }).catch(() => {});
+    }
     selectionRef.value?.clearSelection();
     void refresh();
   } finally { batchBusy.value = false; }
@@ -611,7 +762,8 @@ interface ImageRow { Repository: string; Tag: string; ID: string; CreatedSince: 
 const images = ref<ImageRow[]>([]);
 const newImage = ref("");
 const imageBusy = ref(false);
-async function fetchImages() {
+const imagesFetchedAt = ref("");
+async function fetchImages(manual = false) {
   if (!sid.value) return;
   imageBusy.value = true;
   try {
@@ -620,6 +772,8 @@ async function fetchImages() {
     images.value = r.output.split(/\r?\n/).filter(Boolean).map(line => {
       try { return JSON.parse(line) as ImageRow; } catch { return null; }
     }).filter((x): x is ImageRow => !!x);
+    imagesFetchedAt.value = new Date().toLocaleTimeString();
+    if (manual) ElMessage.success(`镜像列表已刷新（${images.value.length} 个）`);
   } catch (e: unknown) { ElMessage.error(errMsg(e, "获取镜像列表失败")); }
   finally { imageBusy.value = false; }
 }
@@ -665,21 +819,26 @@ const volumes = ref<VolumeRow[]>([]);
 const newNetwork = ref("");
 const newVolume = ref("");
 function validResourceName(name: string): boolean { return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(name); }
-async function fetchNetworksVolumes() {
+const networksBusy = ref(false);
+async function fetchNetworksVolumes(manual = false) {
   if (!sid.value) return;
   const serverId = sid.value;
-  const r1 = await runExecAndWait(serverId, 'ids=$(docker network ls -q) || exit; if [ -n "$ids" ]; then docker network inspect $ids; else printf "[]\\n"; fi', 8);
-  const r2 = await runExecAndWait(serverId, "docker volume ls --format '{{json .}}'", 8);
-  if (sid.value !== serverId) return;
-  if (r1.ok) {
-    try {
-      const rows = JSON.parse(r1.output) as (NetworkRow & { IPAM?: { Config?: { Subnet?: string }[] } })[];
-      networks.value = rows.map(row => ({ Name: row.Name, Driver: row.Driver, Scope: row.Scope, Subnet: row.IPAM?.Config?.map(c => c.Subnet).filter(Boolean).join(", ") || "" }));
-    } catch (e) { ElMessage.error(errMsg(e, "读取 Docker 网络失败")); }
-  }
-  if (r2.ok) volumes.value = r2.output.split(/\r?\n/).filter(Boolean).map(line => {
-    try { return JSON.parse(line) as VolumeRow; } catch { return null; }
-  }).filter((x): x is VolumeRow => !!x);
+  networksBusy.value = true;
+  try {
+    const r1 = await runExecAndWait(serverId, 'ids=$(docker network ls -q) || exit; if [ -n "$ids" ]; then docker network inspect $ids; else printf "[]\\n"; fi', 8);
+    const r2 = await runExecAndWait(serverId, "docker volume ls --format '{{json .}}'", 8);
+    if (sid.value !== serverId) return;
+    if (r1.ok) {
+      try {
+        const rows = JSON.parse(r1.output) as (NetworkRow & { IPAM?: { Config?: { Subnet?: string }[] } })[];
+        networks.value = rows.map(row => ({ Name: row.Name, Driver: row.Driver, Scope: row.Scope, Subnet: row.IPAM?.Config?.map(c => c.Subnet).filter(Boolean).join(", ") || "" }));
+      } catch (e) { ElMessage.error(errMsg(e, "读取 Docker 网络失败")); }
+    }
+    if (r2.ok) volumes.value = r2.output.split(/\r?\n/).filter(Boolean).map(line => {
+      try { return JSON.parse(line) as VolumeRow; } catch { return null; }
+    }).filter((x): x is VolumeRow => !!x);
+    if (manual) ElMessage.success(`已刷新：${networks.value.length} 个网络 / ${volumes.value.length} 个存储卷`);
+  } finally { networksBusy.value = false; }
 }
 async function createNetwork() {
   const name = newNetwork.value.trim();
@@ -714,6 +873,9 @@ const composeProjects = ref<ComposeRow[]>([]);
 const composeProject = ref("");
 const composeYaml = ref("");
 const composeBusy = ref(false);
+const composeRowBusy = ref("");
+interface ComposeResult { ok: boolean; label: string; output: string }
+const composeResult = ref<ComposeResult | null>(null);
 async function fetchComposeProjects() {
   if (!sid.value) return;
   composeBusy.value = true;
@@ -728,6 +890,48 @@ async function fetchComposeProjects() {
     }).filter((x): x is ComposeRow => !!x);
   } catch (e: unknown) { ElMessage.error(errMsg(e, "获取 Compose 项目失败")); }
   finally { composeBusy.value = false; }
+}
+
+/** 从 compose ls 的 ConfigFiles 中取出第一个合法绝对路径；多文件时取首个即可定位项目。 */
+function composeFileOf(row: ComposeRow): string | null {
+  const first = (row.ConfigFiles || "").split(",").map(s => s.trim()).filter(Boolean)[0];
+  return first && isValidDockerPath(first) ? first : null;
+}
+
+type ComposeAction = "up" | "restart" | "pull" | "down";
+async function composeAction(row: ComposeRow, action: ComposeAction) {
+  if (!sid.value || composeRowBusy.value) return;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(row.Name)) { ElMessage.error("项目名称不合法，已阻止操作"); return; }
+  const file = composeFileOf(row);
+  if (!file) { ElMessage.error("未找到该项目合法的 docker-compose.yml 路径"); return; }
+  const label = { up: "up -d（启动/更新）", restart: "restart（重启）", pull: "pull（拉取镜像）", down: "down（停止并移除）" }[action];
+  if (action === "down") {
+    try {
+      await ElMessageBox.confirm(
+        `确认对 Compose 项目 “${row.Name}” 执行 down？将停止并移除该项目创建的所有容器与网络（命名卷默认保留），无法自动撤销。`,
+        "停止并移除 Compose 项目",
+        { type: "error", confirmButtonText: "确认 down", cancelButtonText: "取消" }
+      );
+    } catch { return; }
+  }
+  const serverId = sid.value;
+  composeRowBusy.value = row.Name;
+  composeResult.value = null;
+  try {
+    const cmd = action === "up" || action === "down"
+      ? composeCommand(action === "up" ? "up -d" : "down", file)
+      : escapedCommand(["docker", "compose", "-f", file, action]);
+    const r = await runExecAndWait(serverId, cmd, 20);
+    composeResult.value = { ok: r.ok, label: `${row.Name} · ${label}`, output: (r.output || "").trim().slice(-4000) || (r.ok ? "（无输出）" : "命令未返回输出") };
+    if (r.ok) ElMessage.success(`Compose 项目 “${row.Name}” 已执行 ${label}`);
+    else ElMessage.error(errMsg(new Error(r.output), `Compose ${action} 失败`));
+    if (sid.value !== serverId) return;
+    await fetchComposeProjects();
+    void refresh(false);
+  } catch (e: unknown) {
+    composeResult.value = { ok: false, label: `${row.Name} · ${label}`, output: errMsg(e, "执行失败") };
+    ElMessage.error(errMsg(e, `Compose ${action} 失败`));
+  } finally { composeRowBusy.value = ""; }
 }
 async function deployCompose() {
   const project = composeProject.value.trim();
@@ -748,6 +952,9 @@ async function deployCompose() {
 
 const managerTab = ref("containers");
 async function onManagerTabChange(tab: string | number) {
+  // Windows 节点跳转 Tab 时直接提示，不发必败请求。
+  if (dockerUnsupported.value) { ElMessage.info("Windows 节点暂不支持 Docker 管理"); return; }
+  if (!sid.value) return;
   if (tab === "images") await fetchImages();
   if (tab === "networks") await fetchNetworksVolumes();
   if (tab === "compose") await fetchComposeProjects();
@@ -766,7 +973,17 @@ function utc(value?: string): string { return value && !value.startsWith("0001-"
 
 async function refresh(clear = true) {
   const serverId = sid.value;
-  if (!serverId || (loading.value && snapshotServerId === serverId)) return;
+  if (!serverId) return;
+  // Windows 节点不发起 Docker 快照请求，直接给出明确提示。
+  if (isWindows(curServer.value)) {
+    controller?.abort();
+    snapshot.value = null;
+    snapshotServerId = serverId;
+    loading.value = false;
+    error.value = "";
+    return;
+  }
+  if (loading.value && snapshotServerId === serverId) return;
   const request = requestEpoch.issue();
   controller?.abort();
   const active = new AbortController();
@@ -805,11 +1022,25 @@ watch([servers, serversReady], ([list, ready]) => {
 watch(() => route.params.id, newId => {
   if (newId && typeof newId === "string" && newId !== sid.value) { sid.value = newId; void refresh(); }
 });
+// 服务器元数据晚于快照请求到达时，若发现是 Windows 节点则立刻中止并清理，避免留下必败请求的错误。
+watch(curServer, s => {
+  if (!s || !isWindows(s)) return;
+  requestEpoch.invalidate();
+  controller?.abort();
+  snapshot.value = null;
+  error.value = "";
+  loading.value = false;
+  stopLogAutoRefresh();
+  cLogShow.value = false;
+});
 watch(() => managerTab.value, () => {});
 onUnmounted(() => {
   requestEpoch.invalidate(); controller?.abort();
   if (refreshTimer) window.clearInterval(refreshTimer);
+  stopLogAutoRefresh();
 });
+// 日志弹窗关闭（含 v-model 置 false）时立即清理自动刷新定时器。
+watch(cLogShow, show => { if (!show) stopLogAutoRefresh(); });
 </script>
 <style scoped>
 .embedded-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
@@ -817,7 +1048,12 @@ onUnmounted(() => {
 .embedded-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .head-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sub-lead { font-size: 16px; font-weight: 700; color: var(--ink); }
-.dockact { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.dockact { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.docker-guide { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 16px; margin-bottom: 12px; border: 1px solid var(--border); border-left: 3px solid var(--warning, #e6a23c); border-radius: 8px; background: var(--hover); }
+.docker-guide-main strong { display: block; font-size: 14px; margin-bottom: 4px; }
+.docker-guide-main p { margin: 0; font-size: 12px; max-width: 640px; }
+.batch-force { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.batch-force .hint { font-size: 12px; }
 .table-wrap { overflow-x: auto; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }
@@ -839,6 +1075,17 @@ onUnmounted(() => {
 .compose-card h3 { margin: 0 0 12px; font-size: 13px; color: var(--ink-3); font-weight: 600; }
 .log-dialog :deep(.el-dialog__body) { padding: 12px 20px 16px; }
 .log-dialog-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.log-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.log-view { max-height: 52vh; overflow: auto; background: var(--term-bg); border: 1px solid var(--border); border-radius: 6px; }
+.log-pre { margin: 0; padding: 10px 12px; color: var(--term-fg); line-height: 1.6; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+.log-empty { padding: 14px; font-size: 12px; }
+.log-match { margin-top: 6px; font-size: 12px; }
+.log-view :deep(.log-hit), .log-hit { background: #f7b500; color: #1a1a1a; border-radius: 2px; padding: 0 1px; }
+.compose-result { margin-top: 10px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.compose-result.ok { border-left: 3px solid var(--success, #67c23a); }
+.compose-result.fail { border-left: 3px solid var(--danger, #f56c6c); }
+.compose-result-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; background: var(--hover); font-size: 12px; font-weight: 600; }
+.compose-result-body { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; background: var(--term-bg); color: var(--term-fg); white-space: pre-wrap; word-break: break-all; font-size: 12px; }
 .dialog-note { margin: 0 0 10px; }
 .log-textarea :deep(.el-textarea__inner) { background: var(--term-bg); color: var(--term-fg); border-color: var(--border); line-height: 1.6; }
 .inspect-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; max-height: 60vh; overflow: auto; }

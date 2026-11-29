@@ -53,11 +53,33 @@
         <div class="agent-info">
           <div class="ainfo-row"><span>Agent 版本</span><span class="mono">{{ s.agent_version || "—" }}</span></div>
           <div class="ainfo-row"><span>最近下发</span><span class="muted">{{ s.last_apply || "—" }}</span></div>
+          <div v-if="applyEntries.length" class="apply-rows">
+            <div v-for="entry in applyEntries" :key="entry.kind" class="ainfo-row">
+              <span class="apply-kind">{{ entry.kind }}</span>
+              <span class="apply-badge" :class="entry.ok ? 'ok' : 'bad'">{{ entry.ok ? "成功" : "失败" }}</span>
+              <span class="muted apply-msg" :title="entry.message">{{ entry.message }}</span>
+            </div>
+          </div>
         </div>
-        <p v-if="!isWindows(s)" class="muted autoup-tip">自动升级已启用：检测到旧版本时后台自动分批推流更新。</p>
+        <div class="cap-row">
+          <span class="muted cap-label">能力标签</span>
+          <div class="cap-tags">
+            <span v-for="t in capTags" :key="t.label" class="cap-tag" :class="t.ok ? 'on' : 'off'" :title="t.ok ? '已启用' : '未启用（对应功能页签不显示）'">{{ t.label }}</span>
+          </div>
+        </div>
+        <p v-if="!hasCapManifest" class="muted cap-hint">该 Agent 未上报能力清单（capabilities.v1），以上为按平台与版本的推断，仅作参考。</p>
+        <p v-if="!isWindows(s)" class="muted autoup-tip">自动升级{{ autoUpgradeEnabled === null ? "状态未知" : autoUpgradeEnabled ? "已启用" : "未启用" }}：检测到旧版本时后台自动分批推流更新。</p>
+        <div v-if="reapplyResults.length" class="reapply-results">
+          <div v-for="r in reapplyResults" :key="r.module" class="ainfo-row">
+            <span class="apply-kind">{{ r.module }}</span>
+            <span class="apply-badge" :class="r.ok ? 'ok' : 'bad'">{{ r.ok ? "成功" : "失败" }}</span>
+            <span v-if="r.error" class="muted apply-msg" :title="r.error">{{ r.error }}</span>
+          </div>
+        </div>
         <div class="agent-ops">
           <el-button v-if="!isWindows(s)" :disabled="s.status !== 'online' || !!busy" @click="restart">重启 Agent</el-button>
           <el-button v-if="!isWindows(s)" :disabled="s.status !== 'online' || !!busy" @click="upgrade">手动立即升级</el-button>
+          <el-button type="primary" plain :loading="reapplying" :disabled="s.status !== 'online' || !!busy" @click="reapply">重新下发全部配置</el-button>
         </div>
       </div>
 
@@ -73,27 +95,58 @@
           <el-button v-if="!isWindows(s)" type="warning" plain :disabled="s.status !== 'online' || !!busy" @click="rebootHost">重启服务器 (Reboot)</el-button>
           <el-button type="danger" plain @click="remove">从面板移除此机器</el-button>
         </div>
+        <div class="residual-box">
+          <p class="muted" style="margin:0 0 8px">从面板移除后，请在该机器上执行以下命令清理 Agent 残留，否则死 Token 会无限重连：</p>
+          <div class="residual-cmd">
+            <code class="residual-code">{{ uninstallCommand }}</code>
+            <el-button size="small" type="danger" plain @click="copyUninstall">复制命令</el-button>
+          </div>
+          <p class="muted" style="margin:8px 0 0">Windows 节点请以管理员 PowerShell 执行；Linux 命令需 root 权限。</p>
+        </div>
       </div>
     </div>
   </div>
   <div v-else class="card"><el-empty description="加载中…" /></div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, errMsg, type Server } from "../api";
+import { api, copyText, errMsg, type Server } from "../api";
 import TokenManager from "../components/TokenManager.vue";
 import AgentConnection from "../components/AgentConnection.vue";
 import { runExecAndWait } from "../utils/installScripts";
-import { isWindows } from "../utils/nodePlatform";
+import { isWindows, supportsTerminal, supportsFiles, supportsFirewall, supportsRealm, supportsFrp, supportsContainers, supportsLogs, supportsEventLog } from "../utils/nodePlatform";
 const route = useRoute();
 const router = useRouter();
 const s = ref<Server | null>(null);
+const reapplying = ref(false);
+interface ReapplyResult { module: string; ok: boolean; error?: string }
+const reapplyResults = ref<ReapplyResult[]>([]);
+const autoUpgradeEnabled = ref<boolean | null>(null); // null = 未获取到（静默兼容）
+// 操作后局部刷新定时器（3s / 7s），卸载与切机时统一清理。
+const refreshTimers: number[] = [];
+function clearRefreshTimers() {
+  for (const t of refreshTimers) window.clearTimeout(t);
+  refreshTimers.length = 0;
+}
+function scheduleRefresh() {
+  clearRefreshTimers();
+  for (const delay of [3000, 7000]) {
+    refreshTimers.push(window.setTimeout(() => { void load(); }, delay));
+  }
+}
 const ed = ref({ name: "", group: "", note: "", tags: [] as string[] });
 const saving = ref(false);
 const busy = ref("");
 const sid = () => route.params.id as string;
+// 移除节点后的 Agent 残留清理命令：与 install-agent.sh / install-agent-windows.ps1 的落盘路径一一对应。
+const uninstallCommand = computed(() => isWindows(s.value)
+  ? `Stop-Service -Name ServerPanelAgent -Force; (Get-Service -Name ServerPanelAgent).WaitForStatus('Stopped','00:00:30'); sc.exe delete ServerPanelAgent; Remove-Item -LiteralPath "$env:ProgramData\\ServerPanelAgent" -Recurse -Force`
+  : "systemctl disable --now server-panel-agent && rm -f /etc/systemd/system/server-panel-agent.service /usr/local/bin/server-panel-agent && rm -rf /opt/server-panel-agent && systemctl daemon-reload");
+async function copyUninstall() {
+  if (await copyText(uninstallCommand.value)) ElMessage.success("清理命令已复制");
+}
 let edInit = false; // 首载成功才灌入表单，TokenManager 触发的刷新不覆盖手工编辑
 async function load() {
   try {
@@ -133,7 +186,8 @@ async function restart() {
   busy.value = "restart";
   try {
     await api.post(`/servers/${serverId}/restart`);
-    ElMessage.success("已下发");
+    ElMessage.success("已下发，正在等待 Agent 重连…");
+    scheduleRefresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
   finally { busy.value = ""; }
 }
@@ -149,7 +203,8 @@ async function upgrade() {
   busy.value = "upgrade";
   try {
     await api.post(`/servers/${serverId}/upgrade`);
-    ElMessage.success("已下发升级");
+    ElMessage.success("已下发升级，正在等待 Agent 重启…");
+    scheduleRefresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "失败")); }
   finally { busy.value = ""; }
 }
@@ -176,7 +231,7 @@ async function rebootHost() {
       // Report uncertainty, not a fabricated success or a definite failure.
       ElMessage.warning(`未收到重启成功回执，请检查在线状态：${result.output.slice(0, 120)}`);
     }
-    if (sid() === serverId) setTimeout(load, 3000);
+    scheduleRefresh();
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "下发重启指令失败"));
   } finally {
@@ -201,6 +256,61 @@ async function remove() {
   } catch (e: unknown) {
     ElMessage.error(errMsg(e, "删除失败"));
   } finally { busy.value = ""; }
+}
+
+// 按模块维度的下发状态：status 为 fail/error 视为失败，其它视为成功。
+const applyEntries = computed(() => {
+  const byKind = s.value?.last_apply_by_kind;
+  if (!byKind || typeof byKind !== "object") return [];
+  return Object.entries(byKind).map(([kind, rec]) => ({
+    kind,
+    ok: rec?.status === "ok" || !/fail|error/i.test(rec?.status || ""),
+    message: rec?.message || rec?.status || "",
+  }));
+});
+
+// Agent 能力标签：复用侧栏 Tab 的门控函数，管理员可据此理解部分功能页为何不显示。
+const capTags = computed(() => {
+  const sv = s.value;
+  if (!sv) return [];
+  return [
+    { label: "终端", ok: supportsTerminal(sv) },
+    { label: "文件", ok: supportsFiles(sv) },
+    { label: "防火墙", ok: supportsFirewall(sv) },
+    { label: "端口转发", ok: supportsRealm(sv) },
+    { label: "内网穿透", ok: supportsFrp(sv) },
+    { label: "容器", ok: supportsContainers(sv) },
+    { label: "日志", ok: supportsLogs(sv) },
+    ...(isWindows(sv) ? [{ label: "事件日志", ok: supportsEventLog(sv) }] : []),
+  ];
+});
+// 未声明 capabilities.v1 的旧 Agent：能力为推断值，提示仅供参考。
+const hasCapManifest = computed(() => s.value?.capabilities?.["capabilities.v1"] === true);
+async function reapply() {
+  const serverId = sid();
+  if (s.value?.status !== "online") return;
+  try {
+    await ElMessageBox.confirm("重新下发全部已保存配置（防火墙、转发、容器等）？离线节点将无法下发。", "确认重新下发", { type: "warning", confirmButtonText: "重新下发", cancelButtonText: "取消" });
+  } catch { return; }
+  if (sid() !== serverId) {
+    ElMessage.warning("服务器已切换，取消重新下发");
+    return;
+  }
+  reapplying.value = true;
+  try {
+    const { data } = await api.post<{ ok: boolean; results: ReapplyResult[] }>(`/servers/${serverId}/reapply`, { confirm: true });
+    reapplyResults.value = data?.results || [];
+    if (data?.ok === false) {
+      ElMessage.warning("部分配置下发失败，详见模块结果");
+    } else {
+      ElMessage.success("全部配置已重新下发");
+    }
+    scheduleRefresh();
+  } catch (e: unknown) {
+    ElMessage.error(errMsg(e, "重新下发失败（服务器可能离线）"));
+  } finally {
+    reapplying.value = false;
+  }
 }
 
 // 按节点平台展示服务键名；证书监控使用相同的 TLS 探测。
@@ -243,10 +353,26 @@ const certStatuses = computed(() => {
   if (!map) return [];
   return Object.entries(map).map(([domain, days]) => ({ domain, days }));
 });
+// GET /settings 的 auto_upgrade_enabled 为只读展示；undefined 视为未启用不误导，失败则静默保持 null。
+async function loadAutoUpgrade() {
+  try {
+    const { data } = await api.get<{ auto_upgrade_enabled?: boolean }>("/settings");
+    // 旧后端未返回该字段时保持 null（模板显示“状态未知”），避免误报已启用/未启用。
+    autoUpgradeEnabled.value = typeof data?.auto_upgrade_enabled === "boolean" ? data.auto_upgrade_enabled : null;
+  } catch {
+    autoUpgradeEnabled.value = null;
+  }
+}
 onMounted(() => {
   void loadWatchlist();
   void load();
+  void loadAutoUpgrade();
 });
+watch(() => route.params.id, () => {
+  clearRefreshTimers();
+  reapplyResults.value = [];
+});
+onUnmounted(clearRefreshTimers);
 </script>
 <style scoped>
 .manage-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; align-items: start; }
@@ -255,6 +381,23 @@ onMounted(() => {
 .ainfo-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 4px 0; }
 .autoup-tip { margin: 8px 0 14px; font-size: 12px; line-height: 1.6; }
 .agent-ops { display: flex; gap: 10px; flex-wrap: wrap; }
+.apply-rows { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--card-border); }
+.apply-badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; font-weight: 650; }
+.apply-badge.ok { color: var(--ok); background: var(--ok-bg); }
+.apply-badge.bad { color: var(--bad); background: var(--bad-bg); }
+.apply-kind { font-size: 12px; color: var(--ink-2); min-width: 64px; }
+.apply-msg { flex: 1; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.reapply-results { margin: 8px 0; padding: 8px 10px; background: var(--bg); border-radius: 8px; }
+.cap-row { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--card-border); }
+.cap-label { white-space: nowrap; line-height: 22px; }
+.cap-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.cap-tag { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 500; background: var(--hover); color: var(--ink-2); }
+.cap-tag.on { color: var(--ok); background: var(--ok-bg); }
+.cap-tag.off { opacity: 0.45; }
+.cap-hint { margin: 8px 0 0; }
+.residual-box { margin-top: 14px; padding: 12px 14px; background: var(--bg); border-radius: 8px; }
+.residual-cmd { display: flex; align-items: center; gap: 10px; }
+.residual-code { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; word-break: break-all; color: var(--ink-2); background: var(--surface); border: 1px solid var(--card-border); border-radius: 6px; padding: 8px 10px; }
 .danger-card { border-color: rgba(220, 38, 38, 0.2); }
 .danger-card h3 { color: var(--bad); }
 .svc { display:inline-block; margin:0 8px 4px 0; padding:2px 9px; border-radius:99px; font-size:12px; background: var(--hover); }

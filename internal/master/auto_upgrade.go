@@ -122,7 +122,7 @@ func (a *App) maybeAutoUpgrade(c *gin.Context, serverID string, rp proto.Registe
 	if !versionOlderThan(rp.AgentVer, proto.AgentVersion) {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(rp.HostInfo.OS), "linux") {
+	if !strings.EqualFold(strings.TrimSpace(rp.HostInfo.OS), "linux") && !strings.Contains(strings.ToLower(rp.HostInfo.OS), "linux") {
 		return
 	}
 	url, sum, ok := upgradeTarget(publicBase(c), rp.HostInfo.Arch)

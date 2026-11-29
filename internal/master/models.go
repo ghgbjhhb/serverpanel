@@ -23,6 +23,14 @@ type User struct {
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
+// ApplyRecord 分模块下发回执：每个 kind 独立保存状态/消息/更新时间，
+// 避免单列 last_apply 被后到的模块回执互相覆盖。
+type ApplyRecord struct {
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+	UpdatedAt string `json:"updated_at"`
+}
+
 type Server struct {
 	ID              string          `gorm:"primaryKey;size:36" json:"id"`
 	Name            string          `gorm:"size:128" json:"name"`
@@ -42,6 +50,8 @@ type Server struct {
 	Tags            []string        `gorm:"serializer:json;type:text" json:"tags"`
 	Note            string          `gorm:"size:255" json:"note"`
 	LastApply       string          `gorm:"size:255" json:"last_apply"`
+	LastApplyByKindJSON string                 `gorm:"column:last_apply_by_kind;type:text" json:"-"`
+	LastApplyByKind     map[string]ApplyRecord `gorm:"-" json:"last_apply_by_kind,omitempty"`
 	LastMetrics     string          `gorm:"type:text" json:"-"`
 	LastMetricsView json.RawMessage `gorm:"-" json:"last_metrics,omitempty"`
 	// Capabilities 运行时能力标记（不入库）：前端据此选择流式或回退通道。

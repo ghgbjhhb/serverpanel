@@ -272,6 +272,9 @@ func (a *App) processMetricsJob(job metricsJob) {
 	a.evalMetricsAlerts(job.serverID, job.m)
 }
 
+// AgentSupports 报告当前在线 Agent 是否声明了指定能力（供模块钩子注入使用）。
+func (a *App) AgentSupports(serverID, feature string) bool { return a.agentSupports(serverID, feature) }
+
 func memUsageOf(m proto.MetricsPayload) float64 {
 	if m.MemTotal > 0 {
 		return float64(m.MemUsed) / float64(m.MemTotal) * 100
@@ -345,6 +348,7 @@ func (a *App) Router() *gin.Engine {
 	authed.DELETE("/servers/:id", a.handleDeleteServer)
 	authed.POST("/servers/:id/restart", a.handleRestartAgent)
 	authed.POST("/servers/:id/upgrade", a.handleUpgradeAgent)
+	authed.POST("/servers/:id/reapply", a.handleReapplyServerConfig)
 	authed.POST("/servers/:id/service-control", a.handleWindowsServiceControl)
 	authed.GET("/servers/:id/metrics", a.handleQueryMetrics)
 	authed.GET("/status-monitor", a.handleStatusMonitor)
@@ -371,6 +375,14 @@ func (a *App) Router() *gin.Engine {
 	authed.POST("/servers/:id/files/mkdir", a.handleFileMkdir)
 	authed.POST("/servers/:id/files/rename", a.handleFileRename)
 	authed.DELETE("/servers/:id/files", a.handleFileDelete)
+
+	// 原生分块读写/chmod/stat/hash/原子替换（Agent 0.8.2+）：与基础文件接口同级鉴权与审计。
+	authed.GET("/servers/:id/files/chunk", a.handleFileChunkRead)
+	authed.PUT("/servers/:id/files/chunk", a.handleFileChunkWrite)
+	authed.POST("/servers/:id/files/chmod", a.handleFileChmod)
+	authed.POST("/servers/:id/files/stat", a.handleFileStat)
+	authed.POST("/servers/:id/files/hash", a.handleFileHash)
+	authed.POST("/servers/:id/files/replace", a.handleFileReplace)
 
 	// 远程链接（share 临时访问，0.6.0+）：终端页"复制远程链接"创建，
 	// 给 AI 助手一条带有效期/次数的命令执行 URL，不暴露任何系统凭证。
@@ -738,6 +750,8 @@ func auditDetail(c *gin.Context) string {
 		return "windows service " + c.GetString("service_control_detail")
 	case strings.HasSuffix(path, "/upgrade"):
 		return "agent upgrade"
+	case strings.HasSuffix(path, "/reapply"):
+		return "reapply config"
 	case strings.HasSuffix(path, "/restore"):
 		return "db restore"
 	case strings.HasSuffix(path, "/token-reset"):

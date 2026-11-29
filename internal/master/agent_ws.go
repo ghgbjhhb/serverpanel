@@ -220,6 +220,11 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
 				continue
 			}
+			// kind 标准化：大小写/空白不拆分同一模块的回执；空 kind 归到 general。
+			kind := strings.ToLower(strings.TrimSpace(p.Kind))
+			if kind == "" {
+				kind = "general"
+			}
 			msg := p.Kind + " " + p.Status
 			if p.Message != "" {
 				msg += ": " + p.Message
@@ -227,31 +232,43 @@ func (a *App) handleAgentWS(c *gin.Context) {
 			if len(msg) > 250 {
 				msg = msg[:250]
 			}
+			status := p.Status
+			// 幂等特判：已是最新二进制属于就绪态，记录为 ok 并消警。
+			if kind == "upgrade" && strings.Contains(strings.ToLower(p.Message), "already running requested binary") {
+				status = "ok"
+				msg = "upgrade ok (already current)"
+				a.resolveAlertSub(serverID, "apply", "upgrade")
+			}
+			record := ApplyRecord{Status: status, Message: p.Message, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 			if err := retrySQLiteWrite(func() error {
+				var s Server
+				if err := a.DB.Select("last_apply_by_kind").Where("id = ?", serverID).First(&s).Error; err == nil {
+					records := map[string]ApplyRecord{}
+					if s.LastApplyByKindJSON != "" {
+						_ = json.Unmarshal([]byte(s.LastApplyByKindJSON), &records)
+					}
+					records[kind] = record
+					if encoded, err := json.Marshal(records); err == nil {
+						return a.DB.Model(&Server{}).Where("id = ?", serverID).Updates(map[string]any{
+							"last_apply":         msg,
+							"last_apply_by_kind": string(encoded),
+						}).Error
+					}
+				}
 				return a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", msg).Error
 			}); err != nil {
 				logHub("agent apply result: " + err.Error())
 			}
 
 			// 运维故障闭环：升级/防火墙/转发/监控等指令执行失败，必须正式进入告警引擎
-			if strings.EqualFold(p.Status, "fail") || strings.EqualFold(p.Status, "error") {
-				// 容错：如果已是最新二进制，属于幂等就绪状态，不报下发故障并自动消警
-				if p.Kind == "upgrade" && strings.Contains(strings.ToLower(p.Message), "already running requested binary") {
-					a.resolveAlertSub(serverID, "apply", "upgrade")
-					if err := retrySQLiteWrite(func() error {
-						return a.DB.Model(&Server{}).Where("id = ?", serverID).Update("last_apply", "upgrade ok (already current)").Error
-					}); err != nil {
-						logHub("agent apply result: " + err.Error())
-					}
-				} else {
-					alertMsg := fmt.Sprintf("下发失败(%s): %s", p.Kind, p.Message)
-					if len(alertMsg) > 250 {
-						alertMsg = alertMsg[:250]
-					}
-					a.fireAlertSub(serverID, "apply", p.Kind, alertMsg, 0)
+			if strings.EqualFold(status, "fail") || strings.EqualFold(status, "error") {
+				alertMsg := fmt.Sprintf("下发失败(%s): %s", kind, p.Message)
+				if len(alertMsg) > 250 {
+					alertMsg = alertMsg[:250]
 				}
-			} else if strings.EqualFold(p.Status, "ok") {
-				a.resolveAlertSub(serverID, "apply", p.Kind)
+				a.fireAlertSub(serverID, "apply", kind, alertMsg, 0)
+			} else if strings.EqualFold(status, "ok") {
+				a.resolveAlertSub(serverID, "apply", kind)
 			}
 		case proto.MsgExecResult:
 			a.Hub.Resolve(env.TraceID, env.Payload)
@@ -260,6 +277,8 @@ func (a *App) handleAgentWS(c *gin.Context) {
 		case proto.MsgFileOpResult:
 			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgWindowsServiceResult:
+			a.Hub.Resolve(env.TraceID, env.Payload)
+		case proto.MsgFirewallStatus:
 			a.Hub.Resolve(env.TraceID, env.Payload)
 		case proto.MsgTerminal:
 			var p struct {

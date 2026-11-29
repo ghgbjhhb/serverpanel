@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"path/filepath"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -81,25 +81,24 @@ func (a *App) handleExecGet(c *gin.Context) {
 var logServiceAllow = regexp.MustCompile(`^[A-Za-z0-9_.@:-]{1,128}$`)
 
 // logPathAllow 日志文件白名单：仅 /var/log 下的常规日志文件，禁 .. 与管道符。
-// 另要求显式 .log/.txt 后缀，收窄可读面；symlink 逃逸由 Agent 侧 Lstat 兜底（见 RunExecLog）。
+// 不强制 .log/.txt 后缀——/var/log/syslog、messages 是主流来源，对齐流式通道
+// agent_ws.go logsPathAllow 的语义（旧后缀强制是日志页"不完整"的根因之一）；
+// symlink 逃逸由 Agent 侧 Lstat 兜底（见 RunExecLog）。
 func logPathAllow(p string) bool {
 	if p == "" || len(p) > 256 || strings.Contains(p, "..") {
 		return false
 	}
-	if !filepath.IsAbs(p) {
+	if !path.IsAbs(p) {
 		return false
 	}
-	if !strings.HasPrefix(p, "/var/log/") {
+	if !strings.HasPrefix(p, "/var/log/") || p == "/var/log/" {
 		return false
 	}
 	if strings.ContainsAny(p, "|;&$`\"'\\") {
 		return false
 	}
-	base := filepath.Base(p)
-	if !strings.HasSuffix(base, ".log") && !strings.HasSuffix(base, ".txt") {
-		return false
-	}
-	return logServiceAllow.MatchString(base)
+	base := path.Base(p)
+	return base != "" && logServiceAllow.MatchString(base)
 }
 
 // handleLogsPost builds a log-fetch script and dispatches it via exec.
@@ -114,8 +113,11 @@ func (a *App) handleLogsPost(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
 		return
 	}
-	if in.Lines <= 0 || in.Lines > 2000 {
+	// 行数上限 5000（与流式通道一致）；未指定(<=0)默认 200，超限钳位到 5000。
+	if in.Lines <= 0 {
 		in.Lines = 200
+	} else if in.Lines > 5000 {
+		in.Lines = 5000
 	}
 	var script string
 	switch {

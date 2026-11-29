@@ -136,6 +136,127 @@ func TestConfigurationCapabilityBeforeSave(t *testing.T) {
 	}
 }
 
+func TestValidateICMP(t *testing.T) {
+	r := &Rule{Protocol: "icmp", PortStart: 80, PortEnd: 443, Action: "allow", Source: "0.0.0.0/0"}
+	if err := Validate(r); err != nil {
+		t.Fatalf("icmp should pass: %v", err)
+	}
+	if r.PortStart != 0 || r.PortEnd != 0 {
+		t.Fatalf("icmp ports should normalize to 0/0, got %d/%d", r.PortStart, r.PortEnd)
+	}
+	r = &Rule{Protocol: "ICMP", PortStart: 0, PortEnd: 0, Action: "deny", Source: "any"}
+	if err := Validate(r); err == nil {
+		t.Fatal("uppercase ICMP should fail")
+	}
+}
+
+func TestPriorityCommentAndReorder(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "rules.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	m := New(db)
+	oldSender := Sender
+	t.Cleanup(func() { Sender = oldSender })
+	var pushed []Rule
+	Sender = func(_ string, rules []Rule) error { pushed = rules; return nil }
+	prev := modules.CheckServerCapability
+	t.Cleanup(func() { modules.CheckServerCapability = prev })
+	modules.CheckServerCapability = func(string, string) (bool, error) { return true, nil }
+
+	router := gin.New()
+	group := router.Group("/api/v1")
+	m.RegisterRoutes(group)
+
+	// 创建带 priority/comment 的规则
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/servers/s1/firewall/rules", bytes.NewBufferString(`{"protocol":"tcp","port_start":80,"port_end":80,"action":"allow","priority":5,"comment":"web"}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var created Rule
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Priority != 5 || created.Comment != "web" {
+		t.Fatalf("priority/comment lost: %+v", created)
+	}
+	if len(pushed) != 1 || pushed[0].Priority != 5 || pushed[0].Comment != "web" {
+		t.Fatalf("push lost priority/comment: %+v", pushed)
+	}
+
+	for _, tc := range []struct{ port, comment string; priority int }{
+		{"81", "ssh", 0}, {"82", "dns", 0},
+	} {
+		body := fmt.Sprintf(`{"protocol":"tcp","port_start":%s,"port_end":%s,"action":"allow","comment":"%s"}`, tc.port, tc.port, tc.comment)
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest("POST", "/api/v1/servers/s1/firewall/rules", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("create %s: %d %s", tc.port, w.Code, w.Body)
+		}
+	}
+
+	// 列表按 priority asc, id asc
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/servers/s1/firewall/rules", nil)
+	router.ServeHTTP(w, req)
+	var listed struct{ Items []Rule `json:"items"` }
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Items) != 3 {
+		t.Fatalf("expected 3 rules, got %d", len(listed.Items))
+	}
+	// id=1 有 priority=5，排最后
+	if listed.Items[2].ID != created.ID {
+		t.Fatalf("list order wrong: %+v", listed.Items)
+	}
+
+	// reorder：按 [id3, id2, id1] 重排
+	ids := []uint{listed.Items[1].ID, listed.Items[0].ID, created.ID}
+	body, _ := json.Marshal(map[string]any{"ids": ids})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/v1/servers/s1/firewall/reorder", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reorder: %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		OK        bool   `json:"ok"`
+		Pushed    bool   `json:"pushed"`
+		PushError string `json:"push_error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || !resp.Pushed || resp.PushError != "" {
+		t.Fatalf("reorder response: %+v", resp)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/v1/servers/s1/firewall/rules", nil)
+	router.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	for i, wantID := range ids {
+		if listed.Items[i].ID != wantID || listed.Items[i].Priority != i*10 {
+			t.Fatalf("reorder item %d: got id=%d pri=%d, want id=%d pri=%d", i, listed.Items[i].ID, listed.Items[i].Priority, wantID, i*10)
+		}
+	}
+}
+
 func TestValidateSource(t *testing.T) {
 	for _, s := range []string{"", "any", "0.0.0.0/0", "::/0", "1.2.3.4", "10.0.0.0/8", "2001:db8::/32"} {
 		r := &Rule{Protocol: "tcp", PortStart: 80, PortEnd: 80, Action: "allow", Source: s}

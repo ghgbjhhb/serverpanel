@@ -106,3 +106,27 @@ func TestValidateLogsStart(t *testing.T) {
 		t.Fatal("unknown source should fail")
 	}
 }
+
+// logPathAllow 对齐流式白名单：/var/log 下无后缀的系统日志必须放行，
+// 遍历/管道注入/根目录仍拒绝。
+func TestLogPathAllow(t *testing.T) {
+	allowed := []string{
+		"/var/log/syslog", "/var/log/messages", "/var/log/auth.log",
+		"/var/log/kern.log", "/var/log/dpkg.log", "/var/log/nginx/error.log",
+	}
+	for _, p := range allowed {
+		if !logPathAllow(p) {
+			t.Fatalf("%s should be allowed", p)
+		}
+	}
+	denied := []string{
+		"", "/var/log/", "/var/log/../etc/shadow", "/var/log/x|y",
+		"/etc/passwd", "/var/log/x y", strings.Repeat("a", 300),
+		"/var/log/syslog;rm", "/opt/log/app.log",
+	}
+	for _, p := range denied {
+		if logPathAllow(p) {
+			t.Fatalf("%q should be denied", p)
+		}
+	}
+}

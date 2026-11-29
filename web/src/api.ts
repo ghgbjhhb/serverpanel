@@ -124,7 +124,7 @@ api.interceptors.response.use(
 
 export type { LiveMetrics, Server };
 export type {
-  AlertItem, AuditItem, BackupItem, FirewallRule,
+  AlertItem, ApplyRecord, AuditItem, BackupItem, FirewallRule,
   FrpProxy, FrpProxyDraft, MetricRow, RealmRule, SettingsState,
   StatusMonitorBucket, StatusMonitorItem, StatusMonitorReport,
   StatusMonitorNetworkBucket, StatusMonitorNetwork

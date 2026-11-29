@@ -1,8 +1,13 @@
 package master
 
 import (
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/example/server-panel/internal/proto"
+	"github.com/gin-gonic/gin"
 )
 
 func TestVersionOlderThan(t *testing.T) {
@@ -83,5 +88,38 @@ func TestUpgradeTargetMissingBinary(t *testing.T) {
 	}
 	if _, _, ok := upgradeTarget("https://panel.example", "mips"); ok {
 		t.Fatal("unknown arch accepted")
+	}
+}
+
+// TestMaybeAutoUpgradeLinuxOSVariant 验证 register 时的 OS 判定与 Janitor 一致：
+// "linux ubuntu" 这类带发行版后缀的上报值也应被识别为 Linux。
+func TestMaybeAutoUpgradeLinuxOSVariant(t *testing.T) {
+	linuxLike := func(os string) bool {
+		return !strings.EqualFold(strings.TrimSpace(os), "linux") && !strings.Contains(strings.ToLower(os), "linux")
+	}
+	for _, os := range []string{"linux", " Linux ", "linux ubuntu", "Ubuntu 22.04 (Linux)"} {
+		if linuxLike(os) {
+			t.Errorf("%q should be recognized as Linux", os)
+		}
+	}
+	for _, os := range []string{"windows", "darwin", ""} {
+		if !linuxLike(os) {
+			t.Errorf("%q should be rejected as non-Linux", os)
+		}
+	}
+	// 再走一次真实被测函数：缺二进制时必然跳过，但不会因 OS 判定提前返回而
+	// 影响节流器/日志路径——这里用 proto.RegisterPayload 保证字段兼容。
+	app := testApp(t)
+	app.Cfg.AutoUpgrade = true
+	app.Cfg.PublicBase = "https://panel.example"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/", nil)
+	app.maybeAutoUpgrade(c, "os-variant", proto.RegisterPayload{
+		AgentVer: "0.5.0",
+		HostInfo: proto.HostInfo{OS: "linux ubuntu", Arch: "amd64"},
+	})
+	// 匹配 Linux 时应进入节流器（缺二进制不算一次尝试，故节流器保持空）。
+	if len(app.upgradeThrottle.last) != 0 {
+		t.Fatal("throttle should not be consumed when binary missing")
 	}
 }

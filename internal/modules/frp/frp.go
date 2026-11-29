@@ -1,6 +1,7 @@
 package frp
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -31,7 +32,7 @@ type Proxy struct {
 	// CustomDomains 对应 frpc 的 customDomains（http/https 类型必填），逗号分隔多个域名。
 	CustomDomains string `gorm:"size:255" json:"custom_domains"`
 	// Enabled 为指针以支持"未设置即默认启用"，旧库行 NULL 同样按启用处理。
-	Enabled    *bool  `gorm:"default:true" json:"enabled"`
+	Enabled *bool `gorm:"default:true" json:"enabled"`
 }
 
 type Module struct{ db *gorm.DB }
@@ -40,6 +41,28 @@ type Module struct{ db *gorm.DB }
 const displayTokenMask = "<FRPS_TOKEN>"
 
 func boolPtr(v bool) *bool { return &v }
+
+// proxyEnabled 把 nil 视为启用（兼容旧库行/未传 enabled 的客户端）。
+func proxyEnabled(p *Proxy) bool { return p.Enabled == nil || *p.Enabled }
+
+// remotePortConflict 检查同机、同类型、同远程端口且启用的其他记录。
+// 仅 tcp/udp 且 remote_port > 0、规则启用时才有意义；excludeID 用于更新时排除自身。
+func (m *Module) remotePortConflict(serverID, typ string, remotePort int, excludeID uint) bool {
+	if remotePort <= 0 || (typ != "tcp" && typ != "udp") {
+		return false
+	}
+	var count int64
+	q := m.db.Model(&Proxy{}).
+		Where("server_id = ? AND type = ? AND remote_port = ? AND (enabled IS NULL OR enabled = ?)", serverID, typ, remotePort, true)
+	if excludeID != 0 {
+		q = q.Where("id <> ?", excludeID)
+	}
+	if err := q.Count(&count).Error; err != nil {
+		log.Printf("frp: remote_port conflict check failed: %v", err)
+		return false
+	}
+	return count > 0
+}
 
 func New(db *gorm.DB) modules.Module {
 	if err := db.AutoMigrate(&Proxy{}); err != nil {
@@ -70,12 +93,36 @@ func (m *Module) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/frp")
 	g.GET("/proxies", m.list)
 	g.POST("/proxies", m.create)
+	g.POST("/proxies/batch", m.batch)
 	g.PUT("/proxies/:id", m.update)
 	g.DELETE("/proxies/:id", m.remove)
 	g.POST("/proxies/:id/check", m.check)
 	g.POST("/push/:serverID", m.pushOne)
 	g.GET("/toml", m.toml)
 	g.GET("/frpc-install", m.installCmd)
+	g.GET("/status-script/:serverID", m.statusScript)
+	g.POST("/service-action/:serverID", m.serviceAction)
+}
+
+// statusProbeScript 是固定只读探测脚本：serverID 只用于能力门控，绝不拼接进脚本。
+// 每条探测命令都包在 timeout 5 中，避免 Agent 侧命令挂死。
+const statusProbeScript = `#!/bin/sh
+echo "== frpc binary =="
+timeout 5 sh -c 'command -v frpc || echo "frpc not found"'
+timeout 5 frpc --version 2>&1 || echo "frpc version unavailable"
+echo "== service state =="
+timeout 5 systemctl is-active frpc 2>&1 || true
+echo "== main pid =="
+timeout 5 systemctl show -p MainPID --value frpc 2>&1 || true
+echo "== recent logs =="
+timeout 5 journalctl -u frpc -n 20 --no-pager 2>&1 || true
+`
+
+// serviceActionScripts 是服务控制脚本的固定白名单；action 只做键查找，不参与字符串拼接。
+var serviceActionScripts = map[string]string{
+	"start":   "systemctl start frpc",
+	"stop":    "systemctl stop frpc",
+	"restart": "systemctl restart frpc",
 }
 
 // Sender injects Master downlink. toml is full frpc config for one Agent.
@@ -95,6 +142,89 @@ func (m *Module) list(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"items": rows})
+}
+
+// batch 在单个事务中按 server_id + ids 批量启用/禁用/删除隧道，随后只推送一次。
+func (m *Module) batch(c *gin.Context) {
+	var in struct {
+		ServerID string `json:"server_id"`
+		Action   string `json:"action"`
+		IDs      []uint `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	in.ServerID = strings.TrimSpace(in.ServerID)
+	if in.ServerID == "" || len(in.IDs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "server_id and ids required"})
+		return
+	}
+	switch in.Action {
+	case "enable", "disable", "delete":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "action must be enable/disable/delete"})
+		return
+	}
+	if !modules.RequireServerCapability(c, in.ServerID, "frp.linux.v1") {
+		return
+	}
+	var affected int64
+	err := m.db.Transaction(func(tx *gorm.DB) error {
+		q := tx.Where("server_id = ? AND id IN ?", in.ServerID, in.IDs)
+		var r *gorm.DB
+		switch in.Action {
+		case "enable":
+			r = q.Model(&Proxy{}).Update("enabled", true)
+		case "disable":
+			r = q.Model(&Proxy{}).Update("enabled", false)
+		case "delete":
+			r = q.Delete(&Proxy{})
+		}
+		if r.Error != nil {
+			return r.Error
+		}
+		affected = r.RowsAffected
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db fail"})
+		return
+	}
+	pushed, pushErr := m.pushServer(in.ServerID)
+	if pushErr != nil {
+		c.JSON(200, gin.H{"ok": true, "affected": affected, "pushed": false, "push_error": pushErr.Error()})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "affected": affected, "pushed": pushed})
+}
+
+// statusScript 返回固定只读探测脚本；serverID 仅用于能力门控。
+func (m *Module) statusScript(c *gin.Context) {
+	if !modules.RequireServerCapability(c, c.Param("serverID"), "frp.linux.v1") {
+		return
+	}
+	c.JSON(200, gin.H{"script": statusProbeScript})
+}
+
+// serviceAction 按固定白名单返回服务控制脚本，动作不受用户输入拼接影响。
+func (m *Module) serviceAction(c *gin.Context) {
+	if !modules.RequireServerCapability(c, c.Param("serverID"), "frp.linux.v1") {
+		return
+	}
+	var in struct {
+		Action string `json:"action"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad request"})
+		return
+	}
+	script, ok := serviceActionScripts[in.Action]
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "action must be start/stop/restart"})
+		return
+	}
+	c.JSON(200, gin.H{"script": script})
 }
 
 func (m *Module) create(c *gin.Context) {
@@ -129,16 +259,40 @@ func (m *Module) create(c *gin.Context) {
 	if !modules.RequireServerCapability(c, in.ServerID, "frp.linux.v1") {
 		return
 	}
+	if proxyEnabled(&in) && m.remotePortConflict(in.ServerID, in.Type, in.RemotePort, 0) {
+		c.JSON(http.StatusConflict, gin.H{"error": "remote_port already in use on this server"})
+		return
+	}
 	if err := m.db.Create(&in).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
 	}
 	if in.ServerID != "" {
-		if err := m.pushServer(in.ServerID); err != nil {
-			log.Printf("frp: push after create to %s failed: %v", in.ServerID, err)
+		pushed, pushErr := m.pushServer(in.ServerID)
+		if pushErr != nil {
+			writePushFailure(c, in, pushErr)
+			return
 		}
+		result, _ := json.Marshal(in)
+		out := gin.H{"pushed": pushed}
+		_ = json.Unmarshal(result, &out)
+		c.JSON(200, out)
+		return
 	}
 	c.JSON(200, in)
+}
+
+// writePushFailure 推送失败时在响应中附带 pushed=false / push_error，
+// 保留原有成功响应体的全部字段与状态码。
+func writePushFailure(c *gin.Context, body any, err error) {
+	data, marshalErr := json.Marshal(body)
+	out := gin.H{"pushed": false, "push_error": err.Error()}
+	if marshalErr == nil {
+		_ = json.Unmarshal(data, &out)
+		out["pushed"] = false
+		out["push_error"] = err.Error()
+	}
+	c.JSON(200, out)
 }
 
 func (m *Module) update(c *gin.Context) {
@@ -172,14 +326,25 @@ func (m *Module) update(c *gin.Context) {
 	if !modules.RequireServerCapability(c, p.ServerID, "frp.linux.v1") {
 		return
 	}
+	if proxyEnabled(&p) && m.remotePortConflict(p.ServerID, p.Type, p.RemotePort, p.ID) {
+		c.JSON(http.StatusConflict, gin.H{"error": "remote_port already in use on this server"})
+		return
+	}
 	if err := m.db.Save(&p).Error; err != nil {
 		c.JSON(500, gin.H{"error": "db fail"})
 		return
 	}
 	if oldSID != "" {
-		if err := m.pushServer(oldSID); err != nil {
-			log.Printf("frp: push after update to %s failed: %v", oldSID, err)
+		pushed, pushErr := m.pushServer(oldSID)
+		if pushErr != nil {
+			writePushFailure(c, p, pushErr)
+			return
 		}
+		result, _ := json.Marshal(p)
+		out := gin.H{"pushed": pushed}
+		_ = json.Unmarshal(result, &out)
+		c.JSON(200, out)
+		return
 	}
 	c.JSON(200, p)
 }
@@ -195,9 +360,13 @@ func (m *Module) remove(c *gin.Context) {
 	}
 	m.db.Delete(&p)
 	if p.ServerID != "" {
-		if err := m.pushServer(p.ServerID); err != nil {
-			log.Printf("frp: push after delete to %s failed: %v", p.ServerID, err)
+		pushed, pushErr := m.pushServer(p.ServerID)
+		if pushErr != nil {
+			writePushFailure(c, gin.H{"ok": true}, pushErr)
+			return
 		}
+		c.JSON(200, gin.H{"ok": true, "pushed": pushed})
+		return
 	}
 	c.JSON(200, gin.H{"ok": true})
 }
@@ -244,11 +413,12 @@ func (m *Module) pushOne(c *gin.Context) {
 	if !modules.RequireServerCapability(c, sid, "frp.linux.v1") {
 		return
 	}
-	if err := m.pushServer(sid); err != nil {
+	_, err := m.pushServer(sid)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "push failed: " + err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"ok": true})
+	c.JSON(200, gin.H{"ok": true, "pushed": true})
 }
 
 func (m *Module) toml(c *gin.Context) {
@@ -284,9 +454,13 @@ func (m *Module) installCmd(c *gin.Context) {
 	})
 }
 
-func (m *Module) pushServer(serverID string) error {
+// pushServer 下发当前隧道快照，返回 pushed 标记与推送错误。
+// 未配置 frps 地址时仍调用 PushAll（使用默认 127.0.0.1:7000）：写接口必须
+// 真实尝试下发才能把失败通过 pushed/push_error 反馈给前端；空闲重连场景的
+// 跳过逻辑在 PushServer（ServerSyncer 实现）里处理。
+func (m *Module) pushServer(serverID string) (bool, error) {
 	addr, token := settingsAddr()
-	return PushAll(m.db, serverID, addr, token)
+	return true, PushAll(m.db, serverID, addr, token)
 }
 
 func settingsAddr() (addr, token string) {

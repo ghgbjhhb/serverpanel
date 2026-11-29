@@ -68,7 +68,7 @@
         </el-select>
         <el-button size="small" @click="clearTerminal">清屏</el-button>
         <el-button size="small" @click="retry">重连</el-button>
-        <span class="conn-status" :class="{ on: !!activeTab?.connected }"><span class="dot"></span>{{ activeTab?.connected ? '已连接' : '重连中' }}</span>
+        <span class="conn-status" :class="{ on: connState === 'connected', warn: connState === 'reconnecting' }"><span class="dot"></span>{{ connStateText }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
       </div>
     </div>
@@ -78,17 +78,17 @@
       <el-input v-model="findQuery" size="small" clearable placeholder="在当前标签输出缓冲中查找关键字（Ctrl+F）" style="width:320px" @keyup.enter="findNext">
         <template #prefix><Search :size="13" /></template>
       </el-input>
-      <el-button size="small" :disabled="!findQuery" @click="findNext">查找</el-button>
+      <el-button size="small" :disabled="!findQuery" @click="findNext">下一个</el-button>
       <el-button size="small" :disabled="!findQuery" @click="findPrev">上一个</el-button>
-      <span v-if="findQuery" class="find-count muted">{{ findMatches.length }} 处匹配</span>
+      <span v-if="findQuery" class="find-count muted">第 {{ findMatches.length ? findIndex + 1 : 0 }} / {{ findMatches.length }} 处</span>
     </div>
 
     <!-- 连接提示栏 -->
-    <div class="conn-hint" :class="{ 'is-on': !!activeTab?.connected }">
+    <div class="conn-hint" :class="{ 'is-on': connState === 'connected', 'is-err': connState === 'disconnected' }">
       <span class="conn-hint-dot"></span>
-      <span>{{ activeTab?.connected ? '终端已连接，可直接输入命令' : '正在连接 Agent PTY，连接后可直接输入命令' }}</span>
-      <span v-if="!activeTab?.connected" class="conn-hint-note">
-        <el-button link type="primary" size="small" @click="retry">一键重连</el-button>
+      <span>{{ connHintText }}</span>
+      <span v-if="connState !== 'connected'" class="conn-hint-note">
+        <el-button link type="primary" size="small" @click="retry">立即重连</el-button>
       </span>
     </div>
 
@@ -121,8 +121,12 @@
           class="term-instance"
         >
           <div :ref="el => setBoxRef(t.id, el)" :style="{ height: isFullscreen ? 'calc(100vh - 54px)' : '68vh' }" />
-          <div v-if="!t.connected && t.tried" class="reconnect-overlay">
-            <el-button type="primary" size="small" @click="reconnectTab(t.id)">连接已断开 · 一键重连</el-button>
+          <div v-if="t.tried && (t.connState === 'reconnecting' || t.connState === 'disconnected')" class="reconnect-overlay">
+            <div class="reconnect-box">
+              <span v-if="t.connState === 'reconnecting'" class="reconnect-tip">连接已断开，正在自动重连（{{ t.retryCount }}/{{ MAX_RECONNECT }}）…</span>
+              <span v-else class="reconnect-tip">连接已断开</span>
+              <el-button type="primary" size="small" @click="reconnectTab(t.id)">立即重连</el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -315,6 +319,10 @@ defineOptions({ name: "ServerTerminal" });
 
 // Agent 侧 pty.go maxTermSessions = 8：前端标签数与之对齐。
 const MAX_SESSIONS = 8;
+// 自动重连：最多 5 次，指数退避 1.5s / 3s / 6s / 10s / 15s；每次重连都重新换 ticket。
+const MAX_RECONNECT = 5;
+const RECONNECT_DELAYS = [1500, 3000, 6000, 10000, 15000];
+type ConnState = "connecting" | "connected" | "reconnecting" | "disconnected";
 interface TermTab {
   id: string;
   serverId: string;
@@ -331,6 +339,12 @@ interface TermTab {
   pendingInput: string;
   outputBuf: string;
   connected: boolean;
+  connState: ConnState;
+  retryCount: number;
+  retryTimer: number | null;
+  waitTimer: number | null;
+  waitResolve: ((ok: boolean) => void) | null;
+  userClosed: boolean;
   opened: boolean;
   tried: boolean;
   info: Server | null;
@@ -342,7 +356,9 @@ function newTabObj(serverId: string, requestedPath = ""): TermTab {
     serverId, title: "", requestedPath,
     term: null, fit: null, ws: null, dataDisp: null, ro: null, box: null,
     epoch: createRequestEpoch(), connSeq: 0, pendingInput: "", outputBuf: "",
-    connected: false, opened: false, tried: false, info: null, shareCap: false,
+    connected: false, connState: "connecting", retryCount: 0, retryTimer: null,
+    waitTimer: null, waitResolve: null, userClosed: false,
+    opened: false, tried: false, info: null, shareCap: false,
   };
 }
 
@@ -463,6 +479,24 @@ const blockedNote = ref("");
 const isFullscreen = ref(false);
 const findQuery = ref("");
 const findMatches = ref<number[]>([]);
+const findIndex = ref(-1);
+const connState = computed<ConnState>(() => activeTab.value?.connState ?? "disconnected");
+const connStateText = computed(() => {
+  const t = activeTab.value;
+  if (!t) return "未连接";
+  if (t.connState === "connected") return "已连接";
+  if (t.connState === "reconnecting") return `重连中 ${t.retryCount}/${MAX_RECONNECT}`;
+  if (t.connState === "connecting") return "连接中";
+  return "已断开";
+});
+const connHintText = computed(() => {
+  const t = activeTab.value;
+  if (!t) return "请新建或选择终端标签";
+  if (t.connState === "connected") return "终端已连接，可直接输入命令";
+  if (t.connState === "reconnecting") return `连接已断开，正在自动重连（第 ${t.retryCount}/${MAX_RECONNECT} 次）…`;
+  if (t.connState === "connecting") return "正在连接 Agent PTY，连接后可直接输入命令";
+  return "连接已断开，可点击「立即重连」手动恢复";
+});
 
 function tabServerInfo(t: TermTab | null): Server | null { return t?.info || null }
 function setBoxRef(id: string, el: unknown) {
@@ -517,6 +551,9 @@ function switchTab(id: string) {
   const t = tabs.value.find(x => x.id === id);
   if (t) {
     blocked.value = false;
+    findMatches.value = [];
+    findIndex.value = -1;
+    if (findQuery.value.trim()) { refreshFindMatches(); findIndex.value = findMatches.value.length ? 0 : -1; }
     nextTick(() => { sendResize(t); t.term?.focus(); });
   }
 }
@@ -537,7 +574,8 @@ function closeTab(id: string) {
   const i = tabs.value.findIndex(t => t.id === id);
   if (i < 0) return;
   const t = tabs.value[i];
-  closeConn(t);
+  closeConn(t, true);
+  clearWaitTimer(t);
   t.epoch.invalidate();
   try { t.dataDisp?.dispose(); } catch { /* ignore */ }
   t.dataDisp = null;
@@ -552,11 +590,27 @@ function closeTab(id: string) {
     if (nextTab) nextTick(() => { sendResize(nextTab); nextTab.term?.focus(); });
   }
 }
-function closeConn(t: TermTab) {
+function clearRetryTimer(t: TermTab) {
+  if (t.retryTimer !== null) { window.clearTimeout(t.retryTimer); t.retryTimer = null; }
+}
+function clearWaitTimer(t: TermTab) {
+  if (t.waitTimer !== null) { window.clearTimeout(t.waitTimer); t.waitTimer = null; }
+}
+// 关闭/重连时让挂起的 waitOpen 立刻结束，避免 await 永久悬挂。
+function resolveWait(t: TermTab, ok: boolean) {
+  clearWaitTimer(t);
+  const r = t.waitResolve;
+  t.waitResolve = null;
+  if (r) r(ok);
+}
+function closeConn(t: TermTab, userClosed = false) {
+  clearRetryTimer(t);
+  resolveWait(t, false);
   t.connSeq++;
   t.connected = false;
   try { (t.ws as any).__seq = -1; t.ws?.close(); } catch { /* ignore */ }
   t.ws = null;
+  if (userClosed) { t.userClosed = true; t.connState = "disconnected"; }
 }
 
 function retry() {
@@ -570,14 +624,17 @@ function retryTab(t: TermTab) {
   blocked.value = false;
   t.opened = false;
   t.tried = false;
+  t.userClosed = false;
   closeConn(t);
   void openTab(t);
 }
+// 手动「立即重连」：清空退避计数，立刻用新 ticket 重连。
 function reconnectTab(id: string) {
   const t = tabs.value.find(x => x.id === id);
   if (!t) return;
   if (activeTabId.value !== id) switchTab(id);
   t.pendingInput = "";
+  t.userClosed = false;
   connect(t);
 }
 
@@ -622,6 +679,7 @@ async function openTab(t: TermTab) {
         blocked.value = true;
       }
       t.opened = false;
+      t.connState = "disconnected";
       return;
     }
     t.shareCap = !!data.capabilities?.exec_stream;
@@ -632,6 +690,7 @@ async function openTab(t: TermTab) {
       blocked.value = true;
     }
     t.opened = false;
+    t.connState = "disconnected";
     return;
   }
   await nextTick();
@@ -639,19 +698,50 @@ async function openTab(t: TermTab) {
   if (!t.term) attachTerminal(t, t.box);
   connect(t);
 }
-function connect(t: TermTab) {
+function connect(t: TermTab, isRetry = false) {
   if (!t.serverId || !tabs.value.includes(t)) return;
+  clearRetryTimer(t);
   closeConn(t);
+  if (!isRetry) { t.retryCount = 0; t.userClosed = false; }
+  t.connState = isRetry ? "reconnecting" : "connecting";
+  t.connected = false;
+  tabs.value = [...tabs.value];
   const mySeq = t.connSeq;
   const session = `web-${Date.now()}-${mySeq}-${t.id}`;
   void openSocket(t, session, mySeq);
+}
+// 非用户主动断开：指数退避自动重连，每次重连都会重新换取新 ticket。
+function scheduleReconnect(t: TermTab) {
+  if (t.userClosed || !tabs.value.includes(t)) { t.connState = "disconnected"; return; }
+  if (t.retryTimer !== null) return; // 已有待执行的重连，避免叠加
+  if (t.retryCount >= MAX_RECONNECT) {
+    t.connState = "disconnected";
+    tabs.value = [...tabs.value];
+    writeTab(t, "\r\n\x1b[31m── 自动重连已达上限（5/5），已停止重连，请点击「立即重连」手动恢复 ──\x1b[0m\r\n");
+    return;
+  }
+  const attempt = t.retryCount + 1;
+  t.retryCount = attempt;
+  t.connState = "reconnecting";
+  tabs.value = [...tabs.value];
+  const delay = RECONNECT_DELAYS[attempt - 1];
+  writeTab(t, `\x1b[33m── 第 ${attempt}/${MAX_RECONNECT} 次自动重连将在 ${(delay / 1000).toFixed(1)}s 后开始 ──\x1b[0m\r\n`);
+  clearRetryTimer(t);
+  t.retryTimer = window.setTimeout(() => {
+    t.retryTimer = null;
+    if (t.userClosed || !tabs.value.includes(t)) return;
+    connect(t, true);
+  }, delay);
 }
 async function openSocket(t: TermTab, session: string, mySeq: number) {
   let url: string;
   try {
     url = await wsTerminalURL(t.serverId, session);
   } catch {
-    if (mySeq === t.connSeq && t.term) writeTab(t, "\r\n\x1b[31m── 鉴权失败，请点击重连 ──\x1b[0m");
+    if (mySeq === t.connSeq && tabs.value.includes(t) && t.term) {
+      writeTab(t, "\r\n\x1b[31m── 获取终端 ticket 失败，稍后自动重连，也可点击「立即重连」──\x1b[0m\r\n");
+      scheduleReconnect(t);
+    }
     return;
   }
   if (mySeq !== t.connSeq || !tabs.value.includes(t) || !t.term) return;
@@ -665,7 +755,12 @@ async function openSocket(t: TermTab, session: string, mySeq: number) {
   sock.onopen = () => {
     if (t.ws !== sock || (sock as any).__seq !== mySeq) { try { sock.close(); } catch { /* ignore */ } return; }
     t.connected = true;
-    if (activeTab.value === t) { blocked.value = false; tabs.value = [...tabs.value]; }
+    t.connState = "connected";
+    t.retryCount = 0;
+    clearRetryTimer(t);
+    resolveWait(t, true);
+    if (activeTab.value === t) { blocked.value = false; }
+    tabs.value = [...tabs.value];
     sendResize(t);
     if (t.pendingInput) {
       const data = t.pendingInput; t.pendingInput = "";
@@ -684,7 +779,11 @@ async function openSocket(t: TermTab, session: string, mySeq: number) {
     t.ws = null;
     t.connected = false;
     tabs.value = [...tabs.value];
-    writeTab(t, "\r\n\x1b[33m── 连接已断开，点击标签上的重连按钮恢复 ──\x1b[0m");
+    if (t.userClosed || !tabs.value.includes(t)) { t.connState = "disconnected"; return; }
+    if (t.retryCount === 0) {
+      writeTab(t, "\r\n\x1b[33m── 与服务器的连接已断开（远端关闭 / 网络异常）。正在尝试自动重连，5 次失败后请点击「立即重连」手动恢复 ──\x1b[0m\r\n");
+    }
+    scheduleReconnect(t);
   };
   writeTab(t, "connecting to agent PTY ...\r\n");
 }
@@ -730,10 +829,11 @@ function waitOpen(ms: number, t: TermTab, mySeq: number): Promise<boolean> {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const tick = () => {
+      clearWaitTimer(t);
       if (!tabs.value.includes(t) || mySeq !== t.connSeq) resolve(false);
       else if (t.ws?.readyState === WebSocket.OPEN && t.connected) resolve(true);
       else if (Date.now() - t0 > ms) resolve(false);
-      else window.setTimeout(tick, 200);
+      else t.waitTimer = window.setTimeout(tick, 200);
     };
     tick();
   });
@@ -745,6 +845,7 @@ function clearTerminal() {
   t.term.clear();
   t.outputBuf = "";
   findMatches.value = [];
+  findIndex.value = -1;
   if (t.ws?.readyState === WebSocket.OPEN) t.ws.send(JSON.stringify({ op: "input", data: "\x0c" }));
 }
 function toggleFullscreen() {
@@ -778,35 +879,64 @@ function detachWindowListeners() {
 }
 
 // ==================== 输出缓冲关键字查找 ====================
-function refreshFindMatches() {
-  const t = activeTab.value;
-  const q = findQuery.value;
-  if (!t || !q) { findMatches.value = []; return; }
-  const hay = t.outputBuf.toLowerCase();
+// 匹配集合为终端缓冲区中的绝对行号；游标 findIndex 记录当前命中位置。
+function collectMatches(t: TermTab, q: string): number[] {
+  const term = t.term;
+  if (!term || !q) return [];
+  const buf = term.buffer.active;
   const needle = q.toLowerCase();
-  const found: number[] = [];
-  let idx = hay.indexOf(needle);
-  while (idx !== -1 && found.length < 500) { found.push(idx); idx = hay.indexOf(needle, idx + needle.length); }
-  findMatches.value = found;
+  const out: number[] = [];
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (!line) continue;
+    if (line.translateToString(true).toLowerCase().includes(needle)) {
+      out.push(i);
+      if (out.length >= 1000) break;
+    }
+  }
+  return out;
+}
+function refreshFindMatches(): number[] {
+  const t = activeTab.value;
+  const q = findQuery.value.trim();
+  if (!t || !q) { findMatches.value = []; findIndex.value = -1; return []; }
+  const m = collectMatches(t, q);
+  findMatches.value = m;
+  if (!m.length) findIndex.value = -1;
+  else if (findIndex.value >= m.length) findIndex.value = m.length - 1;
+  return m;
+}
+function jumpToMatch(index: number) {
+  const t = activeTab.value;
+  const m = findMatches.value;
+  if (!t?.term || !m.length) return;
+  const i = ((index % m.length) + m.length) % m.length;
+  findIndex.value = i;
+  const line = m[i];
+  try { t.term.scrollToLine(line); } catch { /* ignore */ }
+  const needle = findQuery.value.trim().toLowerCase();
+  const row = t.term.buffer.active.getLine(line);
+  if (row && needle) {
+    const col = row.translateToString(true).toLowerCase().indexOf(needle);
+    if (col >= 0) { try { t.term.select(col, line, needle.length); } catch { /* ignore */ } }
+  }
 }
 function findNext() {
-  refreshFindMatches();
-  if (!findMatches.value.length) { ElMessage.info("未找到匹配"); return; }
-  const t = activeTab.value;
-  if (!t) return;
-  const pos = findMatches.value[0];
-  const text = t.outputBuf.slice(Math.max(0, pos - 120), pos + 300).replace(/\r/g, "");
-  ElMessage({ message: text, type: "info", duration: 6000, showClose: true });
+  const m = refreshFindMatches();
+  if (!m.length) { findIndex.value = -1; ElMessage.info("未找到匹配"); return; }
+  jumpToMatch(findIndex.value < 0 ? 0 : findIndex.value + 1);
 }
 function findPrev() {
-  refreshFindMatches();
-  if (!findMatches.value.length) { ElMessage.info("未找到匹配"); return; }
-  const t = activeTab.value;
-  if (!t) return;
-  const pos = findMatches.value[findMatches.value.length - 1];
-  const text = t.outputBuf.slice(Math.max(0, pos - 120), pos + 300).replace(/\r/g, "");
-  ElMessage({ message: text, type: "info", duration: 6000, showClose: true });
+  const m = refreshFindMatches();
+  if (!m.length) { findIndex.value = -1; ElMessage.info("未找到匹配"); return; }
+  jumpToMatch(findIndex.value < 0 ? m.length - 1 : findIndex.value - 1);
 }
+watch(findQuery, (q) => {
+  if (!q.trim()) { findMatches.value = []; findIndex.value = -1; return; }
+  refreshFindMatches();
+  findIndex.value = findMatches.value.length ? 0 : -1;
+  if (findMatches.value.length) jumpToMatch(0);
+});
 
 const QUICK_COMMANDS = [
   { label: "htop", cmd: "htop" },
@@ -1053,11 +1183,23 @@ watch(serverList, (list) => {
     localStorage.setItem("last_term_server", first.id);
   }
 });
-// 路由/下拉服务器变化不改变已有标签的服务器：新目标用新标签打开，旧标签完全保活。
+// 全局视图下切换下拉目标只影响「新建标签」的默认服务器，旧标签完全保活。
 watch(currentServerId, (newId, oldId) => {
   if (newId === oldId || !newId) return;
-  if (!tabs.value.length && isGlobalView.value) void openDefault();
+  if (!isGlobalView.value) return; // 单机路由由 route.params.id 的 watch 负责切机
+  if (!tabs.value.length) void openDefault();
   else ElMessage.info("目标服务器已切换，点击「＋ 新建标签」可在新服务器上开会话");
+});
+// 单机路由 /servers/:id/terminal：params.id 变化时立即切到新机器，绝不停留在旧画面。
+watch(() => route.params.id as string | undefined, (newId, oldId) => {
+  if (!newId || newId === oldId || isGlobalView.value) return;
+  const existing = tabs.value.find(t => t.serverId === newId);
+  if (existing) { switchTab(existing.id); return; }
+  if (tabs.value.length >= MAX_SESSIONS) {
+    ElMessage.warning(`最多同时保持 ${MAX_SESSIONS} 个终端会话，请先关闭一个标签再切换到新服务器`);
+    return;
+  }
+  newTab(newId, String(route.query.path || ""));
 });
 onMounted(() => {
   attachWindowListeners();
@@ -1065,10 +1207,8 @@ onMounted(() => {
 });
 onActivated(() => {
   attachWindowListeners();
-  for (const t of tabs.value) {
-    if (t.opened && t.term && !t.connected) connect(t);
-    else sendResize(t);
-  }
+  // 自动重连由各标签自己的退避定时器负责，这里只做尺寸修复，避免重复换票。
+  for (const t of tabs.value) sendResize(t);
   activeTab.value?.term?.focus();
 });
 onDeactivated(() => {
@@ -1099,6 +1239,8 @@ onUnmounted(() => {
 .tab-count { font-size: 11px; margin-left: auto; }
 .term-instance { position: relative; }
 .reconnect-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); z-index: 3; }
+.reconnect-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 18px; border-radius: 10px; background: rgba(10,14,22,.82); border: 1px solid var(--border); }
+.reconnect-tip { color: #f5d99a; font-size: 12px; }
 .tlayout { display: flex; gap: 14px; align-items: stretch; }
 .sharebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .sharebar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1110,6 +1252,8 @@ onUnmounted(() => {
 .conn-status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
 .conn-status.on { color: var(--ok); }
 .conn-status.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok-bg); }
+.conn-status.warn { color: var(--warn); }
+.conn-status.warn .dot { background: var(--warn); }
 /* 连接提示栏：语义变量，暗色下与终端外壳一致 */
 .conn-hint {
   display: flex;
@@ -1126,6 +1270,7 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 .conn-hint.is-on { border-color: var(--card-border); background: var(--ok-bg); color: var(--ok); }
+.conn-hint.is-err { border-color: var(--bad-bg); background: var(--bad-bg); color: var(--bad); }
 .conn-hint-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 .conn-hint-note { margin-left: auto; font-size: 11px; }
 .share-dialog :deep(.el-dialog__body) { padding-top: 8px; }

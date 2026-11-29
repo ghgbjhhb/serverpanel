@@ -413,6 +413,14 @@ func (a *App) handlePatchServer(c *gin.Context) {
 }
 
 func (a *App) fillLive(s *Server, full bool) {
+	// 分模块下发回执：旧行 last_apply_by_kind 为空时映射留 nil（omitempty），
+	// 前端可回退到 last_apply；JSON 损坏时忽略，不影响主流程。
+	if s.LastApplyByKindJSON != "" {
+		var records map[string]ApplyRecord
+		if json.Unmarshal([]byte(s.LastApplyByKindJSON), &records) == nil && len(records) > 0 {
+			s.LastApplyByKind = records
+		}
+	}
 	if ac, ok := a.Hub.Get(s.ID); ok {
 		s.Status = "online"
 		t := ac.LastSeen()

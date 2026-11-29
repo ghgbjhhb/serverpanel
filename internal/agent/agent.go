@@ -349,6 +349,16 @@ func (a *Agent) readLoop(w *wsConn, dead chan struct{}) {
 			var p proto.FileOpPayload
 			_ = json.Unmarshal(env.Payload, &p)
 			go HandleFileOp(w, a.cfg.ServerID, env.TraceID, p)
+		case proto.CmdFirewallInspect:
+			// 实时巡检较耗时（多子进程），异步执行避免阻塞读循环。
+			go func(traceID string) {
+				res := InspectFirewall()
+				b, _ := json.Marshal(proto.Envelope{
+					Version: "1", Type: proto.MsgFirewallStatus, ServerID: a.cfg.ServerID,
+					TraceID: traceID, Payload: res,
+				})
+				_ = w.write(websocket.TextMessage, b)
+			}(env.TraceID)
 		}
 	}
 }

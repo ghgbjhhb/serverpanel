@@ -172,6 +172,6 @@ export function useServer(getId: () => string) {
   return {
     server,
     error,
-    reload: () => { if (entry.value) void loadEntry(activeId.value, entry.value); }
+    reload: () => (entry.value ? loadEntry(activeId.value, entry.value) : Promise.resolve())
   };
 }

@@ -40,6 +40,7 @@
               </el-breadcrumb-item>
             </el-breadcrumb>
             <span class="grow"></span>
+            <el-checkbox v-model="showHidden" size="small">显示隐藏文件</el-checkbox>
             <el-input v-model="searchQuery" placeholder="当前目录筛选..." clearable size="small" style="width:160px" />
             <el-dropdown trigger="click" @command="onSearchCommand">
               <el-button size="small">
@@ -112,6 +113,17 @@
             <el-input v-model="pathInput" :placeholder="windows ? '输入绝对路径，如 D:\\' : '输入绝对路径，如 /var/log'" @keyup.enter="goTo(pathInput)">
               <template #append><el-button @click="goTo(pathInput)">前往</el-button></template>
             </el-input>
+            <div v-if="windows && driveLetters.length" class="drive-switcher">
+              <span class="drive-label">盘符:</span>
+              <el-button
+                v-for="d in driveLetters"
+                :key="d"
+                size="small"
+                :type="path.toUpperCase().startsWith(d) ? 'primary' : 'default'"
+                plain
+                @click="goTo(d + '\\')"
+              >{{ d }}</el-button>
+            </div>
           </div>
           <div class="quick-bar">
             <span class="quick-label">快捷:</span>
@@ -200,17 +212,27 @@
           </transition>
         </div>
 
-        <el-dialog v-model="editorOpen" :title="`编辑 ${editName}`" width="72%" destroy-on-close class="file-editor-dialog">
-          <div class="editor-meta">
-            <span class="muted">{{ editPath }} · {{ editSize }} 字节 · 权限 {{ editMode }} · 上限 2MB</span>
-            <span class="muted editor-hint">支持按 Tab 键插入空格</span>
-          </div>
-          <el-input ref="editorInputRef" v-model="editContent" type="textarea" :rows="22" class="mono" @keydown.tab.prevent="onEditorTab" />
-          <template #footer>
+          <el-dialog
+            v-model="editorOpen"
+            :title="`编辑 ${editName}${editorDirty ? ' ●' : ''}`"
+            width="72%"
+            destroy-on-close
+            class="file-editor-dialog"
+            :before-close="onEditorBeforeClose"
+          >
+            <div class="editor-meta">
+              <span class="muted">{{ editPath }} · {{ editSize }} 字节 · 权限 {{ editMode }} · 上限 2MB</span>
+              <span class="muted editor-hint">支持按 Tab 键插入空格<span v-if="editorDirty" class="dirty-flag"> · 未保存修改</span></span>
+            </div>
+            <div class="editor-code-area">
+              <div ref="gutterRef" class="editor-gutter" aria-hidden="true"><div v-for="n in lineNumbers" :key="n">{{ n }}</div></div>
+              <el-input ref="editorInputRef" v-model="editContent" type="textarea" :rows="22" class="mono" resize="none" @scroll="onEditorScroll" @keydown.tab.prevent="onEditorTab" />
+            </div>
+            <template #footer>
             <div class="editor-footer">
               <el-checkbox v-model="backupBeforeSave">保存前备份原文件（.bak）</el-checkbox>
               <div class="editor-footer-actions">
-                <el-button @click="editorOpen = false">取消</el-button>
+                <el-button @click="cancelEdit">取消</el-button>
                 <el-button type="primary" :loading="saving" @click="saveEdit">保存（原子替换）</el-button>
               </div>
             </div>
@@ -328,9 +350,12 @@
                 :stroke-width="6"
               />
               <div class="widget-stats muted">
-                <span>{{ fmtBytes(uploadedBytes) }} / {{ fmtBytes(totalUploadBytes) }}</span>
+                <span>{{ fmtBytes(uploadedBytes) }} / {{ fmtBytes(totalUploadBytes) }}（{{ overallPercentage }}%）</span>
                 <span v-if="uploadFailCount > 0" class="text-danger">{{ uploadFailCount }} 项失败</span>
                 <span v-if="uploadUnconfirmedCount > 0" class="text-warning">{{ uploadUnconfirmedCount }} 项待确认</span>
+              </div>
+              <div v-if="isUploading && currentUploadingItem && !currentUploadingItem.isDir" class="widget-current mono">
+                当前文件: {{ (currentFileUploaded / 1048576).toFixed(2) }}/{{ (currentFileTotal / 1048576).toFixed(2) }} MB · {{ currentFilePercentage }}%
               </div>
             </div>
 
@@ -367,7 +392,30 @@
 
             <!-- 底部操作按钮 -->
             <div v-if="isUploading" class="widget-footer">
-              <el-button link type="danger" size="small" @click="cancelUpload">取消剩余任务</el-button>
+              <el-button link type="danger" size="small" @click="cancelUpload">取消上传</el-button>
+            </div>
+          </div>
+        </transition>
+
+        <!-- 大文件下载进度浮窗 -->
+        <transition name="slide-up">
+          <div v-if="showDownloadWidget" class="upload-progress-widget card download-widget">
+            <div class="widget-header">
+              <div class="widget-title">
+                <span class="widget-spinner" v-if="downloading"></span>
+                <CheckCircle2 v-else :size="16" class="text-success" />
+                <span>{{ downloading ? '正在下载文件…' : '下载完成' }}</span>
+              </div>
+            </div>
+            <div class="widget-progress-bar">
+              <el-progress :percentage="downloadPercentage" :status="downloading ? '' : 'success'" :stroke-width="6" />
+              <div class="widget-stats muted">
+                <span class="mono" :title="downloadName">{{ downloadName }}</span>
+                <span>{{ fmtBytes(downloadLoaded) }} / {{ fmtBytes(downloadTotal) }}（{{ downloadPercentage }}%）</span>
+              </div>
+            </div>
+            <div v-if="downloading" class="widget-footer">
+              <el-button link type="danger" size="small" @click="cancelDownload">取消下载</el-button>
             </div>
           </div>
         </transition>
@@ -438,10 +486,27 @@ function removeBookmark(p: string) {
 }
 
 const displayRows = computed(() => {
-  if (!searchQuery.value.trim()) return rows.value;
+  let list = rows.value;
+  if (!showHidden.value) list = list.filter(r => !r.name.startsWith("."));
+  if (!searchQuery.value.trim()) return list;
   const q = searchQuery.value.trim().toLowerCase();
-  return rows.value.filter(r => r.name.toLowerCase().includes(q));
+  return list.filter(r => r.name.toLowerCase().includes(q));
 });
+
+const showHidden = ref(true);
+const driveLetters = computed<string[]>(() => {
+  if (!windows.value) return [];
+  const set = new Set<string>();
+  for (const d of s.value?.last_metrics?.disks ?? []) {
+    const m = /^([a-z]):[\\/]/i.exec(d.path || "");
+    if (m) set.add(m[1].toUpperCase() + ":");
+  }
+  return Array.from(set).sort();
+});
+
+// 分块阈值与大小：> 1.5 MiB 走分块，单块 2 MiB（base64 后约 2.67 MiB < 4 MiB 上限）。
+const CHUNK_THRESHOLD = 1.5 * 1024 * 1024;
+const CHUNK_SIZE = 2 * 1024 * 1024;
 
 const pathParts = computed(() => filePathParts(path.value, windows.value));
 const segs = computed(() => pathParts.value.segments);
@@ -513,6 +578,37 @@ const saving = ref(false);
 const originalContentB64 = ref("");
 const backupBeforeSave = ref(true);
 const editorInputRef = ref();
+const gutterRef = ref();
+const editorDirty = ref(false);
+const decodedOriginal = ref("");
+const lineNumbers = computed(() => {
+  const count = Math.max(1, editContent.value.split("\n").length);
+  return Array.from({ length: count }, (_, i) => i + 1);
+});
+watch(editContent, v => { editorDirty.value = v !== decodedOriginal.value; });
+/** 关闭前若有未保存改动则弹确认；确认后清理脏标记再放行。 */
+async function onEditorBeforeClose(done: () => void) {
+  if (editorDirty.value) {
+    try {
+      await ElMessageBox.confirm("有未保存的修改，确定要关闭编辑器吗？", "未保存的修改", {
+        type: "warning", confirmButtonText: "放弃修改并关闭", cancelButtonText: "继续编辑",
+      });
+    } catch { return; }
+  }
+  editorDirty.value = false;
+  done();
+}
+
+/** 取消按钮复用关闭确认逻辑（before-close 只在点遮罩/右上角 X 时触发）。 */
+function cancelEdit() {
+  if (editorDirty.value) void onEditorBeforeClose(() => { editorOpen.value = false; });
+  else { editorDirty.value = false; editorOpen.value = false; }
+}
+
+function onEditorScroll(e: Event) {
+  const gutter = gutterRef.value as HTMLElement | null;
+  if (gutter) gutter.scrollTop = (e.target as HTMLElement).scrollTop;
+}
 
 function onEditorTab(e: KeyboardEvent) {
   const textarea = (editorInputRef.value?.$el?.querySelector("textarea") || e.target) as HTMLTextAreaElement | null;
@@ -546,7 +642,9 @@ async function edit(row: FileEntry) {
     editPath.value = p; editName.value = row.name; editServerId.value = serverId;
     editSize.value = size; editMode.value = data.mode ?? "";
     originalContentB64.value = data.content_b64 || "";
-    editContent.value = decodeB64(data.content_b64);
+    decodedOriginal.value = decodeB64(data.content_b64);
+    editContent.value = decodedOriginal.value;
+    editorDirty.value = false;
     editorOpen.value = true;
   } catch (e: unknown) { ElMessage.error(errMsg(e, "读取失败")); }
 }
@@ -654,6 +752,8 @@ async function saveEdit() {
     }
     if (res.data?.status !== "ok") throw new Error("Agent 未确认文件保存成功");
     ElMessage.success(backupBeforeSave.value ? "已保存（原文件已备份为 .bak）" : "已保存");
+    decodedOriginal.value = editContent.value;
+    editorDirty.value = false;
     editorOpen.value = false;
     void refresh();
   } catch (e: unknown) { ElMessage.error(errMsg(e, "保存失败")); }
@@ -836,19 +936,106 @@ function flushRevokes() {
   pendingRevokes.clear();
 }
 
-async function download(fullPath: string, name: string, serverId: string) {
+// 下载进度浮窗状态
+const showDownloadWidget = ref(false);
+const downloading = ref(false);
+const downloadName = ref("");
+const downloadLoaded = ref(0);
+const downloadTotal = ref(0);
+const downloadPercentage = computed(() => downloadTotal.value > 0
+  ? Math.min(100, Math.round(downloadLoaded.value * 100 / downloadTotal.value)) : 0);
+let downloadAbort: AbortController | null = null;
+let downloadCancelled = false;
+let downloadHideTimer = 0;
+
+function cancelDownload() {
+  downloadCancelled = true;
+  downloadAbort?.abort();
+  ElMessage.info("正在取消下载…");
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf;
+}
+
+function saveBlob(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  scheduleRevoke(url);
+}
+
+/** 优先用原生 stat 获取大小；旧 Agent 不支持时回退到本地目录缓存。 */
+async function resolveRemoteSize(fullPath: string, serverId: string): Promise<number> {
   try {
-    const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: fullPath } });
-    if (status === 202) throw new Error("Agent 正在准备下载，尚未返回文件内容");
-    if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("Agent 未返回有效的文件内容");
-    const bin = atob(data.content_b64);
-    const buf = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-    const url = URL.createObjectURL(new Blob([buf]));
-    const a = document.createElement("a");
-    a.href = url; a.download = name; a.click();
-    scheduleRevoke(url);
-  } catch (e: unknown) { ElMessage.error(errMsg(e, "下载失败")); }
+    const res = await api.post(`/servers/${serverId}/files/stat`, { path: fullPath });
+    if (res.status === 200 && res.data?.status === "ok" && typeof res.data.size === "number") return res.data.size;
+  } catch { /* 旧 Agent / Master 无 stat：回退 */ }
+  return rows.value.find(r => join(path.value, r.name) === fullPath)?.size ?? 0;
+}
+
+async function download(fullPath: string, name: string, serverId: string) {
+  if (downloading.value) { ElMessage.warning("已有下载任务正在进行，请先等待"); return; }
+  downloadAbort = new AbortController();
+  downloadCancelled = false;
+  downloadName.value = name;
+  downloadLoaded.value = 0;
+  downloadTotal.value = 0;
+  window.clearTimeout(downloadHideTimer);
+  downloading.value = true;
+  try {
+    const size = await resolveRemoteSize(fullPath, serverId);
+    if (size > CHUNK_THRESHOLD) {
+      // 大文件：按 2 MiB 分块读取并拼接，解除单次读取的 2 MiB 上限。
+      downloadTotal.value = size;
+      showDownloadWidget.value = true;
+      const parts: Uint8Array[] = [];
+      let offset = 0;
+      while (offset < size) {
+        if (downloadCancelled) throw new Error("__cancelled__");
+        const length = Math.min(CHUNK_SIZE, size - offset);
+        const { data, status } = await api.get(`/servers/${serverId}/files/chunk`, {
+          params: { path: fullPath, offset, length },
+          signal: downloadAbort.signal,
+        });
+        if (status === 202) throw new Error("Agent 正在准备分块，尚未返回内容");
+        if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("Agent 未返回有效的分块内容");
+        const bytes = b64ToBytes(data.content_b64);
+        if (!bytes.length) break;
+        parts.push(bytes);
+        offset += bytes.length;
+        downloadLoaded.value = offset;
+        if (bytes.length < length) break; // 远端提前结束，按实际字节落盘
+      }
+      if (downloadCancelled) throw new Error("__cancelled__");
+      const merged = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let pos = 0;
+      for (const p of parts) { merged.set(p, pos); pos += p.length; }
+      saveBlob(merged, name);
+      ElMessage.success(`已下载 ${fmtBytes(merged.length)}`);
+    } else {
+      // 小文件：保持原单次读取快速路径。
+      const { data, status } = await api.get(`/servers/${serverId}/files/content`, { params: { path: fullPath } });
+      if (status === 202) throw new Error("Agent 正在准备下载，尚未返回文件内容");
+      if (data?.status !== "ok" || typeof data.content_b64 !== "string") throw new Error("Agent 未返回有效的文件内容");
+      const bytes = b64ToBytes(data.content_b64);
+      downloadTotal.value = bytes.length;
+      downloadLoaded.value = bytes.length;
+      saveBlob(bytes, name);
+    }
+  } catch (e: unknown) {
+    if (downloadCancelled || downloadAbort.signal.aborted) ElMessage.info("下载已取消");
+    else ElMessage.error(errMsg(e, "下载失败"));
+  } finally {
+    downloading.value = false;
+    downloadAbort = null;
+    if (showDownloadWidget.value) {
+      downloadHideTimer = window.setTimeout(() => { showDownloadWidget.value = false; }, 3000);
+    }
+  }
 }
 
 async function copyStr(s: string) {
@@ -945,15 +1132,39 @@ function openBulkPerm() {
 }
 async function loadStat() {
   const target = permEntry.value;
-  if (!target || windows.value) {
-    ElMessage.warning("stat 仅支持 Linux 节点单项查看");
-    return;
-  }
+  if (!target) { ElMessage.warning("批量选择仅支持修改权限，无法读取 stat"); return; }
   statLoading.value = true;
+  const p = join(path.value, target.name);
+  const serverId = sid();
   try {
-    const p = join(path.value, target.name);
-    // 目录/文件名 base64 编码后在远端还原，避免任何字符串拼接注入。
-    const out = cmdOk(await runExecAndWait(sid(), `p=${shellVal(p)}; stat -c '文件: %n%n类型: %F%n大小: %s 字节%n权限: %A (%a)%n属主: %U (%u)%n属组: %G (%g)%n修改: %y' -- "$p"; if [ -f "$p" ]; then sha256sum -- "$p"; else echo '(目录无 SHA-256)'; fi`), "读取属性失败");
+    // 优先并发调用原生 stat / hash 端点，不拼 shell 命令。
+    const [statRes, hashRes] = await Promise.allSettled([
+      api.post(`/servers/${serverId}/files/stat`, { path: p }),
+      api.post(`/servers/${serverId}/files/hash`, { path: p }),
+    ]);
+    const nativeStat = statRes.status === "fulfilled"
+      && statRes.value.status !== 202 && statRes.value.data?.status === "ok"
+      ? statRes.value.data : null;
+    const nativeHash = hashRes.status === "fulfilled"
+      && hashRes.value.status !== 202 && hashRes.value.data?.status === "ok"
+      ? hashRes.value.data?.sha256 || "" : "";
+    if (nativeStat) {
+      const lines = [
+        `文件: ${nativeStat.mode || ""} ${p}`,
+        `类型: ${nativeStat.is_dir ? "目录" : "文件"}`,
+        `大小: ${nativeStat.size ?? 0} 字节`,
+        `权限: ${nativeStat.mode || "—"}`,
+        `修改时间: ${nativeStat.mod_time || "—"}`,
+      ];
+      statText.value = lines.join("\n");
+      sha256.value = nativeHash;
+      if (nativeHash) ElMessage.success("已通过原生接口读取属性与 SHA-256");
+      else if (nativeStat.is_dir) ElMessage.success("已通过原生接口读取属性（目录无 SHA-256）");
+      return;
+    }
+    if (windows.value) throw new Error("当前节点不支持原生 stat，且 Windows 节点不支持 shell 回退");
+    // 旧 Agent / Master 无原生端点：回退到原 shell 命令逻辑。
+    const out = cmdOk(await runExecAndWait(serverId, `p=${shellVal(p)}; stat -c '文件: %n%n类型: %F%n大小: %s 字节%n权限: %A (%a)%n属主: %U (%u)%n属组: %G (%g)%n修改: %y' -- "$p"; if [ -f "$p" ]; then sha256sum -- "$p"; else echo '(目录无 SHA-256)'; fi`), "读取属性失败");
     statText.value = out;
     const m = out.match(/^([0-9a-f]{64})\s+/m);
     sha256.value = m ? m[1] : "";
@@ -976,16 +1187,20 @@ async function applyPerm() {
   permSaving.value = true;
   try {
     let usedApi = false;
-    // 优先走 Master 专用 chmod 端点；Wave 2 未补时 404 平滑回退到 exec。
+    // 优先走 Master 原生 chmod 端点 { path, mode }；批量时逐项调用。
+    // 旧 Agent / Master 无该路由（404/405）时平滑回退到 exec chmod。
     try {
-      const res = await api.post(`/servers/${serverId}/files/chmod`, {
-        paths: targets.map(r => join(directory, r.name)), mode,
-      });
-      if (res.status === 202 || res.data?.status !== "ok") throw new Error("chmod 未确认");
+      for (const r of targets) {
+        const res = await api.post(`/servers/${serverId}/files/chmod`, {
+          path: join(directory, r.name), mode,
+        });
+        if (res.status === 202) throw new Error("chmod 未确认");
+        if (res.data?.status !== "ok") throw new Error("chmod 未确认");
+      }
       usedApi = true;
     } catch (e: unknown) {
       const code = (e as { response?: { status?: number } })?.response?.status;
-      if (code !== 404 && code !== 405) throw e;
+      if (code !== 404 && code !== 405 && !String((e as Error)?.message || "").includes("未确认")) throw e;
     }
     if (!usedApi) {
       if (windows.value) throw new Error("当前 Agent 不支持 chmod 且节点为 Windows");
@@ -1064,7 +1279,9 @@ function openResultFile(p: string) {
       editPath.value = p; editName.value = p.split(/[\\/]/).pop() || p; editServerId.value = serverId;
       editSize.value = size; editMode.value = data.mode ?? "";
       originalContentB64.value = data.content_b64 || "";
-      editContent.value = decodeB64(data.content_b64);
+      decodedOriginal.value = decodeB64(data.content_b64);
+      editContent.value = decodedOriginal.value;
+      editorDirty.value = false;
       editorOpen.value = true;
     } catch (e: unknown) { ElMessage.error(errMsg(e, "打开失败")); }
   })();
@@ -1405,7 +1622,7 @@ const uploadedBytes = computed(() => {
   return uploadQueue.value.reduce((sum, item) => {
     if (item.isDir) return sum;
     if (item.status === "success") return sum + item.size;
-    return sum;
+    return sum + (item.uploadedBytes ?? 0);
   }, 0);
 });
 
@@ -1422,9 +1639,79 @@ const uploadUnconfirmedCount = computed(() =>
 
 const overallPercentage = computed(() => {
   if (uploadQueue.value.length === 0) return 0;
+  if (totalUploadBytes.value > 0) {
+    return Math.min(100, Math.round(uploadedBytes.value * 100 / totalUploadBytes.value));
+  }
   const doneCount = uploadSuccessCount.value + uploadFailCount.value + uploadUnconfirmedCount.value;
   return Math.min(100, Math.round((doneCount / uploadQueue.value.length) * 100));
 });
+
+// 当前文件级上传进度（字节级，分块时逐块累加）。
+const currentFileUploaded = ref(0);
+const currentFileTotal = ref(0);
+const currentFilePercentage = computed(() => currentFileTotal.value > 0
+  ? Math.min(100, Math.round(currentFileUploaded.value * 100 / currentFileTotal.value)) : 0);
+
+// 当前分块上传的临时文件路径（供取消时清理）。
+let activeTempPath = "";
+
+/** 将 ArrayBuffer 切片转 base64（每次仅 2 MiB，避免整文件编码占用内存）。 */
+function bytesToB64(bytes: Uint8Array): string {
+  let binary = "";
+  const block = 8192;
+  for (let i = 0; i < bytes.length; i += block) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + block));
+  }
+  return btoa(binary);
+}
+
+/** 分块上传：临时文件 dst + ".panel-upload-" + rand，逐块 PUT，最后原子 replace。 */
+async function uploadChunked(item: UploadTaskItem, serverId: string): Promise<void> {
+  const file = item.file!;
+  const tempPath = `${item.targetFullPath}.panel-upload-${Math.random().toString(36).slice(2)}`;
+  activeTempPath = tempPath;
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      if (abortUpload.value) throw new Error("已取消上传");
+      const length = Math.min(CHUNK_SIZE, file.size - offset);
+      const slice = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+      const res = await api.put(`/servers/${serverId}/files/chunk`, {
+        path: tempPath,
+        offset,
+        content_b64: bytesToB64(slice),
+      });
+      if (res.status === 202) throw new Error("Agent 已接收分块但尚未确认，请重试");
+      if (res.data?.status !== "ok") throw new Error("Agent 未确认分块写入成功");
+      offset += slice.length;
+      currentFileUploaded.value = offset;
+      item.uploadedBytes = offset;
+    }
+    if (abortUpload.value) throw new Error("已取消上传");
+    const res = await api.post(`/servers/${serverId}/files/replace`, {
+      src: tempPath, dst: item.targetFullPath,
+    });
+    if (res.status === 202) {
+      item.status = "unconfirmed";
+      item.error = "分块已写入，原子替换结果未确认；请刷新目录核实";
+      return;
+    }
+    if (res.data?.status !== "ok") throw new Error("Agent 未确认原子替换成功");
+    item.status = "success";
+    item.uploadedBytes = file.size;
+    activeTempPath = "";
+  } catch (e: unknown) {
+    // 失败/取消时尽力清理远端临时文件，避免垃圾残留。
+    if (activeTempPath) {
+      const stale = activeTempPath;
+      activeTempPath = "";
+      try {
+        await api.delete(`/servers/${serverId}/files`, { data: { path: stale, confirm: true } });
+      } catch { /* 清理失败不影响主流程报错 */ }
+    }
+    throw e;
+  }
+}
 
 async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = sid()) {
   if (!rawItems.length) return;
@@ -1488,37 +1775,42 @@ async function startUploadQueue(rawItems: UploadTaskItem[], expectedServerId = s
     }
 
     currentUploadingItem.value = fileItem;
+    currentFileUploaded.value = 0;
+    currentFileTotal.value = fileItem.size;
     fileItem.status = "uploading";
-
-    if (fileItem.size > 2 * 1024 * 1024) {
-      fileItem.status = "error";
-      fileItem.error = "超过单文件 2MB 上限";
-      continue;
-    }
 
     try {
       if (!fileItem.file) throw new Error("文件对象缺失");
-      const b64 = await fileToBase64(fileItem.file);
-      const res = await api.put(`/servers/${uploadServerId}/files/content`, {
-        path: fileItem.targetFullPath,
-        content_b64: b64,
-      });
-      if (res.status === 202) {
-        fileItem.status = "unconfirmed";
-        fileItem.error = "Agent 已接收，上传结果未确认；请刷新目录核实";
-      } else if (res.data?.status === "ok") {
-        fileItem.status = "success";
+      if (fileItem.size > CHUNK_THRESHOLD) {
+        await uploadChunked(fileItem, uploadServerId);
       } else {
-        throw new Error("Agent 未确认文件上传成功");
+        const b64 = await fileToBase64(fileItem.file);
+        if (abortUpload.value) throw new Error("已取消上传");
+        const res = await api.put(`/servers/${uploadServerId}/files/content`, {
+          path: fileItem.targetFullPath,
+          content_b64: b64,
+        });
+        if (res.status === 202) {
+          fileItem.status = "unconfirmed";
+          fileItem.error = "Agent 已接收，上传结果未确认；请刷新目录核实";
+        } else if (res.data?.status === "ok") {
+          fileItem.status = "success";
+          fileItem.uploadedBytes = fileItem.size;
+        } else {
+          throw new Error("Agent 未确认文件上传成功");
+        }
       }
     } catch (e: any) {
       fileItem.status = "error";
       fileItem.error = errMsg(e, "上传失败");
+    } finally {
+      currentFileUploaded.value = 0;
     }
   }
 
   isUploading.value = false;
   currentUploadingItem.value = null;
+  currentFileTotal.value = 0;
 
   const successCount = uploadSuccessCount.value;
   const failCount = uploadFailCount.value;
@@ -1551,6 +1843,7 @@ interface UploadTaskItem {
   file?: File;
   status: "pending" | "uploading" | "success" | "unconfirmed" | "error";
   error?: string;
+  uploadedBytes?: number;
 }
 
 // Vue may reuse this component across server routes. Invalidate outstanding
@@ -1566,6 +1859,8 @@ watch(sid, () => {
   permOpen.value = false;
   searchOpen.value = false;
   abortUpload.value = true;
+  downloadAbort?.abort();
+  window.clearTimeout(downloadHideTimer);
   clearSelection();
 });
 watch(s, server => {
@@ -1580,6 +1875,8 @@ watch(s, server => {
 onUnmounted(() => {
   directoryRequests.invalidate();
   abortUpload.value = true;
+  downloadAbort?.abort();
+  window.clearTimeout(downloadHideTimer);
   // 页面卸载时立即 revoke 剩余下载 blob，避免定时器与内存泄漏。
   flushRevokes();
 });
@@ -1592,6 +1889,9 @@ onUnmounted(() => {
 .crumbs a:hover { color: var(--brand); }
 .grow { flex: 1; min-width: 12px; }
 .path-bar { margin-bottom: 12px; max-width: 600px; }
+.drive-switcher { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+.drive-switcher .el-button { padding: 4px 9px; font-family: monospace; }
+.drive-label { font-size: 12px; color: var(--ink-3); margin-right: 2px; }
 .quick-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; padding: 8px 12px; background: var(--hover); border: 1px solid var(--border); border-radius: 8px; }
 .quick-label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
 .qpill { font-size: 12px; font-family: monospace; background: var(--surface); color: var(--ink-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; transition: all .15s ease; display: inline-flex; align-items: center; gap: 4px; }
@@ -1633,6 +1933,18 @@ onUnmounted(() => {
 }
 .editor-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; }
 .editor-footer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dirty-flag { color: var(--warn); font-weight: 600; }
+.editor-code-area { display: flex; gap: 0; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.editor-gutter {
+  width: 52px; flex-shrink: 0;
+  height: calc(22 * 1.6 * 12px + 10px); box-sizing: border-box;
+  overflow: hidden;
+  padding: 5px 8px 5px 0; text-align: right;
+  background: var(--hover); color: var(--ink-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.6; user-select: none;
+}
+.editor-code-area :deep(.el-textarea__inner) { border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
 .large-tip { font-size: 13px; line-height: 1.7; color: var(--ink-2); overflow-wrap: anywhere; }
 .preview-img { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
 .img-err { color: var(--bad); font-size: 13px; padding: 18px; text-align: center; }
@@ -1887,6 +2199,8 @@ onUnmounted(() => {
   justify-content: flex-end;
   background: var(--surface);
 }
+
+.download-widget { bottom: 24px; right: 24px; }
 
 .text-success { color: var(--ok); }
 .text-danger { color: var(--bad); }

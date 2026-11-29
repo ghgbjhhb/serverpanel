@@ -1,6 +1,7 @@
 package master
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -150,9 +151,12 @@ func (a *App) janitorOnce() {
 		a.resolveAlert("cluster", "avalanche_offline")
 	}
 
-	// 运维指令下发故障同步：如果机器最后一次下发状态为 fail/error，触发告警闭环
+	// 运维指令下发故障同步：旧行按 last_apply 前缀判定；新行按
+	// last_apply_by_kind 逐模块判定，避免单列被后到的 ok 回执覆盖后
+	// 漏报，也避免 last_apply 残留的 fail 文本对已恢复模块误报。
 	var failedServers []Server
-	a.DB.Select("id", "last_apply").Where("last_apply LIKE ? OR last_apply LIKE ?", "fail%", "error%").Find(&failedServers)
+	a.DB.Select("id", "last_apply").Where(`(last_apply LIKE ? OR last_apply LIKE ?)
+		AND (last_apply_by_kind IS NULL OR last_apply_by_kind = '')`, "fail%", "error%").Find(&failedServers)
 	for _, s := range failedServers {
 		low := strings.ToLower(s.LastApply)
 		if strings.Contains(low, "already running requested binary") {
@@ -173,5 +177,31 @@ func (a *App) janitorOnce() {
 			alertMsg = alertMsg[:250]
 		}
 		a.fireAlertSub(s.ID, "apply", sub, alertMsg, 0)
+	}
+	var byKindServers []Server
+	a.DB.Select("id", "last_apply_by_kind").Where("last_apply_by_kind IS NOT NULL AND last_apply_by_kind != ''").Find(&byKindServers)
+	for _, s := range byKindServers {
+		var records map[string]ApplyRecord
+		if json.Unmarshal([]byte(s.LastApplyByKindJSON), &records) != nil {
+			continue
+		}
+		for kind, rec := range records {
+			if strings.EqualFold(rec.Status, "ok") {
+				a.resolveAlertSub(s.ID, "apply", kind)
+				continue
+			}
+			if !strings.EqualFold(rec.Status, "fail") && !strings.EqualFold(rec.Status, "error") {
+				continue
+			}
+			if strings.Contains(strings.ToLower(rec.Message), "already running requested binary") {
+				a.resolveAlertSub(s.ID, "apply", kind)
+				continue
+			}
+			alertMsg := fmt.Sprintf("下发失败(%s): %s", kind, rec.Message)
+			if len(alertMsg) > 250 {
+				alertMsg = alertMsg[:250]
+			}
+			a.fireAlertSub(s.ID, "apply", kind, alertMsg, 0)
+		}
 	}
 }

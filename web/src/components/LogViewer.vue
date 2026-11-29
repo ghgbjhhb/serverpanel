@@ -22,15 +22,39 @@
       <el-select v-model="linesN" size="small" class="w110" @change="onParamChange">
         <el-option v-for="n in [200, 500, 1000, 2000, 5000]" :key="n" :label="windows ? `最近 ${n} 条事件` : `尾 ${n} 行`" :value="n" />
       </el-select>
+      <el-button size="small" :disabled="!canStart || status === 'connecting'" @click="refresh">刷新</el-button>
+      <el-select v-if="windows" v-model="autoRefresh" size="small" class="w110" aria-label="自动刷新间隔">
+        <el-option label="自动刷新：关" :value="0" />
+        <el-option label="自动刷新：30s" :value="30" />
+        <el-option label="自动刷新：60s" :value="60" />
+      </el-select>
       <el-tooltip :content="windows ? '事件日志仅支持快照，不支持实时跟随' : streamMode ? '开启后持续跟随新日志（最长 10 分钟）' : '旧版 Agent 不支持实时跟随'" placement="top">
         <span><el-switch :model-value="!windows && follow" size="small" active-text="实时" :disabled="windows || !streamMode" @change="setFollow" /></span>
       </el-tooltip>
-      <el-select v-if="!windows" v-model="levelFilter" size="small" class="w110">
-        <el-option label="全部级别" value="all" />
-        <el-option label="警告+" value="warn" />
-        <el-option label="仅错误" value="err" />
+      <el-radio-group v-if="windows" v-model="xmlView" size="small" aria-label="事件展示方式">
+        <el-radio-button label="table">表格</el-radio-button>
+        <el-radio-button label="xml">原始 XML</el-radio-button>
+      </el-radio-group>
+      <el-select v-model="levelFilter" size="small" class="w110" aria-label="级别过滤">
+        <template v-if="windows">
+          <el-option label="全部级别" value="all" />
+          <el-option label="严重" value="sev" />
+          <el-option label="错误" value="err" />
+          <el-option label="警告" value="warn" />
+          <el-option label="信息" value="info" />
+          <el-option label="详细" value="verbose" />
+        </template>
+        <template v-else>
+          <el-option label="全部级别" value="all" />
+          <el-option label="警告+" value="warn" />
+          <el-option label="仅错误" value="err" />
+        </template>
       </el-select>
-      <el-input v-if="!windows" v-model="keyword" size="small" clearable placeholder="关键词过滤/高亮" class="w180" />
+      <el-input v-model="keyword" size="small" clearable placeholder="关键词过滤/高亮" class="w180" />
+      <el-tooltip content="按正则表达式匹配；语法无效时自动回退字面匹配" placement="top">
+        <el-checkbox v-model="regexMode" size="small">正则</el-checkbox>
+      </el-tooltip>
+      <span v-if="regexError" class="kw-err">{{ regexError }}</span>
       <span class="grow"></span>
       <el-button size="small" type="primary" :disabled="!canStart || status === 'connecting' || status === 'streaming'"
         :loading="status === 'connecting'" @click="start">开始</el-button>
@@ -41,13 +65,43 @@
 
     <div ref="viewport" class="viewport mono" @scroll="onScroll">
       <template v-if="windows">
-        <pre v-if="eventXml" class="event-xml">{{ eventXml }}</pre>
-        <div v-else class="empty muted">{{ status === 'idle' ? '选择事件通道后点击「开始」获取 XML 快照。' : '（暂无事件快照）' }}</div>
+        <template v-if="eventXml">
+          <template v-if="xmlView === 'table' && eventParseOk">
+            <div v-if="viewEvents.length" class="evtable">
+              <div class="evhead" aria-hidden="true">
+                <span class="evc-caret"></span>
+                <span class="evc-time">时间</span>
+                <span class="evc-lvl">级别</span>
+                <span class="evc-id">EventID</span>
+                <span class="evc-src">来源</span>
+                <span class="evc-msg">内容</span>
+              </div>
+              <template v-for="ev in viewEvents" :key="ev.idx">
+                <div class="evrow" role="button" tabindex="0" @click="toggleExpand(ev.idx)" @keydown.enter.prevent="toggleExpand(ev.idx)">
+                  <span class="evc-caret">{{ expanded.has(ev.idx) ? "▾" : "▸" }}</span>
+                  <span class="evc-time">{{ ev.time || "—" }}</span>
+                  <span class="evc-lvl"><span class="evlvl" :class="ev.levelCls">{{ ev.levelText }}</span></span>
+                  <span class="evc-id">{{ ev.eventId || "—" }}</span>
+                  <span class="evc-src" :title="ev.provider">{{ ev.provider || "—" }}</span>
+                  <span class="evc-msg" :title="ev.summary" v-html="ev.summaryHtml"></span>
+                </div>
+                <pre v-if="expanded.has(ev.idx)" class="evfull" @click.stop>{{ ev.xml }}</pre>
+              </template>
+            </div>
+            <div v-else class="empty muted">{{ eventPending ? "解析事件中…" : status === "idle" ? "选择事件通道后点击「开始」或「刷新」获取事件快照。" : "（无匹配事件）" }}</div>
+          </template>
+          <template v-else>
+            <el-alert v-if="xmlView === 'table'" type="warning" :closable="false"
+              title="事件 XML 解析失败，已降级显示原文" class="mb8" />
+            <pre class="event-xml">{{ eventXml }}</pre>
+          </template>
+        </template>
+        <div v-else class="empty muted">{{ status === "idle" ? "选择事件通道后点击「开始」或「刷新」获取事件快照。" : "（暂无事件快照）" }}</div>
       </template>
       <template v-else>
         <div v-for="(l, i) in viewLines" :key="i" class="lline" :class="l.level" v-html="l.html"></div>
         <div v-if="!viewLines.length" class="empty muted">
-          {{ status === 'idle' ? '选好来源后点「开始」拉取日志；支持实时跟随、级别过滤与关键词检索。' : '（无匹配行）' }}
+          {{ status === "idle" ? "选好来源后点「开始」拉取日志；支持实时跟随、级别过滤与关键词检索。" : "（无匹配行）" }}
         </div>
       </template>
     </div>
@@ -55,9 +109,15 @@
     <div class="statusbar muted">
       <span class="dot" :class="status"></span><span>{{ statusText }}</span>
       <span v-if="streamNotice" class="notice">{{ streamNotice }}</span>
+      <span v-if="retryInfo" class="retry">{{ retryInfo }}</span>
+      <el-button v-if="canContinueFollow" size="small" text type="primary" @click="continueFollow">继续跟随</el-button>
       <span class="grow"></span>
-      <span v-if="windows">XML 快照 · 按时间倒序</span>
-      <span v-else>{{ viewLines.length }} / {{ raw.length }} 行{{ levelFilter !== 'all' || keyword ? '（已过滤）' : '' }}</span>
+      <span v-if="windows">
+        总计 {{ allEvents.length }} 条<template v-if="filteredEvents.length !== allEvents.length"> · 匹配 {{ filteredEvents.length }} 条</template><template v-if="eventTruncated && xmlView === 'table'">（视图仅渲染最近 5000 条）</template>
+      </span>
+      <span v-else>
+        总计 {{ raw.length }} 行<template v-if="filteredLines.length !== raw.length"> · 匹配 {{ filteredLines.length }} 行</template><template v-if="truncated">（视图仅渲染最近 5000 行）</template>
+      </span>
       <el-checkbox v-model="autoscroll" size="small">自动滚动</el-checkbox>
     </div>
     <div v-if="!windows && !streamMode" class="legacy muted">
@@ -68,9 +128,11 @@
 
 <script setup lang="ts">
 // 日志查看器：单机「日志」tab 与全局「日志中心」共用。
-// 新 Agent（0.3.0+）走 /ws/logs 流式通道（实时跟随/停止/掉线通知）；
+// 新 Agent（0.3.0+）走 /ws/logs 流式通道（实时跟随/停止/断线自动重连）；
 // 旧 Agent 自动回退 POST /servers/:id/logs 一次性拉取，体验降级不缺功能。
+// Windows 事件日志快照由 DOMParser 解析为结构化表格（失败降级原文）。
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { api, errMsg, wsLogsURL } from "../api";
 import type { Server } from "../types";
 import { isWindows, supportsEventLog } from "../utils/nodePlatform";
@@ -79,15 +141,23 @@ import { escapeHTML } from "../utils/escapeHTML";
 
 const props = defineProps<{ server: Server }>();
 
+const route = useRoute();
+const initialService = typeof route.query.service === "string" ? route.query.service : "";
+
+const RENDER_LIMIT = 5000;
+const MAX_RETRY = 5;
+const RETRY_DELAYS = [1500, 3000, 6000, 10000, 15000];
+
 const source = ref<"journal" | "file">("journal");
 const eventChannel = ref<EventChannel>("Application");
-const service = ref("");
+const service = ref(initialService);
 const path = ref("");
 const linesN = ref(500);
 const follow = ref(true);
 function setFollow(value: string | number | boolean) { follow.value = !!value; }
-const levelFilter = ref<"all" | "warn" | "err">("all");
+const levelFilter = ref<string>("all");
 const keyword = ref("");
+const regexMode = ref(false);
 const keywordD = ref(""); // debounce 版：避免每次按键都重算全表
 let kwTimer = 0;
 watch(keyword, (v) => {
@@ -97,15 +167,29 @@ watch(keyword, (v) => {
 const autoscroll = ref(true);
 const raw = ref<string[]>([]);
 const eventXml = ref("");
+// 快照分块到达，逐块全量重解析代价高：debounce 后再算表格。
+const eventXmlD = ref("");
+const xmlView = ref<"table" | "xml">("table");
+const expanded = ref<Set<number>>(new Set());
+const autoRefresh = ref<number>(0);
 const hasOutput = computed(() => windows.value ? !!eventXml.value : raw.value.length > 0);
 const status = ref<"idle" | "connecting" | "streaming" | "done" | "error">("idle");
 const statusMsg = ref("");
 const viewport = ref<HTMLDivElement>();
+const retryInfo = ref("");
+const reconnectAttempts = ref(0);
 
 let ws: WebSocket | null = null;
 let carry = "";
 let generation = 0;
 let connTimer = 0;
+let stableTimer = 0;
+let retryTimer = 0;
+let autoTimer = 0;
+let manualStop = false;
+let businessError = false;
+let activeParams: ReturnType<typeof logStartRequest> | null = null;
+let activeSnapshot = false;
 
 const servicePresets = ["nginx", "docker", "sshd", "realm", "frpc", "frps", "systemd", "cron", "kernel"];
 const filePresets = [
@@ -136,6 +220,232 @@ const statusText = computed(() => {
   }
   return "";
 });
+const canContinueFollow = computed(() =>
+  status.value === "done" && !windows.value && streamMode.value && follow.value
+);
+
+// —— 搜索：正则开关 + 非法语法回退字面匹配 ——
+const keywordTrim = computed(() => keywordD.value.trim());
+const regexError = computed(() => {
+  if (!regexMode.value || !keywordTrim.value) return "";
+  try { new RegExp(keywordTrim.value); return ""; } catch { return "正则语法无效，已回退字面匹配"; }
+});
+function literalPattern(kw: string): string {
+  return kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+const searchTestRe = computed<RegExp | null>(() => {
+  const kw = keywordTrim.value;
+  if (!kw) return null;
+  if (regexMode.value) {
+    try { return new RegExp(kw, "i"); } catch { /* fall through */ }
+  }
+  return new RegExp(literalPattern(kw), "i");
+});
+const searchHiRe = computed<RegExp | null>(() => {
+  const kw = keywordTrim.value;
+  if (!kw) return null;
+  if (regexMode.value) {
+    try { return new RegExp(kw, "gi"); } catch { /* fall through */ }
+  }
+  return new RegExp(literalPattern(kw), "gi");
+});
+// 先在原文上分段命中，再逐段转义拼接：既避免 XSS，也避免标记切断 HTML 实体。
+function highlight(text: string): string {
+  const src = searchHiRe.value;
+  if (!src) return escapeHTML(text);
+  const re = new RegExp(src.source, "gi");
+  let out = "";
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    out += escapeHTML(text.slice(last, m.index));
+    if (m[0].length) out += `<mark>${escapeHTML(m[0])}</mark>`;
+    last = m.index + m[0].length;
+    if (!m[0].length) {
+      if (re.lastIndex >= text.length) break;
+      out += escapeHTML(text[re.lastIndex]);
+      last = ++re.lastIndex;
+    }
+  }
+  out += escapeHTML(text.slice(last));
+  return out;
+}
+
+// —— Windows 事件日志解析 ——
+type ParsedEvent = {
+  idx: number;
+  time: string;
+  level: number;
+  levelText: string;
+  levelCls: string;
+  eventId: string;
+  provider: string;
+  summary: string;
+  summaryHtml: string;
+  xml: string;
+  haystack: string;
+};
+const LEVEL_TEXT: Record<number, string> = { 1: "严重", 2: "错误", 3: "警告", 4: "信息", 5: "详细" };
+const LEVEL_CLS: Record<number, string> = { 1: "sev", 2: "err", 3: "warn", 4: "info", 5: "verbose" };
+
+function firstBy(root: Element | Document, name: string): Element | null {
+  const ns = root.getElementsByTagNameNS("*", name);
+  if (ns.length) return ns[0];
+  const plain = root.getElementsByTagName(name);
+  return plain.length ? plain[0] : null;
+}
+function formatEventTime(s: string): string {
+  if (!s) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(s);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : s;
+}
+function collapse(s: string): string {
+  return (s || "").replace(/\s+/g, " ").trim();
+}
+function safeSerialize(el: Element): string {
+  try { return new XMLSerializer().serializeToString(el); } catch { return el.outerHTML || ""; }
+}
+function eventDataText(node: Element): string {
+  const parts: string[] = [];
+  const holders = [firstBy(node, "EventData"), firstBy(node, "UserData")].filter(Boolean) as Element[];
+  for (const holder of holders) {
+    const datas = Array.from(holder.getElementsByTagNameNS("*", "Data"));
+    const items: Element[] = datas.length ? datas : Array.from(holder.children);
+    for (const d of items) {
+      const val = collapse(d.textContent || "");
+      if (!val) continue;
+      const name = d.getAttribute("Name") || "";
+      parts.push(name ? `${name}=${val}` : val);
+    }
+  }
+  return parts.join(" | ");
+}
+function parseOneEvent(node: Element, idx: number): ParsedEvent {
+  let time = "", level = 0, eventId = "", provider = "";
+  try {
+    const sys = firstBy(node, "System");
+    if (sys) {
+      const tc = firstBy(sys, "TimeCreated");
+      time = formatEventTime(tc?.getAttribute("SystemTime") || "");
+      const lvText = collapse(firstBy(sys, "Level")?.textContent || "");
+      level = parseInt(lvText, 10) || 0;
+      const idEl = firstBy(sys, "EventID");
+      eventId = collapse(idEl?.textContent || "");
+      const prov = firstBy(sys, "Provider");
+      provider = prov?.getAttribute("Name") || prov?.getAttribute("EventSourceName") || "";
+    }
+    if (!eventId) eventId = collapse(firstBy(node, "EventID")?.textContent || "");
+  } catch { /* 单条解析失败按原文兜底 */ }
+
+  let message = "";
+  try {
+    const ri = firstBy(node, "RenderingInfo");
+    if (ri) message = collapse(firstBy(ri, "Message")?.textContent || "");
+  } catch { /* ignore */ }
+  let dataText = "";
+  try { dataText = eventDataText(node); } catch { /* ignore */ }
+
+  const xml = safeSerialize(node);
+  const summary = message || dataText || collapse(xml).slice(0, 300);
+  const levelText = LEVEL_TEXT[level] || "未知";
+  const levelCls = LEVEL_CLS[level] || "";
+  return {
+    idx, time, level, levelText, levelCls, eventId, provider, summary,
+    summaryHtml: "", xml,
+    haystack: `${time} ${levelText} ${eventId} ${provider} ${summary}`,
+  };
+}
+function tryParseXml(s: string): Document | null {
+  try {
+    const doc = new DOMParser().parseFromString(s, "application/xml");
+    const root = doc.documentElement;
+    if (root && root.nodeName === "parsererror") return null;
+    if (doc.getElementsByTagNameNS("*", "parsererror").length) return null;
+    if (doc.getElementsByTagName("parsererror").length) return null;
+    return doc;
+  } catch {
+    return null;
+  }
+}
+function collectEventNodes(doc: Document): Element[] {
+  // 只收顶层事件节点，避免嵌套引用（如 <Event>…<Event>）被重复计数。
+  const out: Element[] = [];
+  let node: Element | null = doc.documentElement;
+  if (!node) return out;
+  if (node.localName === "Event" || node.nodeName === "Event") return [node];
+  for (const el of Array.from(node.children)) {
+    if (el.localName === "Event" || el.nodeName === "Event") out.push(el);
+  }
+  return out;
+}
+// 兼容三种后端输出：单根 <Events>…</Events>、直接拼接的多个 <Event> 根节点，
+// 以及带日志头/尾噪声的拼接串。
+function parseEventXml(text: string): { ok: boolean; events: ParsedEvent[] } {
+  const body = text.trim();
+  if (!body) return { ok: true, events: [] };
+  const candidates: string[] = [body];
+  const first = body.indexOf("<Event");
+  const last = body.lastIndexOf("</Event>");
+  if (first >= 0 && last > first) {
+    candidates.push(body.slice(first, last + "</Event>".length));
+  }
+  for (const cand of candidates) {
+    const clean = cand.replace(/<\?xml[^>]*\?>/gi, "").trim();
+    let doc = tryParseXml(clean);
+    let nodes = doc ? collectEventNodes(doc) : [];
+    if (!nodes.length && doc && /^(Events|Event)$/.test(doc.documentElement?.localName || "")) {
+      // 结构合法但没有事件：视为空快照，而不是解析失败。
+      return { ok: true, events: [] };
+    }
+    if (!nodes.length) {
+      doc = tryParseXml(`<Events>${clean}</Events>`);
+      nodes = doc ? collectEventNodes(doc) : [];
+    }
+    if (!nodes.length) continue;
+    const events: ParsedEvent[] = [];
+    nodes.forEach((node, idx) => {
+      try {
+        events.push(parseOneEvent(node, idx));
+      } catch {
+        const xml = safeSerialize(node);
+        events.push({
+          idx, time: "", level: 0, levelText: "未知", levelCls: "",
+          eventId: "", provider: "", summary: collapse(xml).slice(0, 300),
+          summaryHtml: "", xml, haystack: xml,
+        });
+      }
+    });
+    return { ok: true, events };
+  }
+  return { ok: false, events: [] };
+}
+
+const parsed = computed(() => parseEventXml(eventXmlD.value));
+const eventPending = computed(() => !!eventXml.value && !eventXmlD.value);
+const allEvents = computed(() => parsed.value.events);
+const eventParseOk = computed(() => parsed.value.ok);
+function levelMatch(ev: ParsedEvent): boolean {
+  switch (levelFilter.value) {
+    case "all": return true;
+    case "sev": return ev.level === 1;
+    case "err": return ev.level === 2;
+    case "warn": return ev.level === 3;
+    case "info": return ev.level === 4;
+    case "verbose": return ev.level === 5;
+  }
+  return true;
+}
+const filteredEvents = computed(() => {
+  let list = allEvents.value;
+  if (levelFilter.value !== "all") list = list.filter(levelMatch);
+  const test = searchTestRe.value;
+  if (test) list = list.filter((ev) => test.test(ev.haystack));
+  return list;
+});
+const eventTruncated = computed(() => filteredEvents.value.length > RENDER_LIMIT);
+const viewEvents = computed(() =>
+  filteredEvents.value.slice(-RENDER_LIMIT).map((ev) => ({ ...ev, summaryHtml: highlight(ev.summary) }))
+);
 
 const ERR_RE = /\b(err|crit|fatal|panic|emerg)\b|\berror|\bfail/i;
 const WARN_RE = /\bwarn/i;
@@ -144,28 +454,22 @@ function levelOf(t: string): "err" | "warn" | "" {
   if (WARN_RE.test(t)) return "warn";
   return "";
 }
-const kwRe = computed(() => {
-  const kw = keywordD.value.trim();
-  if (!kw) return null;
-  try { return new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"); } catch { return null; }
-});
-// viewLines 过滤 + 高亮一次性算好；v-html 内容已转义，关键词片段再包 <mark>。
-const viewLines = computed(() => {
+const filteredLines = computed(() => {
   let out = raw.value;
   if (levelFilter.value === "err") out = out.filter((l) => levelOf(l) === "err");
   else if (levelFilter.value === "warn") out = out.filter((l) => levelOf(l) !== "");
-  const re = kwRe.value;
-  if (re) {
-    const low = keywordD.value.trim().toLowerCase();
-    out = out.filter((l) => l.toLowerCase().includes(low));
-  }
-  if (out.length > 5000) out = out.slice(-5000);
-  return out.map((text) => {
-    let html = escapeHTML(text);
-    if (re) html = html.replace(re, (m) => `<mark>${m}</mark>`);
-    return { html, text, level: levelOf(text) };
-  });
+  const test = searchTestRe.value;
+  if (test) out = out.filter((l) => test.test(l));
+  return out;
 });
+const truncated = computed(() => filteredLines.value.length > RENDER_LIMIT);
+const viewLines = computed(() =>
+  filteredLines.value.slice(-RENDER_LIMIT).map((text) => ({
+    html: highlight(text),
+    text,
+    level: levelOf(text),
+  }))
+);
 
 function pushLine(t: string) {
   raw.value.push(t.replace(/\r$/, ""));
@@ -181,37 +485,63 @@ function appendChunk(data: string, flush = false) {
 function resetOutput() {
   raw.value = [];
   eventXml.value = "";
+  eventXmlD.value = "";
   carry = "";
   statusMsg.value = "";
+  expanded.value = new Set<number>();
 }
 
 function closeWS() {
+  window.clearTimeout(stableTimer);
   if (ws) {
     try { ws.onclose = null; ws.close(); } catch { /* ignore */ }
     ws = null;
   }
 }
 
-async function start() {
-  if (!canStart.value) return;
-  const eventSnapshot = windows.value;
-  const params = logStartRequest({
-    eventSnapshot, eventChannel: eventChannel.value, source: source.value,
-    service: service.value, path: path.value, lines: linesN.value, follow: follow.value,
-  });
-  const gen = ++generation;
-  closeWS();
-  resetOutput();
-  if (!streamMode.value) { void legacyFetch(gen); return; }
+function friendlyErr(msg: string): string {
+  if (/event output limit exceeded/i.test(msg)) {
+    return "事件输出超出上限（event output limit exceeded）：请把顶部「最近 N 条事件」调小后重试";
+  }
+  return msg;
+}
+
+function shouldFollow(): boolean {
+  return !!activeParams && activeParams.follow === true && streamMode.value && !activeSnapshot;
+}
+
+function scheduleReconnect(gen: number) {
+  if (gen !== generation) return;
+  window.clearTimeout(retryTimer);
+  if (reconnectAttempts.value >= MAX_RETRY) {
+    retryInfo.value = "";
+    status.value = "error";
+    statusMsg.value = `连接中断，已自动重试 ${MAX_RETRY} 次仍未恢复`;
+    return;
+  }
+  const delay = RETRY_DELAYS[Math.min(reconnectAttempts.value, RETRY_DELAYS.length - 1)];
+  reconnectAttempts.value += 1;
   status.value = "connecting";
-  const session = "logs-" + Date.now();
+  retryInfo.value = `连接断开，${(delay / 1000).toFixed(delay % 1000 ? 1 : 0)} 秒后重连（${reconnectAttempts.value}/${MAX_RETRY}）`;
+  retryTimer = window.setTimeout(() => { void openSocket(gen); }, delay);
+}
+
+async function openSocket(gen: number) {
+  if (gen !== generation) return;
+  status.value = "connecting";
+  if (reconnectAttempts.value > 0) {
+    retryInfo.value = `重连中（${reconnectAttempts.value}/${MAX_RETRY}）`;
+  }
+  const session = "logs-" + Date.now() + "-" + reconnectAttempts.value;
   let url: string;
   try {
+    // 每次（重）连接都换一张新 ticket，避免过期票复用。
     url = await wsLogsURL(props.server.id, session);
   } catch {
     if (gen !== generation) return;
     status.value = "error";
     statusMsg.value = "鉴权失败，请刷新重试";
+    retryInfo.value = "";
     return;
   }
   if (gen !== generation) return;
@@ -220,26 +550,35 @@ async function start() {
   sock.onopen = () => {
     if (gen !== generation) return;
     status.value = "streaming";
+    retryInfo.value = reconnectAttempts.value ? `已重连（第 ${reconnectAttempts.value} 次）` : "";
     window.clearTimeout(connTimer);
-    sock.send(JSON.stringify(params));
+    // 连接稳定存活 45s 才清零重试计数：避免“连上即断”把 5 次配额空转掉。
+    window.clearTimeout(stableTimer);
+    stableTimer = window.setTimeout(() => {
+      if (gen === generation && status.value === "streaming") reconnectAttempts.value = 0;
+    }, 45000);
+    try { sock.send(JSON.stringify(activeParams)); } catch { /* ignore */ }
   };
   sock.onmessage = (e) => {
     if (gen !== generation) return;
     try {
       const p = JSON.parse(e.data) as { data?: string; done?: boolean; err?: string };
       if (p.err) {
+        businessError = true;
         status.value = "error";
-        statusMsg.value = p.err;
+        statusMsg.value = friendlyErr(p.err);
       }
       if (p.data) {
-        if (eventSnapshot) eventXml.value += p.data;
+        if (activeSnapshot) eventXml.value += p.data;
         else appendChunk(p.data);
       }
       if (p.done) {
-        if (!eventSnapshot) appendChunk("", true);
-        if (status.value !== "error") {
+        if (!activeSnapshot) appendChunk("", true);
+        window.clearTimeout(connTimer);
+        if (!p.err) {
           status.value = "done";
-          if (!p.err) statusMsg.value = "已结束";
+          statusMsg.value = "已结束";
+          retryInfo.value = "";
         }
         closeWS();
       }
@@ -247,23 +586,34 @@ async function start() {
   };
   sock.onclose = () => {
     if (gen !== generation) return;
-    if (!eventSnapshot) appendChunk("", true);
-    if (status.value === "streaming" || status.value === "connecting") {
+    window.clearTimeout(connTimer);
+    if (ws === sock) ws = null;
+    if (!activeSnapshot) appendChunk("", true);
+    if (manualStop || businessError) return;
+    if (status.value !== "streaming" && status.value !== "connecting") return;
+    if (!shouldFollow()) {
       status.value = "done";
       statusMsg.value = "连接已关闭";
+      return;
     }
-    ws = null;
+    scheduleReconnect(gen);
   };
   sock.onerror = () => {
     if (gen !== generation) return;
+    // 跟随模式下交给 onclose 统一走退避重连，避免覆盖状态。
+    if (shouldFollow()) return;
     window.clearTimeout(connTimer);
     status.value = "error";
     statusMsg.value = "连接失败（Agent 离线或网络中断）";
   };
-  // 连接 / 握手卡死时给明确反馈，否则「连接中」状态两个按钮都灰掉、无法重试。
+  // 连接 / 握手卡死时给明确反馈；跟随模式则自动重连。
   connTimer = window.setTimeout(() => {
     if (gen !== generation) return;
-    if (status.value === "connecting") {
+    if (status.value !== "connecting") return;
+    if (shouldFollow()) {
+      retryInfo.value = "连接超时，准备重连…";
+      try { sock.close(); } catch { /* ignore */ }
+    } else {
       status.value = "error";
       statusMsg.value = "连接超时，请检查 Agent 在线状态与版本";
       closeWS();
@@ -271,9 +621,57 @@ async function start() {
   }, 10000);
 }
 
+async function start() {
+  if (!canStart.value) return;
+  manualStop = false;
+  businessError = false;
+  reconnectAttempts.value = 0;
+  retryInfo.value = "";
+  window.clearTimeout(retryTimer);
+  activeSnapshot = windows.value;
+  activeParams = logStartRequest({
+    eventSnapshot: activeSnapshot, eventChannel: eventChannel.value, source: source.value,
+    service: service.value, path: path.value, lines: linesN.value, follow: follow.value,
+  });
+  const gen = ++generation;
+  closeWS();
+  resetOutput();
+  if (!streamMode.value) { void legacyFetch(gen); return; }
+  await openSocket(gen);
+}
+
+function refresh() {
+  if (status.value === "streaming" || status.value === "connecting") stop();
+  void start();
+}
+
+// 一键「继续跟随」：流结束/10 分钟到期后重开 WS，保留已收到的日志继续追加。
+function continueFollow() {
+  if (!canContinueFollow.value) return;
+  manualStop = false;
+  businessError = false;
+  reconnectAttempts.value = 0;
+  retryInfo.value = "";
+  window.clearTimeout(retryTimer);
+  activeSnapshot = false;
+  activeParams = logStartRequest({
+    eventSnapshot: false, eventChannel: eventChannel.value, source: source.value,
+    service: service.value, path: path.value, lines: linesN.value, follow: true,
+  });
+  const gen = ++generation;
+  closeWS();
+  carry = "";
+  statusMsg.value = "";
+  void openSocket(gen);
+}
+
 function stop() {
+  manualStop = true;
   generation++;
   window.clearTimeout(connTimer);
+  window.clearTimeout(retryTimer);
+  retryInfo.value = "";
+  reconnectAttempts.value = 0;
   if (ws?.readyState === WebSocket.OPEN) {
     try { ws.send(JSON.stringify({ op: "stop" })); } catch { /* ignore */ }
   }
@@ -317,18 +715,36 @@ function clear() {
   resetOutput();
   status.value = "idle";
 }
+function toggleExpand(idx: number) {
+  const next = new Set(expanded.value);
+  if (next.has(idx)) next.delete(idx);
+  else next.add(idx);
+  expanded.value = next;
+}
+function sanitizeName(s: string): string {
+  return s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 80) || "logs";
+}
+const sourceLabel = computed(() => {
+  if (windows.value) return `eventlog-${eventChannel.value}`;
+  if (source.value === "file") {
+    const base = path.value.trim().split("/").pop() || "log";
+    return `file-${base}`;
+  }
+  return `journal-${service.value.trim() || "all"}`;
+});
 function download() {
-  const content = windows.value ? eventXml.value : viewLines.value.map((l) => l.text).join("\n");
+  // 导出完整原始内容（非过滤后的视图），文件名带来源与时间戳。
+  const content = windows.value ? eventXml.value : raw.value.join("\n");
   const blob = new Blob([content], { type: windows.value ? "application/xml;charset=utf-8" : "text/plain;charset=utf-8" });
   const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
   a.href = URL.createObjectURL(blob);
-  a.download = `logs-${props.server.name}-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.${windows.value ? "xml" : "txt"}`;
+  a.download = `logs-${sanitizeName(props.server.name)}-${sanitizeName(sourceLabel.value)}-${stamp}.${windows.value ? "xml" : "txt"}`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-// viewLines 同时携带原文（text）与高亮 html：下载用原文，渲染用 html。
+// 参数变化即停旧流：避免"改了服务名却还在跟旧流"的错觉。
 function onParamChange() {
-  // 参数变化即停旧流：避免"改了服务名却还在跟旧流"的错觉。
   if (status.value === "streaming" || status.value === "connecting") stop();
   if (windows.value) resetOutput();
   status.value = "idle";
@@ -344,18 +760,48 @@ function scrollToBottom() {
 }
 watch(() => raw.value.length, () => nextTick(scrollToBottom));
 watch(() => eventXml.value.length, () => nextTick(scrollToBottom));
+let evTimer = 0;
+watch(eventXml, (v) => {
+  window.clearTimeout(evTimer);
+  evTimer = window.setTimeout(() => { eventXmlD.value = v; }, 250);
+});
+// 自动刷新：关闭 / 30s / 60s；切机与卸载时清理。
+watch(autoRefresh, () => {
+  window.clearInterval(autoTimer);
+  autoTimer = 0;
+  if (!autoRefresh.value) return;
+  autoTimer = window.setInterval(() => {
+    if (status.value === "connecting" || status.value === "streaming") return;
+    refresh();
+  }, autoRefresh.value * 1000);
+});
+watch(windows, () => {
+  levelFilter.value = "all";
+  xmlView.value = "table";
+});
 watch(() => props.server.id, () => {
   generation++;
   window.clearTimeout(connTimer);
+  window.clearTimeout(retryTimer);
+  window.clearInterval(autoTimer);
+  autoTimer = 0;
+  autoRefresh.value = 0;
+  window.clearTimeout(evTimer);
   closeWS();
   resetOutput();
   eventChannel.value = "Application";
+  service.value = "";
+  reconnectAttempts.value = 0;
+  retryInfo.value = "";
   status.value = "idle";
 });
 onUnmounted(() => {
   generation++;
   window.clearTimeout(connTimer);
+  window.clearTimeout(retryTimer);
+  window.clearInterval(autoTimer);
   window.clearTimeout(kwTimer);
+  window.clearTimeout(evTimer);
   closeWS();
 });
 </script>
@@ -374,7 +820,7 @@ onUnmounted(() => {
 .lline { min-height: 1.2em; }
 .lline.err { color: #f87171; }
 .lline.warn { color: #fbbf24; }
-mark { background: #fbbf2466; color: inherit; border-radius: 2px; padding: 0 1px; }
+:deep(mark) { background: #fbbf2466; color: inherit; border-radius: 2px; padding: 0 1px; }
 .empty { padding: 40px 0; text-align: center; }
 .statusbar { display: flex; align-items: center; gap: 10px; padding: 8px 2px 4px; font-size: 12px; flex-wrap: wrap; }
 .dot { width: 8px; height: 8px; border-radius: 99px; background: var(--ink-3); display: inline-block; }
@@ -384,6 +830,40 @@ mark { background: #fbbf2466; color: inherit; border-radius: 2px; padding: 0 1px
 .dot.error { background: var(--bad); }
 @keyframes pulse { 50% { opacity: .35; } }
 .notice { color: var(--ink-3); }
+.retry { color: var(--warn); }
+.kw-err { color: var(--warn); font-size: 12px; }
 .legacy { padding: 4px 2px 2px; font-size: 12px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* —— Windows 事件表格 —— */
+.evtable { display: flex; flex-direction: column; white-space: normal; word-break: normal; }
+.evhead, .evrow {
+  display: grid; gap: 6px; align-items: center; padding: 4px 2px;
+  grid-template-columns: 14px 148px 58px 78px 150px minmax(0, 1fr);
+}
+.evhead {
+  position: sticky; top: -10px; z-index: 1; color: var(--ink-3); font-size: 11px;
+  background: var(--term-bg); border-bottom: 1px solid var(--border);
+}
+.evrow { cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, .06); }
+.evrow:hover { background: rgba(255, 255, 255, .05); }
+.evrow:focus-visible { outline: 1px solid var(--border); outline-offset: -1px; }
+.evc-caret { color: var(--ink-3); font-size: 10px; }
+.evc-time, .evc-id { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.evc-src, .evc-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evlvl {
+  display: inline-block; min-width: 40px; text-align: center; padding: 0 6px;
+  border-radius: 6px; font-size: 11px; line-height: 18px;
+  background: rgba(255, 255, 255, .08); color: #cbd5e1;
+}
+.evlvl.sev { background: #7f1d1d; color: #fecaca; }
+.evlvl.err { background: #991b1b66; color: #f87171; }
+.evlvl.warn { background: #78350f66; color: #fbbf24; }
+.evlvl.info { background: #1e3a8a66; color: #93c5fd; }
+.evfull {
+  margin: 4px 0 8px; padding: 8px 10px; font-size: 11px; white-space: pre-wrap;
+  overflow-wrap: anywhere; background: rgba(0, 0, 0, .25);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.mb8 { margin-bottom: 8px; }
 </style>

@@ -3,6 +3,7 @@ package master
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/example/server-panel/internal/proto"
@@ -22,6 +23,41 @@ func (a *App) handleRestartAgent(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"ok": true})
+}
+
+// handleReapplyServerConfig re-applies every module snapshot plus network
+// probe targets to an online Agent, returning per-module results.
+func (a *App) handleReapplyServerConfig(c *gin.Context) {
+	id := c.Param("id")
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if c.Request.Body != nil {
+		_ = c.ShouldBindJSON(&req)
+	}
+	if !req.Confirm && c.Query("confirm") != "true" && c.Query("confirm") != "1" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "explicit confirmation required", "code": "confirmation_required"})
+		return
+	}
+	var s Server
+	if err := a.DB.Where("id = ?", id).First(&s).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	if _, online := a.Hub.Get(id); !online {
+		c.JSON(http.StatusConflict, gin.H{"error": "server is offline"})
+		return
+	}
+	results := a.pushAgentConfigReport(id)
+	c.Set("reapply_detail", "modules="+strconv.Itoa(len(results)))
+	allOK := true
+	for _, r := range results {
+		if !r.OK {
+			allOK = false
+			break
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": allOK, "results": results})
 }
 
 func (a *App) handleUpgradeAgent(c *gin.Context) {

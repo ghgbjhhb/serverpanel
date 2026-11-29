@@ -1,6 +1,7 @@
 package master
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -123,11 +124,19 @@ func (a *App) handleGetSettings(c *gin.Context) {
 	s := a.loadSettings()
 	s.FrpsToken = maskToken(s.FrpsToken)
 	s.SmtpPass = maskToken(s.SmtpPass)
-	c.JSON(200, s)
+	// Keep the flat Settings response for existing clients; add a read-only
+	// flag derived from startup config (no DB schema change, PUT ignores it).
+	body := gin.H{}
+	if raw, err := json.Marshal(s); err == nil {
+		_ = json.Unmarshal(raw, &body)
+	}
+	body["auto_upgrade_enabled"] = a.Cfg.AutoUpgrade
+	c.JSON(200, body)
 }
 
 // maskToken 回显脱敏：只留首尾各 2 位，空不处理。
-func maskToken(t string) string {	if t == "" {
+func maskToken(t string) string {
+	if t == "" {
 		return ""
 	}
 	if len(t) <= 6 {
@@ -308,7 +317,9 @@ func (a *App) handleChangePassword(c *gin.Context) {
 		return
 	}
 	u, ok := a.accountUser(c)
-	if !ok { return }
+	if !ok {
+		return
+	}
 	if !CheckPassword(u.PasswordHash, in.Old) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "old password wrong"})
 		return
@@ -319,16 +330,27 @@ func (a *App) handleChangePassword(c *gin.Context) {
 		return
 	}
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
-		if u.MFAEnabled { if err := consumeMFA(tx, u, in.OTP, true); err != nil { return err } }
+		if u.MFAEnabled {
+			if err := consumeMFA(tx, u, in.OTP, true); err != nil {
+				return err
+			}
+		}
 		result := tx.Model(&User{}).Where("id = ? AND token_version = ?", u.ID, u.TokenVersion).Updates(map[string]any{
-			"password_hash": hash, "must_change": false, "token_version": u.TokenVersion+1,
+			"password_hash": hash, "must_change": false, "token_version": u.TokenVersion + 1,
 			"mfa_pending": "", "mfa_pending_at": nil,
 		})
-		if result.Error != nil { return result.Error }
-		if result.RowsAffected != 1 { return errMFAInvalid }
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errMFAInvalid
+		}
 		return nil
 	})
-	if err != nil { c.JSON(403, gin.H{"error": "invalid verification code or account changed; retry"}); return }
+	if err != nil {
+		c.JSON(403, gin.H{"error": "invalid verification code or account changed; retry"})
+		return
+	}
 	u.TokenVersion++
 	u.MustChange = false
 	a.sessionResponse(c, u, nil)

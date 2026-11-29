@@ -1,37 +1,74 @@
 <template>
-  <div class="docker-store-wrap">
+  <div ref="rootRef" class="docker-store-wrap">
     <PageHead v-if="!hideHead" title="应用商店" desc="Docker 应用一键安装部署与自建服务市场">
       <template #icon><ShoppingBag class="hicon text-brand" /></template>
       <template #actions>
         <div class="store-head-controls">
-          <span class="lbl-srv">目标服务器：</span>
+          <span class="lbl-srv">{{ isSingleContext ? "当前节点：" : "目标服务器：" }}</span>
           <ServerPicker
             :model-value="targetServerId"
             placeholder="选择服务器"
             width="230px"
             :filter="s => s.status === 'online'"
+            :disabled="isSingleContext"
             @update:model-value="onServerChange"
           />
+          <el-tag v-if="isSingleContext" size="small" type="info" effect="plain">已锁定</el-tag>
           <el-button @click="goToContainers">容器管理</el-button>
           <el-button type="primary" plain :loading="refreshing" @click="refreshStore">
             <RotateCw class="btn-ico" :class="{ spinning: refreshing }" />
             <span>刷新状态</span>
           </el-button>
-          <el-button type="warning" plain @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
+          <el-button type="warning" plain :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
         </div>
       </template>
     </PageHead>
 
     <div v-if="hideHead" class="embedded-store-bar">
-      <el-button type="warning" plain size="small" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
+      <el-button type="warning" plain size="small" :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
     </div>
 
     <StatusBanner
-      v-if="currentServer && currentServer.status !== 'online'"
+      v-if="currentServer && !serverOnline"
       level="error"
-      title="当前选中的服务器处于离线状态"
-      detail="无法在该机器部署应用，请切换至在线服务器。"
+      :title="isSingleContext ? '当前节点处于离线状态' : '当前选中的服务器处于离线状态'"
+      :detail="isSingleContext ? '无法在该节点部署应用，请先恢复节点在线状态后再刷新。' : '无法在该机器部署应用，请切换至在线服务器。'"
     />
+
+    <StatusBanner
+      v-else-if="serverOnline && dockerEnv === 'missing'"
+      level="warn"
+      title="该服务器尚未安装 Docker"
+      detail="应用商店通过 Docker 引擎部署容器，请先安装 Docker 后重新检测。"
+    >
+      <template #actions>
+        <el-button size="small" type="primary" @click="openEnvHelp('missing')">一键排查指引</el-button>
+        <el-button size="small" :loading="dockerEnvChecking" @click="checkDockerEnv(true)">重新检测</el-button>
+      </template>
+    </StatusBanner>
+
+    <StatusBanner
+      v-else-if="serverOnline && dockerEnv === 'daemon'"
+      level="warn"
+      title="Docker 已安装，但守护进程不可用"
+      detail="可能未启动或当前账号无 docker 权限；容器无法创建，请按指引排查后重新检测。"
+    >
+      <template #actions>
+        <el-button size="small" type="primary" @click="openEnvHelp('daemon')">一键排查指引</el-button>
+        <el-button size="small" :loading="dockerEnvChecking" @click="checkDockerEnv(true)">重新检测</el-button>
+      </template>
+    </StatusBanner>
+
+    <StatusBanner
+      v-else-if="serverOnline && dockerEnv === 'error'"
+      level="info"
+      title="暂时无法确认 Docker 环境"
+      detail="环境检测未拿到明确结果，可稍后重新检测；这不影响部署操作。"
+    >
+      <template #actions>
+        <el-button size="small" :loading="dockerEnvChecking" @click="checkDockerEnv(true)">重新检测</el-button>
+      </template>
+    </StatusBanner>
 
     <div class="store-filter-bar">
       <div class="cat-tabs">
@@ -88,7 +125,7 @@
             <el-button
               size="small"
               type="primary"
-              :disabled="!currentServer || currentServer.status !== 'online'"
+              :disabled="envBlocked"
               @click="openInstallDialog(app)"
             >
               {{ installedOf(app) ? '安装新实例' : '一键安装' }}
@@ -98,7 +135,7 @@
               size="small"
               type="warning"
               plain
-              :disabled="!currentServer || currentServer.status !== 'online' || isDeploying"
+              :disabled="envBlocked || isDeploying"
               title="仅升级由应用商店安装的无状态容器；旧容器会保留为备份"
               @click="confirmUpgrade(app)"
             >
@@ -113,6 +150,11 @@
     <!-- 一键安装配置 -->
     <el-dialog v-model="installDialogVisible" :title="`部署应用 · ${selectedApp?.name || ''}`" width="560px" destroy-on-close>
       <div v-if="selectedApp" class="dialog-content">
+        <div v-if="envHint" class="dialog-app-header env-hint">
+          <AlertCircle :size="16" />
+          <span>{{ envHint }}</span>
+          <el-button v-if="dockerEnv === 'missing' || dockerEnv === 'daemon'" link type="primary" size="small" @click="openEnvHelpCurrent">排查指引</el-button>
+        </div>
         <div class="dialog-app-header">
           <div class="app-icon-wrap small" :style="{ background: selectedApp.bg || 'var(--brand-bg)' }">
             <span class="app-emoji">{{ selectedApp.icon }}</span>
@@ -121,7 +163,8 @@
         </div>
         <el-form label-position="top" class="install-form">
           <el-form-item label="目标服务器">
-            <ServerPicker :model-value="targetServerId" width="100%" :filter="s => s.status === 'online'" @update:model-value="onServerChange" />
+            <ServerPicker :model-value="targetServerId" width="100%" :filter="s => s.status === 'online'" :disabled="isSingleContext" @update:model-value="onServerChange" />
+            <span v-if="isSingleContext" class="form-hint">单机上下文已锁定当前节点，不能切换到其他服务器。</span>
           </el-form-item>
           <div class="form-row-2">
             <el-form-item label="容器名称 (Container Name)" required>
@@ -151,7 +194,7 @@
       </div>
       <template #footer>
         <el-button @click="installDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="isDeploying" @click="startDeploy">立即部署应用</el-button>
+        <el-button type="primary" :loading="isDeploying" :disabled="envBlocked" @click="startDeploy">立即部署应用</el-button>
       </template>
     </el-dialog>
 
@@ -215,15 +258,61 @@
     </el-drawer>
 
     <!-- 实例日志弹窗 -->
-    <el-dialog v-model="manageLogVisible" :title="`容器日志 · ${managedContainer?.name || ''}`" width="68%" destroy-on-close class="log-dialog">
+    <el-dialog
+      v-model="manageLogVisible"
+      :title="`容器日志 · ${managedContainer?.name || ''}`"
+      width="68%"
+      destroy-on-close
+      class="log-dialog"
+      @closed="stopLogAutoRefresh"
+    >
       <div class="log-dialog-toolbar">
         <span class="muted">最近 {{ logLines }} 行日志（docker logs --tail {{ logLines }}）</span>
-        <el-select v-model="logLines" size="small" style="width: 100px">
-          <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" />
+        <el-select v-model="logLines" size="small" style="width: 100px" :disabled="manageLogLoading">
+          <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" /><el-option :value="2000" label="2000 行" />
+        </el-select>
+        <el-select :model-value="logRefreshInterval" size="small" style="width: 120px" aria-label="日志自动刷新间隔" @update:model-value="onLogRefreshIntervalChange">
+          <el-option :value="0" label="不自动刷新" />
+          <el-option :value="3000" label="每 3 秒刷新" />
+          <el-option :value="5000" label="每 5 秒刷新" />
         </el-select>
         <el-button size="small" :loading="manageLogLoading" @click="fetchManagedLogs">刷新日志</el-button>
+        <el-button size="small" @click="copyLogText">复制日志</el-button>
+      </div>
+      <div class="log-status-line">
+        <span v-if="logRefreshInterval > 0" class="live-dot"></span>
+        <span class="muted">
+          {{ logRefreshInterval > 0 ? `自动刷新中（每 ${logRefreshInterval / 1000}s）` : '自动刷新已关闭' }}
+          <template v-if="logUpdatedAt"> · 更新于 {{ logUpdatedAt }}</template>
+        </span>
       </div>
       <el-input v-model="manageLogText" type="textarea" :rows="16" readonly class="log-textarea mono" />
+    </el-dialog>
+
+    <!-- Docker 环境排查指引 -->
+    <el-dialog v-model="envHelpVisible" title="Docker 环境排查指引" width="620px" destroy-on-close>
+      <div class="env-help">
+        <p class="env-help-lead">
+          <AlertCircle :size="16" />
+          <span>{{ envHelpKind === 'missing' ? '该服务器尚未安装 Docker，应用商店无法部署容器。' : 'Docker 已安装但守护进程未运行或当前账号无访问权限。' }}</span>
+        </p>
+        <div class="env-help-steps">
+          <div v-for="(step, i) in envHelpSteps" :key="i" class="env-help-step">
+            <span class="step-no">{{ i + 1 }}</span>
+            <div class="step-body">
+              <div class="step-title">{{ step.title }}</div>
+              <div class="step-desc muted">{{ step.desc }}</div>
+              <code v-if="step.cmd" class="step-cmd">{{ step.cmd }}</code>
+            </div>
+          </div>
+        </div>
+        <p class="form-hint">也可直接前往「容器管理」页，那里提供一键安装 Docker / 启动 Docker 服务按钮，完成后回到本页点「重新检测」。</p>
+      </div>
+      <template #footer>
+        <el-button @click="envHelpVisible = false">关闭</el-button>
+        <el-button @click="envHelpVisible = false; goToContainers()">前往容器管理排查</el-button>
+        <el-button type="primary" :loading="dockerEnvChecking" @click="checkDockerEnv(true)">重新检测</el-button>
+      </template>
     </el-dialog>
 
     <!-- 自定义部署弹窗 -->
@@ -263,7 +352,7 @@
       </el-tabs>
       <template #footer>
         <el-button @click="customDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="customBusy" @click="submitCustomDeploy">下发部署</el-button>
+        <el-button type="primary" :loading="customBusy" :disabled="envBlocked" @click="submitCustomDeploy">下发部署</el-button>
       </template>
     </el-dialog>
   </div>
@@ -271,7 +360,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   AlertCircle, CheckCircle2, ExternalLink, RotateCw, Search, ShoppingBag
@@ -305,6 +394,7 @@ const emit = defineEmits<{
 }>();
 
 const router = useRouter();
+const route = useRoute();
 const categories = [
   { key: "all", name: "全部应用", icon: "✨" },
   { key: "proxy", name: "网关与代理", icon: "🌐" },
@@ -315,12 +405,99 @@ const categories = [
   { key: "ai", name: "AI 与大模型", icon: "🤖" },
 ];
 
+/** 单机上下文：作为 /servers/:id 子页嵌入时锁定该节点，不读写全局记忆。 */
+function readRouteServerId(): string {
+  const id = route.params.id;
+  return typeof id === "string" && id ? id : "";
+}
+const routeServerId = ref(readRouteServerId());
+/** 单机上下文：位于 /servers/:id/* 下，目标节点强锁定。 */
+const isSingleContext = computed(() => !!routeServerId.value);
+/** 父页托管（全局容器页内嵌，传入 serverId）：目标由父页持有，不回写全局记忆。 */
+const isParentManaged = computed(() => !isSingleContext.value && (props.hideHead || !!props.serverId));
+/** 锁定节点：路由 :id 优先，其次父页传入的 serverId。 */
+const lockedServerId = computed(() => routeServerId.value || props.serverId || "");
 const { servers, refresh } = useServers();
-const targetServerId = ref(localStorage.getItem("last_store_server") || "");
+const targetServerId = ref(lockedServerId.value || localStorage.getItem("last_store_server") || "");
 const currentServer = computed(() => servers.value.find(s => s.id === targetServerId.value));
+const serverOnline = computed(() => currentServer.value?.status === "online");
 const currentCat = ref("all");
 const searchQuery = ref("");
 const refreshing = ref(false);
+
+// ---- Docker 环境检测与分流提示 ----
+type DockerEnv = "checking" | "ok" | "missing" | "daemon" | "error" | "unknown";
+const rootRef = ref<HTMLElement | null>(null);
+/** 作为父页 v-show 隐藏时不必发起远端检测，首次可见再测。 */
+const storeVisible = ref(false);
+let visibilityObserver: IntersectionObserver | undefined;
+const dockerEnv = ref<DockerEnv>("unknown");
+/** 由状态派生，避免多次提前返回导致 loading 卡死。 */
+const dockerEnvChecking = computed(() => dockerEnv.value === "checking");
+const dockerEnvServerId = ref("");
+const envBlocked = computed(() => !serverOnline.value || dockerEnv.value === "missing" || dockerEnv.value === "daemon");
+const ENV_CHECK_SCRIPT = [
+  "command -v docker >/dev/null 2>&1 || { echo ENV:DOCKER_MISSING; exit 0; }",
+  "docker info >/dev/null 2>&1 && echo ENV:DOCKER_OK || echo ENV:DOCKER_DAEMON"
+].join("\n");
+async function checkDockerEnv(force = false) {
+  const serverId = targetServerId.value;
+  if (!serverId) { dockerEnv.value = "unknown"; dockerEnvServerId.value = ""; return; }
+  // 离线节点无法执行检测，等其恢复在线后由 watch 重新触发。
+  if (!serverOnline.value) { dockerEnv.value = "unknown"; dockerEnvServerId.value = ""; return; }
+  if (!force && dockerEnvServerId.value === serverId && dockerEnv.value !== "error" && dockerEnv.value !== "unknown") return;
+  // 父页已提供容器快照：说明 Docker 正常，强制刷新时不必再下发远端探测命令。
+  if (!force && props.containers.length > 0) {
+    dockerEnv.value = "ok";
+    dockerEnvServerId.value = serverId;
+    return;
+  }
+  dockerEnvServerId.value = serverId;
+  dockerEnv.value = "checking";
+  try {
+    const r = await runExecAndWait(serverId, ENV_CHECK_SCRIPT, 3);
+    // 期间切换了节点则丢弃旧结果，避免把 A 机环境显示到 B 机。
+    if (targetServerId.value !== serverId) return;
+    if (/ENV:DOCKER_OK/.test(r.output)) dockerEnv.value = "ok";
+    else if (/ENV:DOCKER_MISSING/.test(r.output)) dockerEnv.value = "missing";
+    else if (/ENV:DOCKER_DAEMON/.test(r.output)) dockerEnv.value = "daemon";
+    else dockerEnv.value = "error";
+  } catch {
+    if (targetServerId.value === serverId) dockerEnv.value = "error";
+  }
+}
+/** 仅在组件可见时自动检测，避免隐藏 Tab 也下发远端命令。 */
+function checkEnvIfVisible() {
+  if (storeVisible.value && serverOnline.value) void checkDockerEnv(true);
+}
+
+// ---- Docker 未就绪排查指引 ----
+const envHelpVisible = ref(false);
+const envHelpKind = ref<"missing" | "daemon">("missing");
+interface EnvHelpStep { title: string; desc: string; cmd?: string }
+const envHelpSteps = computed<EnvHelpStep[]>(() => envHelpKind.value === "missing" ? [
+  { title: "确认系统与权限", desc: "使用 root 或有 sudo 权限的账号登录该服务器。", cmd: "id -u" },
+  { title: "一键安装 Docker", desc: "返回容器管理页点「一键安装 Docker」，或手动执行：", cmd: "curl -fsSL https://get.docker.com | sh" },
+  { title: "确认安装完成", desc: "安装后校验版本与守护进程状态：", cmd: "docker --version && docker info" },
+  { title: "回到本页重新检测", desc: "点击横幅上的「重新检测」；检测通过后即可一键部署应用。" }
+] : [
+  { title: "检查守护进程状态", desc: "确认 docker 服务已启动并设为开机自启：", cmd: "systemctl status docker || service docker status" },
+  { title: "启动 Docker 服务", desc: "可在容器管理页点「启动 Docker 服务」，或手动执行：", cmd: "systemctl enable --now docker" },
+  { title: "检查当前账号权限", desc: "若提示 permission denied，需要 root 或将账号加入 docker 组：", cmd: "sudo usermod -aG docker $USER" },
+  { title: "查看守护进程日志", desc: "启动失败时读取最近的错误信息：", cmd: "journalctl -u docker -n 50 --no-pager" },
+  { title: "回到本页重新检测", desc: "确认 docker info 可用后点「重新检测」。" }
+]);
+function openEnvHelp(kind: "missing" | "daemon") { envHelpKind.value = kind; envHelpVisible.value = true; }
+/** 模板用：按当前检测结果打开对应指引（避免模板内对 ref 做类型收窄）。 */
+function openEnvHelpCurrent() {
+  openEnvHelp(dockerEnv.value === "daemon" ? "daemon" : "missing");
+}
+const envHint = computed(() => {
+  if (!serverOnline.value) return "当前节点离线，无法部署应用。";
+  if (dockerEnv.value === "missing") return "该服务器尚未安装 Docker，部署前请先安装。";
+  if (dockerEnv.value === "daemon") return "Docker 守护进程不可用，部署前请先启动服务。";
+  return "";
+});
 
 /** 应用商店安装器实际解析的宿主端口，优先使用快照中的真实映射。 */
 interface InstalledInfo { container: { id?: string; name: string; image: string; state?: string }; ports: string[]; url?: string }
@@ -493,9 +670,10 @@ function showProgressFor(job: StoredDeployJob, restoring = false) {
   progressDialogVisible.value = true;
 }
 
-function resumeDeployment() {
+function resumeDeployment(onlyServerId?: string) {
   const jobs = readJobs();
   for (const job of jobs) {
+    if (onlyServerId && job.serverId !== onlyServerId) continue;
     if (Date.now() - job.startedAt > 86400000) { removeJob(job); continue; }
     if (!/^[a-zA-Z0-9-]{8,80}$/.test(job.jobId) ||
         !(Number.isInteger(job.port) && job.port >= 1 && job.port <= 65535)) { removeJob(job); continue; }
@@ -557,6 +735,7 @@ async function startDeploy() {
   if (isDeploying || !selectedApp.value || !targetServerId.value) return;
   const app = selectedApp.value;
   if (!currentServer.value || currentServer.value.status !== "online") { ElMessage.error("目标服务器离线，无法部署"); return; }
+  if (envBlocked.value) { ElMessage.error(envHint.value || "Docker 环境未就绪，无法部署"); openEnvHelpCurrent(); return; }
   const jobId = newJobId();
   let plan: DockerDeployJob;
   try {
@@ -616,7 +795,18 @@ function openInstalledApp(app: StoreApp) {
   window.open(info.url, "_blank", "noopener,noreferrer");
 }
 function openWebUrl(url: string) { window.open(url, "_blank", "noopener,noreferrer"); }
-function goToContainers() { progressDialogVisible.value = false; emit("goToContainers"); router.push("/containers"); }
+
+/** 容器页跳转：单机上下文内保持 /servers/:id/containers，不跳出当前节点。 */
+function goToContainers() {
+  progressDialogVisible.value = false;
+  emit("goToContainers");
+  // 嵌在容器页（单机或全局 Tab）：父组件已切回容器列表 Tab，不能再 push 造成路由重挂。
+  const inContainersRoute = /\/containers\/?$/.test(route.path);
+  if (props.hideHead || inContainersRoute) return;
+  const sid = lockedServerId.value || readRouteServerId() || targetServerId.value;
+  if (sid) router.push(`/servers/${encodeURIComponent(sid)}/containers`);
+  else router.push("/containers");
+}
 
 // ---- 已安装实例管理 ----
 const manageVisible = ref(false);
@@ -626,6 +816,31 @@ const manageLogVisible = ref(false);
 const manageLogText = ref("");
 const manageLogLoading = ref(false);
 const logLines = ref(100);
+const logRefreshInterval = ref(0);
+const logUpdatedAt = ref("");
+let logTimer: number | undefined;
+
+function stopLogAutoRefresh() {
+  if (logTimer) { window.clearInterval(logTimer); logTimer = undefined; }
+}
+function startLogAutoRefresh() {
+  stopLogAutoRefresh();
+  if (logRefreshInterval.value <= 0 || !manageLogVisible.value) return;
+  logTimer = window.setInterval(() => {
+    if (!manageLogVisible.value) { stopLogAutoRefresh(); return; }
+    if (!manageLogLoading.value) void fetchManagedLogs();
+  }, logRefreshInterval.value);
+}
+function onLogRefreshIntervalChange(value: unknown) {
+  const next = Number(value);
+  logRefreshInterval.value = Number.isFinite(next) && next > 0 ? next : 0;
+  startLogAutoRefresh();
+}
+async function copyLogText() {
+  if (!manageLogText.value) return;
+  try { await navigator.clipboard.writeText(manageLogText.value); ElMessage.success("日志已复制"); }
+  catch { ElMessage.warning("复制失败，请手动选择复制"); }
+}
 const managedInfo = computed(() => manageApp.value ? installedOf(manageApp.value) : undefined);
 const managedContainer = computed(() => managedInfo.value?.container);
 
@@ -647,14 +862,19 @@ async function managedControl(action: "start" | "stop" | "restart") {
 async function openInstalledLogs() {
   manageLogVisible.value = true;
   await fetchManagedLogs();
+  startLogAutoRefresh();
 }
 async function fetchManagedLogs() {
   const c = managedContainer.value;
-  if (!c || !targetServerId.value) return;
+  const serverId = targetServerId.value;
+  if (!c || !serverId) return;
   manageLogLoading.value = true;
   try {
-    const r = await runExecAndWait(targetServerId.value, escapedCommand(["docker", "logs", `--tail=${logLines.value}`, c.name]));
+    const r = await runExecAndWait(serverId, escapedCommand(["docker", "logs", `--tail=${logLines.value}`, c.name]));
+    // 请求期间切换了服务器/关闭了弹窗时，丢弃过期结果。
+    if (targetServerId.value !== serverId) return;
     manageLogText.value = r.ok ? (r.output || "（无日志输出）") : errMsg(new Error(r.output), "获取日志失败");
+    logUpdatedAt.value = new Date().toLocaleTimeString();
   } finally { manageLogLoading.value = false; }
 }
 async function uninstallManaged() {
@@ -782,6 +1002,7 @@ function parseEnvLines(text: string): Record<string, string> {
 async function submitCustomDeploy() {
   if (!targetServerId.value || customBusy.value) return;
   if (!currentServer.value || currentServer.value.status !== "online") { ElMessage.error("目标服务器离线，无法部署"); return; }
+  if (envBlocked.value) { ElMessage.error(envHint.value || "Docker 环境未就绪，无法部署"); openEnvHelpCurrent(); return; }
   const appId = customMode.value === "image" ? `custom-${customForm.value.name}` : `compose-${customCompose.value.project}`;
   const job = findJob(targetServerId.value, appId);
   if (job) { ElMessage.warning("该任务尚未确认，请先查看状态"); showProgressFor(job, true); resumeDeployment(); return; }
@@ -836,11 +1057,16 @@ async function submitCustomDeploy() {
   } finally { customBusy.value = false; }
 }
 
+/** 单机/父页托管上下文只认锁定节点；全局模式才读写 last_store_server。 */
 function loadServers() {
-  if (props.serverId && servers.value.some(s => s.id === props.serverId)) targetServerId.value = props.serverId;
-  else if (!targetServerId.value || !servers.value.some(s => s.id === targetServerId.value)) {
+  const locked = lockedServerId.value;
+  if (locked) { targetServerId.value = locked; return; }
+  if (!targetServerId.value || !servers.value.some(s => s.id === targetServerId.value)) {
     const first = servers.value.find(s => s.status === "online");
-    if (first) { targetServerId.value = first.id; localStorage.setItem("last_store_server", first.id); }
+    if (first) {
+      targetServerId.value = first.id;
+      if (!isParentManaged.value) localStorage.setItem("last_store_server", first.id);
+    }
   }
 }
 function catCount(key: string): number { return key === "all" ? STORE_APPS.length : STORE_APPS.filter(a => a.category === key).length; }
@@ -854,12 +1080,81 @@ function canUpgradeApp(appItem: StoreApp): boolean {
   const info = installedOf(appItem);
   return canManagedUpgrade(appItem.id, !!appItem.containerDataPath) && !!info && info.container.state === "running";
 }
-function onServerChange(id: string) { targetServerId.value = id; localStorage.setItem("last_store_server", id); emit("update:serverId", id); }
-async function refreshStore() { refreshing.value = true; try { await refresh(); loadServers(); ElMessage.success("状态已刷新"); } finally { refreshing.value = false; } }
+function onServerChange(id: string) {
+  if (isSingleContext.value) {
+    // 单机上下文禁止改目标：始终回到锁定节点。
+    targetServerId.value = lockedServerId.value;
+    return;
+  }
+  targetServerId.value = id;
+  // 父页托管时由父页保存选择，不污染全局 last_store_server。
+  if (!isParentManaged.value) localStorage.setItem("last_store_server", id);
+  emit("update:serverId", id);
+}
+async function refreshStore() {
+  refreshing.value = true;
+  try {
+    await refresh();
+    loadServers();
+    await checkDockerEnv(true);
+    ElMessage.success("状态已刷新");
+  } finally { refreshing.value = false; }
+}
 
-watch(() => props.serverId, id => { if (id && id !== targetServerId.value) targetServerId.value = id; });
-onMounted(async () => { await refresh(); loadServers(); resumeDeployment(); });
-onUnmounted(() => { deployEpoch.invalidate(); for (const e of perJobEpoch.values()) e.invalidate(); });
+// 切换目标节点：清空上一节点的日志弹窗与环境状态，避免串台。
+watch(targetServerId, (id, old) => {
+  if (id === old) return;
+  stopLogAutoRefresh();
+  manageLogVisible.value = false;
+  manageLogText.value = "";
+  logUpdatedAt.value = "";
+  envHelpVisible.value = false;
+  dockerEnv.value = "unknown";
+  dockerEnvServerId.value = "";
+  checkEnvIfVisible();
+});
+watch(() => props.serverId, id => {
+  if (id && id !== targetServerId.value) targetServerId.value = id;
+});
+// 同一路由组件内切换节点（/servers/A/containers → /servers/B/containers）也要锁新节点。
+watch(() => readRouteServerId(), id => {
+  routeServerId.value = id;
+  if (id && id !== targetServerId.value) targetServerId.value = id;
+});
+watch(serverOnline, online => {
+  if (!online) { dockerEnv.value = "unknown"; dockerEnvServerId.value = ""; return; }
+  checkEnvIfVisible();
+});
+onMounted(async () => {
+  await refresh();
+  loadServers();
+  resumeDeployment(lockedServerId.value || undefined);
+  // 父页用 v-show 切 Tab 时组件仍在 DOM：用交叉观察判断是否真正可见。
+  if (rootRef.value) {
+    storeVisible.value = rootRef.value.offsetParent !== null;
+    if (typeof IntersectionObserver !== "undefined") {
+      visibilityObserver = new IntersectionObserver(entries => {
+        const visible = !!entries[0]?.isIntersecting;
+        const wasHidden = !storeVisible.value;
+        storeVisible.value = visible;
+        if (visible && wasHidden) checkEnvIfVisible();
+      }, { threshold: 0 });
+      visibilityObserver.observe(rootRef.value);
+    }
+  } else {
+    storeVisible.value = true;
+  }
+  if (storeVisible.value) checkEnvIfVisible();
+});
+onUnmounted(() => {
+  stopLogAutoRefresh();
+  visibilityObserver?.disconnect();
+  visibilityObserver = undefined;
+  deployEpoch.invalidate();
+  for (const e of perJobEpoch.values()) e.invalidate();
+  perJobEpoch.clear();
+  perJobBusy.clear();
+});
 </script>
 
 <style scoped>
@@ -921,6 +1216,19 @@ onUnmounted(() => { deployEpoch.invalidate(); for (const e of perJobEpoch.values
 .manage-info { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 .manage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .log-dialog-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.log-status-line { display: flex; align-items: center; gap: 6px; font-size: 11.5px; margin-bottom: 8px; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.env-hint { gap: 8px; color: var(--warn); background: var(--warn-bg); border-color: var(--warn); font-size: 12.5px; line-height: 1.5; }
+.env-help { display: flex; flex-direction: column; gap: 14px; }
+.env-help-lead { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 13px; color: var(--ink); line-height: 1.6; }
+.env-help-steps { display: flex; flex-direction: column; gap: 12px; }
+.env-help-step { display: flex; gap: 10px; }
+.step-no { width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.step-body { flex: 1; min-width: 0; }
+.step-title { font-size: 13px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
+.step-desc { font-size: 12px; line-height: 1.6; }
+.step-cmd { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--term-bg, #0b0f19); color: var(--term-fg, #e2e8f0); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; white-space: pre; }
 .log-textarea :deep(.el-textarea__inner) { background: var(--term-bg, #0b0f19); color: var(--term-fg, #e2e8f0); border-color: var(--border); line-height: 1.6; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }

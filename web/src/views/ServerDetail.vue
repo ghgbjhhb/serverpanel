@@ -24,8 +24,15 @@
         </div>
 
         <div class="spec-item">
+          <span class="spec-label">主机名</span>
+          <div class="spec-val mono" :title="s.hostname || '—'">{{ s.hostname || '—' }}</div>
+        </div>
+
+        <div class="spec-item">
           <span class="spec-label">系统与架构</span>
-          <div class="spec-val" :title="s.os || '—'">{{ s.os || "—" }} <span class="tag-arch">{{ s.arch || "—" }}</span></div>
+          <div class="spec-val" :title="`${s.os || '—'} · ${s.arch || '—'}`">
+            {{ platformLabel(s) }} <span class="tag-arch">{{ s.arch || "—" }}</span>
+          </div>
         </div>
 
         <div class="spec-item">
@@ -121,6 +128,21 @@
       </div>
     </div>
 
+    <!-- TLS 证书到期监控（有上报数据时展示） -->
+    <div v-if="certRows.length" class="card cert-card">
+      <div class="card-title-bar">
+        <h3>TLS 证书到期监控 <span class="muted">共 {{ certRows.length }} 个域名</span></h3>
+        <el-button size="small" type="primary" plain @click="goManage('certs')">管理监控清单</el-button>
+      </div>
+      <div class="cert-grid">
+        <div v-for="row in certRows" :key="row.domain" class="cert-item" :class="certLevel(row.days)">
+          <div class="cert-domain" :title="row.domain">{{ row.domain }}</div>
+          <div class="cert-days mono">{{ row.daysLabel }}</div>
+          <div class="cert-hint">{{ row.hint }}</div>
+        </div>
+      </div>
+    </div>
+
     <!-- 历史监控图表 -->
     <div class="card chart-card">
       <div class="chart-head">
@@ -148,8 +170,12 @@
           <i class="legend-line" :style="{ '--legend-color': item.color }"></i>{{ item.name }}
         </span>
       </div>
-      <div ref="chart" class="performance-chart" role="img" :aria-label="'性能趋势：' + trendLegend.map(e => e.name).join('、')"></div>
-    </div>
+      <div ref="chart" v-show="!trendError" class="performance-chart" role="img" :aria-label="'性能趋势：' + trendLegend.map(e => e.name).join('、')"></div>
+        <div v-if="trendError" class="trend-placeholder">
+          <span>趋势数据暂时无法读取</span>
+          <el-button link type="primary" @click="draw">重试</el-button>
+        </div>
+      </div>
 
     <!-- 按小时累计的真实流量；不同于上方网络速率图 B/s -->
     <div class="card hourly-card">
@@ -185,13 +211,19 @@
           <span class="muted">{{ (lm?.disks ?? []).length }} 个挂载分区</span>
         </div>
         <el-table :data="lm?.disks ?? []" size="small" v-loading="loading">
-          <el-table-column prop="path" label="挂载路径" min-width="100" />
-          <el-table-column label="已用 / 总量" min-width="120">
+          <el-table-column prop="path" label="挂载路径" min-width="90" show-overflow-tooltip />
+          <el-table-column label="文件系统" width="88">
+            <template #default="{ row }"><span class="mono fs-tag">{{ row.fstype || '—' }}</span></template>
+          </el-table-column>
+          <el-table-column label="已用 / 总量" min-width="112">
             <template #default="{ row }">
               <span class="mono">{{ fmtBytes(row.used) }} / {{ fmtBytes(row.total) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="使用率" width="130">
+          <el-table-column label="剩余可用" width="90">
+            <template #default="{ row }"><span class="mono free-space">{{ fmtBytes(Math.max(0, row.total - row.used)) }}</span></template>
+          </el-table-column>
+          <el-table-column label="使用率" width="118">
             <template #default="{ row }">
               <div class="disk-bar-wrap">
                 <span class="disk-val mono" :class="heat(row.usage)">{{ row.usage.toFixed(0) }}%</span>
@@ -213,25 +245,33 @@
               服务状态 ({{ svcRows.length }})
             </button>
             <button class="switch-btn" :class="{ on: activeTab === 'proc' }" @click="activeTab = 'proc'">
-              进程 Top ({{ (lm?.procs ?? []).length }})
+              进程 Top ({{ procRows.length }})
             </button>
           </div>
         </div>
 
         <!-- 服务状态列表 -->
         <div v-show="activeTab === 'svc'">
+          <div class="svc-toolbar">
+            <span class="muted">状态变更后自动校验（2s / 4.5s / 8s）</span>
+          </div>
           <el-table :data="svcRows" size="small" v-loading="loading">
-            <el-table-column prop="name" label="服务名称" min-width="120" />
-            <el-table-column label="运行状态" width="90">
+            <el-table-column prop="name" label="服务名称" min-width="105" show-overflow-tooltip />
+            <el-table-column label="运行状态" width="80">
               <template #default="{ row }">
-                <span class="st" :class="row.ok ? 'ok' : 'bad'">{{ row.status }}</span>
+                <span class="st" :class="svcStateClass(row.status)">{{ row.status }}</span>
               </template>
             </el-table-column>
-            <el-table-column v-if="!isWindows(s) || s?.capabilities?.['service_control.windows.v1']" label="操作" width="150" align="right">
+            <el-table-column v-if="!isWindows(s) || s?.capabilities?.['service_control.windows.v1']" label="操作" width="220" align="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'restart')">重启</el-button>
-                <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'start')">启动</el-button>
-                <el-button v-if="row.ok" link type="danger" size="small" :loading="svcBusy === row.name" @click="controlSvc(row.name, 'stop')">停止</el-button>
+                <el-button link type="primary" size="small" :loading="svcBusy === `${row.name}:restart`" @click="controlSvc(row.name, 'restart')">重启</el-button>
+                <el-button v-if="!row.ok" link type="success" size="small" :loading="svcBusy === `${row.name}:start`" @click="controlSvc(row.name, 'start')">启动</el-button>
+                <el-button v-if="row.ok" link type="danger" size="small" :loading="svcBusy === `${row.name}:stop`" @click="controlSvc(row.name, 'stop')">停止</el-button>
+                <template v-if="!isWindows(s)">
+                  <el-button link size="small" :loading="svcBusy === `${row.name}:enable`" @click="controlSvc(row.name, 'enable')">设为自启</el-button>
+                  <el-button link size="small" :loading="svcBusy === `${row.name}:disable`" @click="controlSvc(row.name, 'disable')">取消自启</el-button>
+                  <el-button link size="small" @click="viewServiceLogs(row.name)">查看日志</el-button>
+                </template>
               </template>
             </el-table-column>
           </el-table>
@@ -240,22 +280,39 @@
 
         <!-- 进程 Top 列表 -->
         <div v-show="activeTab === 'proc'">
-          <el-table :data="lm?.procs ?? []" size="small" v-loading="loading">
-            <el-table-column prop="pid" label="PID" width="70" />
-            <el-table-column prop="name" label="进程名" min-width="120" show-overflow-tooltip />
-            <el-table-column label="CPU" width="75">
+          <div class="proc-toolbar">
+            <el-input v-model="procQuery" size="small" clearable placeholder="搜索进程名 / PID / User / Cmd" class="proc-search" />
+            <div class="proc-sort">
+              <button class="switch-btn" :class="{ on: procSort === 'cpu' }" @click="procSort = 'cpu'">按 CPU%</button>
+              <button class="switch-btn" :class="{ on: procSort === 'mem' }" @click="procSort = 'mem'">按内存%</button>
+            </div>
+          </div>
+          <el-table :data="procRows" size="small" v-loading="loading" :default-sort="{ prop: procSort, order: 'descending' }">
+            <el-table-column prop="pid" label="PID" width="66" />
+            <el-table-column prop="name" label="进程名" min-width="105" show-overflow-tooltip />
+            <el-table-column prop="user" label="User" width="85" show-overflow-tooltip />
+            <el-table-column label="Cmd" min-width="130">
+              <template #default="{ row }">
+                <span class="proc-cmd mono" :title="row.cmd || '—'">{{ row.cmd ? (row.cmd.length > 42 ? row.cmd.slice(0, 42) + '…' : row.cmd) : '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="CPU" width="72" prop="cpu" sortable>
               <template #default="{ row }"><span class="mono">{{ row.cpu.toFixed(1) }}%</span></template>
             </el-table-column>
-            <el-table-column label="内存" width="75">
+            <el-table-column label="内存" width="72" prop="mem" sortable>
               <template #default="{ row }"><span class="mono">{{ row.mem.toFixed(1) }}%</span></template>
             </el-table-column>
-            <el-table-column v-if="!isWindows(s)" label="操作" width="65" align="right">
+            <el-table-column label="操作" width="145" align="right">
               <template #default="{ row }">
-                <el-button link type="danger" size="small" @click="killProc(row)">结束</el-button>
+                <template v-if="row.pid > 1">
+                  <el-button link type="warning" size="small" @click="killProc(row, false)">优雅终止</el-button>
+                  <el-button link type="danger" size="small" @click="killProc(row, true)">强制结束</el-button>
+                </template>
+                <span v-else class="muted">受保护</span>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-if="!loading && !(lm?.procs ?? []).length" description="暂无进程数据" />
+          <el-empty v-if="!loading && !procRows.length" description="暂无匹配的进程数据" />
         </div>
       </div>
     </div>
@@ -267,7 +324,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Activity } from "lucide-vue-next";
 import { LineChart } from "echarts/charts";
@@ -289,6 +346,7 @@ import RingGauge from "../components/RingGauge.vue";
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
 const route = useRoute();
+const router = useRouter();
 const { theme } = useTheme();
 // 图表系列色固定（两套主题均保持高对比）；轴/网格/tooltip 颜色按主题读取 CSS 变量。
 const chartPalette = {
@@ -352,6 +410,7 @@ const trendLegend = computed(() => ({
 })[metricType.value]);
 const hourlyChart = ref<HTMLElement>();
 const hourlyApi = useECharts(hourlyChart);
+const trendError = ref(false);
 const hourlyReport = ref<HourlyTrafficReport | null>(null);
 const hourlyLoading = ref(false);
 const hourlyError = ref(false);
@@ -359,14 +418,31 @@ const hourlyTotals = computed(() => makeHourlySeries(hourlyReport.value).totals)
 const hourlyHasData = computed(() => hourlyTotals.value.validHours > 0);
 const hourlyEpoch = createRequestEpoch();
 let hourlyAbort: AbortController | null = null;
-// service-control / kill 后的延迟刷新定时器（卸载时必须清理）
+// service-control / kill 后的多轮短轮询校验定时器（卸载、切机时必须清理）
 const pendingTimers = new Set<number>();
-function scheduleReload(delay: number) {
-  const id = window.setTimeout(() => {
-    pendingTimers.delete(id);
-    reload();
-  }, delay);
-  pendingTimers.add(id);
+/** 状态变更后 2s / 4.5s / 8s 三轮 reload；任一轮状态达到预期即停止。 */
+function scheduleVerify(serverId: string, expect: Record<string, string>) {
+  clearVerifyTimers();
+  for (const delay of [2000, 4500, 8000]) {
+    const id = window.setTimeout(() => {
+      pendingTimers.delete(id);
+      if (route.params.id !== serverId || s.value?.id !== serverId) return;
+      void reload().then(() => {
+        if (route.params.id !== serverId || s.value?.id !== serverId) return;
+        const after = s.value?.last_metrics?.services ?? {};
+        const ok = Object.entries(expect).every(([name, state]) => after[name] === state);
+        if (ok) {
+          clearVerifyTimers();
+          ElMessage.success("状态已生效");
+        }
+      });
+    }, delay);
+    pendingTimers.add(id);
+  }
+}
+function clearVerifyTimers() {
+  for (const id of pendingTimers) window.clearTimeout(id);
+  pendingTimers.clear();
 }
 
 const lm = computed(() => s.value?.last_metrics);
@@ -397,6 +473,59 @@ const svcRows = computed(() =>
   }))
 );
 
+/** 服务状态五态（+unknown）徽标：active 绿 / inactive 灰 / failed 红 / paused 橙 / pending 蓝 / unknown 灰。 */
+function svcStateClass(status: string) {
+  const key = (status || "unknown").toLowerCase();
+  if (key === "active" || key === "running") return "ok";
+  if (key === "failed") return "bad";
+  if (key === "paused") return "paused";
+  if (key === "pending" || key === "activating" || key === "reloading") return "pending";
+  return "idle";
+}
+
+function platformLabel(server: { os?: string }) {
+  const os = server.os || "";
+  return os.length > 28 ? os.slice(0, 28) + "…" : os || "—";
+}
+
+/** 证书剩余天数 → 展示文本与告警等级（-1 表示探测失败）。 */
+const certRows = computed(() =>
+  Object.entries(lm.value?.cert_expiry ?? {})
+    .sort((a, b) => a[1] - b[1])
+    .map(([domain, days]) => ({
+      domain,
+      days,
+      daysLabel: days < 0 ? "探测失败" : days === 0 ? "今日到期" : `${days} 天`,
+      hint: days < 0 ? "无法连接或证书无效" : days <= 7 ? "即将到期，请尽快续期" : days <= 30 ? "建议关注续期" : "有效期充足"
+    }))
+);
+function certLevel(days: number) {
+  return days < 0 ? "cert-bad" : days <= 7 ? "cert-bad" : days <= 30 ? "cert-warn" : "cert-ok";
+}
+
+const procQuery = ref("");
+const procSort = ref<"cpu" | "mem">("cpu");
+const procRows = computed(() => {
+  const q = procQuery.value.trim().toLowerCase();
+  const rows = (lm.value?.procs ?? []).map((p) => ({
+    ...p,
+    user: p.user || "",
+    cmd: p.cmd || ""
+  }));
+  const filtered = q
+    ? rows.filter((p) =>
+        [p.name, String(p.pid), p.user, p.cmd].some((v) => v.toLowerCase().includes(q)))
+    : rows;
+  return filtered.slice().sort((a, b) => procSort.value === "cpu" ? b.cpu - a.cpu : b.mem - a.mem);
+});
+
+function goManage(tab: string) {
+  void router.push({ path: `/servers/${encodeURIComponent(String(route.params.id))}/manage`, query: { tab } });
+}
+function viewServiceLogs(name: string) {
+  void router.push({ path: `/servers/${encodeURIComponent(String(route.params.id))}/logs`, query: { service: name } });
+}
+
 function heat(n: number) {
   return n >= 90 ? "hot" : n >= 75 ? "warm" : "";
 }
@@ -414,12 +543,18 @@ async function load() {
 }
 
 const svcBusy = ref("");
-async function controlSvc(name: string, act: "start" | "stop" | "restart") {
+const SAFE_SVC_NAME = /^[A-Za-z0-9_@:.\\-]+$/;
+async function controlSvc(name: string, act: "start" | "stop" | "restart" | "enable" | "disable") {
   const serverId = route.params.id as string;
-  const actNames = { start: "启动", stop: "停止", restart: "重启" };
+  const actNames = { start: "启动", stop: "停止", restart: "重启", enable: "设为自启", disable: "取消自启" };
+  // 服务名必须严格白名单，避免注入到 systemctl 命令（含防换行、防参数注入）。
+  if (!SAFE_SVC_NAME.test(name)) {
+    ElMessage.error("服务名称包含非法字符，已拒绝操作");
+    return;
+  }
   try {
     await ElMessageBox.confirm(`确定${actNames[act]}服务 ${name}？`, `${actNames[act]}服务`, {
-      type: act === "stop" ? "warning" : "info",
+      type: act === "stop" || act === "disable" ? "warning" : "info",
       confirmButtonText: "确定",
       cancelButtonText: "取消"
     });
@@ -430,19 +565,27 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
     ElMessage.warning("服务器已切换，取消服务操作");
     return;
   }
-  svcBusy.value = name;
+  svcBusy.value = `${name}:${act}`;
   try {
     if (isWindows(s.value)) {
+      if (act === "enable" || act === "disable") {
+        ElMessage.warning("Windows 节点的自启管理请前往「管理服务」页面");
+        return;
+      }
       const { data } = await api.post(`/servers/${encodeURIComponent(serverId)}/service-control`, { name, action: act, confirm: true });
       if (data?.status !== "accepted") throw new Error("服务操作未获确认，请检查服务状态");
-      ElMessage.success(`已向 Windows 提交${actNames[act]}请求，请稍后查看服务状态`);
-      scheduleReload(3000);
+      ElMessage.success(`已向 Windows 提交${actNames[act]}请求，正在校验状态`);
+      scheduleVerify(serverId, { [name]: act === "stop" ? "inactive" : "active" });
       return;
     }
-    const res = await runExecAndWait(serverId, `systemctl ${act} ${name}`);
+    // Linux：systemctl 启停 / 重启 / 自启管理，systemctl 原生选项不接受以 - 开头的服务名，故用 -- 分隔。
+    const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+    const res = await runExecAndWait(serverId, `systemctl ${act} -- ${q(name)}`);
     if (res.ok) {
-      ElMessage.success(`服务 ${name} 已执行${actNames[act]}`);
-      scheduleReload(1200);
+      ElMessage.success(`服务 ${name} 已执行${actNames[act]}，正在校验状态`);
+      if (act === "start" || act === "restart") scheduleVerify(serverId, { [name]: "active" });
+      else if (act === "stop") scheduleVerify(serverId, { [name]: "inactive" });
+      else await load();
     } else {
       ElMessage.error(`执行失败: ${res.output}`);
     }
@@ -453,26 +596,69 @@ async function controlSvc(name: string, act: "start" | "stop" | "restart") {
   }
 }
 
-async function killProc(row: { pid: number; name: string }) {
+async function killProc(row: { pid: number; name: string; user?: string; cmd?: string }, force: boolean) {
   const serverId = route.params.id as string;
+  // 严禁结束 PID <= 1（内核 / init）。
+  if (!Number.isInteger(row.pid) || row.pid <= 1) {
+    ElMessage.error("出于系统安全，禁止结束 PID <= 1 的进程");
+    return;
+  }
+  const win = isWindows(s.value);
+  const signal = force ? "KILL" : "TERM";
+  const detail = `进程 ${row.name} (PID: ${row.pid}, User: ${row.user || "—"})`;
   try {
-    await ElMessageBox.confirm(`结束进程 ${row.name} (PID: ${row.pid})？强制结束可能导致未保存数据丢失。`, "结束进程", {
-      type: "warning",
-      confirmButtonText: "结束进程",
-      cancelButtonText: "取消"
-    });
+    await ElMessageBox.confirm(
+      `${force ? "强制结束" : "优雅终止"} ${detail}？\n${force ? "强制结束将立即杀掉进程，可能导致未保存数据丢失。" : "将先发送 TERM 信号，给进程保存数据的机会。"}${win ? "\nWindows 节点将使用 taskkill 终止进程及其子进程。" : ""}`,
+      force ? "强制结束进程（危险）" : "优雅终止进程",
+      { type: force ? "error" : "warning", confirmButtonText: force ? "强制结束" : "优雅终止", cancelButtonText: "取消" }
+    );
   } catch {
     return;
+  }
+  if (force) {
+    // 强制结束二次确认：必须显式再次勾选。
+    try {
+      const { value } = await ElMessageBox.prompt("此操作不可撤销。请输入 YES 确认强制结束：", "再次确认强制结束", {
+        type: "error", confirmButtonText: "确认强制结束", cancelButtonText: "取消", inputPattern: /^YES$/,
+        inputErrorMessage: "请输入大写 YES"
+      });
+      if (value !== "YES") return;
+    } catch {
+      return;
+    }
   }
   if (route.params.id !== serverId || s.value?.id !== serverId) {
     ElMessage.warning("服务器已切换，取消结束进程");
     return;
   }
   try {
-    const res = await runExecAndWait(serverId, `kill -9 ${row.pid}`);
+    const script = win
+      ? `taskkill /PID ${row.pid} /T${force ? " /F" : ""}`
+      : `kill -${force ? "9" : "15"} -- ${row.pid}`;
+    const res = await runExecAndWait(serverId, script);
     if (res.ok) {
-      ElMessage.success(`已向进程 ${row.pid} 发送 SIGKILL`);
-      scheduleReload(1200);
+      ElMessage.success(`已${force ? "强制结束" : "优雅终止"}进程 ${row.pid}（${signal}）`);
+      if (force) {
+        await load();
+      } else {
+        // 优雅终止后按 2s / 4.5s / 8s 校验进程是否退出，退出即提示已生效。
+        const pid = row.pid;
+        clearVerifyTimers();
+        for (const delay of [2000, 4500, 8000]) {
+          const id = window.setTimeout(() => {
+            pendingTimers.delete(id);
+            if (route.params.id !== serverId || s.value?.id !== serverId) return;
+            void reload().then(() => {
+              if (route.params.id !== serverId || s.value?.id !== serverId) return;
+              if (!(s.value?.last_metrics?.procs ?? []).some((p) => p.pid === pid)) {
+                clearVerifyTimers();
+                ElMessage.success("进程已退出，已生效");
+              }
+            });
+          }, delay);
+          pendingTimers.add(id);
+        }
+      }
     } else {
       ElMessage.error(`结束失败: ${res.output}`);
     }
@@ -491,6 +677,7 @@ async function draw() {
     const selectedMetric = metricType.value;
     const m = await api.get(`/servers/${encodeURIComponent(serverID)}/metrics`, { params: { range: selectedRange } });
     if (s.value?.id !== serverID || selectedRange !== range.value || selectedMetric !== metricType.value) return;
+    trendError.value = false;
     const rows = (m.data.items ?? []) as MetricRow[];
     const xData = rows.map((r) => fmtAxis(r.created_at));
     const c = chartColors();
@@ -629,8 +816,10 @@ async function draw() {
         ]
       }, true);
     }
-  } catch {
-    /* 指标接口偶发失败不应中断 */
+  } catch (e: unknown) {
+    // 指标接口偶发失败：展示轻量错误态与重试按钮，不再静默白屏。
+    trendError.value = true;
+    void e;
   }
 }
 
@@ -724,6 +913,8 @@ watch(theme, () => {
 // 切换服务器必须刷新 BOTH charts; the former chart only drew on
 // the first mount and could keep displaying the previous server's history.
 watch(() => s.value?.id, async (id) => {
+  clearVerifyTimers();
+  trendError.value = false;
   const request = hourlyEpoch.issue();
   hourlyAbort?.abort();
   hourlyReport.value = null;
@@ -749,8 +940,7 @@ usePolling(() => {
 onUnmounted(() => {
   hourlyEpoch.invalidate();
   hourlyAbort?.abort();
-  for (const id of pendingTimers) window.clearTimeout(id);
-  pendingTimers.clear();
+  clearVerifyTimers();
 });
 </script>
 
@@ -950,6 +1140,21 @@ onUnmounted(() => {
 .legend-line { width: 17px; height: 3px; border-radius: 3px; background: var(--legend-color); position: relative; }
 .legend-line::after { content: ""; width: 6px; height: 6px; border: 2px solid var(--legend-color); background: var(--surface); border-radius: 100%; position: absolute; left: 5px; top: -3.5px; }
 .performance-chart { height: 270px; width: 100%; }
+.trend-placeholder { min-height: 270px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ink-3); font-size: 13px; }
+
+/* TLS 证书到期监控 */
+.cert-card { padding: 19px 24px; border-radius: 15px; }
+.cert-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.cert-item { display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; border: 1px solid var(--card-border); border-left: 3px solid var(--ok); border-radius: 10px; background: var(--surface); min-width: 0; }
+.cert-item.cert-warn { border-left-color: var(--warn); }
+.cert-item.cert-bad { border-left-color: var(--bad); }
+.cert-domain { font-size: 12px; font-weight: 650; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cert-days { font-size: 19px; font-weight: 770; color: var(--ok); }
+.cert-warn .cert-days { color: var(--warn); }
+.cert-bad .cert-days { color: var(--bad); }
+.cert-hint { font-size: 11px; color: var(--ink-3); }
+.cert-bad .cert-hint { color: var(--bad); }
+.cert-card .muted { font-size: 11px; font-weight: 400; margin-left: 6px; }
 
 /* The hourly traffic chart is cumulative bytes per UTC hour (not B/s). */
 .hourly-card { padding: 23px 25px 17px; border-radius: 16px; }
@@ -1014,6 +1219,18 @@ onUnmounted(() => {
 .m-bar-fill.warm { background: var(--warn); }
 .m-bar-fill.hot { background: var(--bad); }
 
+.fs-tag { font-size: 11px; color: var(--ink-3); }
+.free-space { color: var(--ok); font-size: 11.5px; }
+
+/* 服务 / 进程工具栏 */
+.svc-toolbar, .proc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.svc-toolbar .muted, .proc-toolbar .muted { font-size: 11px; }
+.proc-search { flex: 1; min-width: 160px; max-width: 280px; }
+.proc-sort { display: flex; gap: 2px; background: var(--hover); padding: 2px; border-radius: 8px; }
+.proc-cmd { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: 11px; color: var(--ink-2); cursor: help; }
+.st.paused { background: var(--warn-bg); color: var(--warn); }
+.st.pending { background: var(--info-bg); color: var(--info); }
+.st.idle { background: var(--hover); color: var(--ink-3); }
 /* Tab 切换按纽 */
 .tab-switch {
   display: flex;

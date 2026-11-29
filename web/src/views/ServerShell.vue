@@ -23,8 +23,8 @@
     </div>
     <StatusBanner v-if="s && s.status !== 'online'" level="error" title="机器离线"
       :detail="`最后心跳 ${ago(s.last_heartbeat)}，终端/下发不可用`" />
-    <StatusBanner v-else-if="applyFailed" level="warn" title="最近下发失败"
-      :detail="s?.last_apply || ''" />
+    <StatusBanner v-else-if="applyFailure.failed" level="warn" title="最近下发失败"
+      :detail="applyFailure.detail" />
     <div class="tabs" role="tablist">
       <button v-for="t in tabs" :key="t.to" class="tab" role="tab" :aria-selected="on(t.to)" :class="{ on: on(t.to) }" @click="$router.push(t.to)">{{ t.label }}</button>
     </div>
@@ -44,7 +44,9 @@ import { ArrowLeft } from "lucide-vue-next";
 import { ago } from "../api";
 import { useServer, useServers } from "../composables/useServers";
 import StatusBanner from "../components/StatusBanner.vue";
-import { isWindows, supportsEventLog, supportsTerminal } from "../utils/nodePlatform";
+import {
+  supportsContainers, supportsFirewall, supportsFrp, supportsLogs, supportsRealm, supportsTerminal
+} from "../utils/nodePlatform";
 import { serverAddress } from "../utils/serverAddress";
 const route = useRoute();
 const router = useRouter();
@@ -60,26 +62,46 @@ const paneKey = computed(() => {
 });
 const tabs = computed(() => {
   const base = `/servers/${id.value}`;
-  const windows = isWindows(s.value);
   return [
     { label: "概览", to: base },
     ...(s.value && supportsTerminal(s.value) ? [{ label: "终端", to: base + "/terminal" }] : []),
-    ...(!windows ? [
-      { label: "防火墙", to: base + "/firewall" },
-      { label: "端口转发", to: base + "/realm" },
-      { label: "容器", to: base + "/containers" },
-    ] : []),
-    ...(!windows || supportsEventLog(s.value) ? [{ label: "日志", to: base + "/logs" }] : []),
+    ...(s.value && supportsFirewall(s.value) ? [{ label: "防火墙", to: base + "/firewall" }] : []),
+    ...(s.value && supportsRealm(s.value) ? [{ label: "端口转发", to: base + "/realm" }] : []),
+    ...(s.value && supportsFrp(s.value) ? [{ label: "内网穿透", to: base + "/frp" }] : []),
+    ...(s.value && supportsContainers(s.value) ? [{ label: "容器", to: base + "/containers" }] : []),
+    ...(s.value && supportsLogs(s.value) ? [{ label: "日志", to: base + "/logs" }] : []),
     { label: "文件", to: base + "/files" },
     { label: "管理", to: base + "/manage" }
   ];
 });
-const unsupportedPage = computed(() => !!s.value && (
-  (route.path === `/servers/${id.value}/terminal` && !supportsTerminal(s.value)) ||
-  (isWindows(s.value) && ["firewall", "realm", "containers"].some(part => route.path === `/servers/${id.value}/${part}`)) ||
-  (isWindows(s.value) && !supportsEventLog(s.value) && route.path === `/servers/${id.value}/logs`)
-));
-const applyFailed = computed(() => !!s.value?.last_apply && /fail|error/i.test(s.value.last_apply));
+const unsupportedPage = computed(() => {
+  const server = s.value;
+  if (!server) return false;
+  const p = (part: string) => route.path === `/servers/${id.value}/${part}`;
+  return (p("terminal") && !supportsTerminal(server))
+    || (p("firewall") && !supportsFirewall(server))
+    || (p("realm") && !supportsRealm(server))
+    || (p("frp") && !supportsFrp(server))
+    || (p("containers") && !supportsContainers(server))
+    || (p("logs") && !supportsLogs(server));
+});
+// 优先读取按模块维度的下发记录，拼出失败模块与详情；无该字段时回退到旧的 last_apply 字符串。
+const applyFailure = computed(() => {
+  const server = s.value;
+  if (!server) return { failed: false, detail: "" };
+  const byKind = server.last_apply_by_kind;
+  if (byKind && typeof byKind === "object") {
+    const failed = Object.entries(byKind).filter(([, rec]) =>
+      !!rec && (rec.status === "fail" || rec.status === "error" || /fail|error/i.test(rec.status || ""))
+    );
+    if (failed.length) {
+      const detail = failed.map(([kind, rec]) => `[${kind}] ${rec.message || rec.status}`).join("；");
+      return { failed: true, detail };
+    }
+  }
+  const legacy = server.last_apply || "";
+  return { failed: /fail|error/i.test(legacy), detail: legacy };
+});
 function on(to: string) {
   const p = route.path.replace(/\/$/, "");
   if (to === `/servers/${id.value}`) return p === to;
