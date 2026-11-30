@@ -103,6 +103,14 @@ func TestMetricsSplitWritesAndQueries(t *testing.T) {
 		t.Fatalf("GetLatestProbes: %#v", probes)
 	}
 
+	// 生产环境迁移后，主库已不存在两张时序表。
+	if err := app.MigrateMetricsToDedicatedDB(); err != nil {
+		t.Fatal(err)
+	}
+	if app.DB.Migrator().HasTable(&ServerMetric{}) || app.DB.Migrator().HasTable(&NetworkProbeSample{}) {
+		t.Fatal("legacy metrics tables remain in main database")
+	}
+
 	// 删除服务器：主事务 + 时序库清理均正常。
 	tk := login(t, app)
 	r := app.Router()

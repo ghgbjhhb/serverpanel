@@ -31,13 +31,18 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 	}
 	// 整个事务交给 retrySQLiteWrite：SQLite 单写者，删除涉及十余张表，
 	// 与 janitor/指标落库并发时可能撞 SQLITE_BUSY，重试必须重开事务。
+	metricsDB := a.metricsDB()
 	err := retrySQLiteWrite(func() error {
 		return a.DB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Where("server_id = ?", id).Delete(&AgentToken{}).Error; err != nil {
 				return err
 			}
-			if err := tx.Where("server_id = ?", id).Delete(&ServerMetric{}).Error; err != nil {
-				return err
+			if metricsDB == a.DB {
+				for _, model := range MetricsModels() {
+					if err := tx.Where("server_id = ?", id).Delete(model).Error; err != nil {
+						return err
+					}
+				}
 			}
 			if err := tx.Where("server_id = ?", id).Delete(&TrafficDay{}).Error; err != nil {
 				return err
@@ -60,9 +65,6 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 				return err
 			}
 			if err := tx.Where("key = ? OR key LIKE ?", id, id+"|%").Delete(&AlertStreak{}).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("server_id = ?", id).Delete(&NetworkProbeSample{}).Error; err != nil {
 				return err
 			}
 			if err := tx.Where("server_id = ?", id).Delete(&AgentConnectionRecord{}).Error; err != nil {
@@ -106,13 +108,17 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "delete failed; rolled back"})
 		return
 	}
-	// 主库事务已提交；时序库（或单库回退时的同库）单独清理，写失败仅记日志，
-	// 不回滚主库删除：孤儿指标由 janitor 保留期兜底。
-	metricsDB := a.metricsDB()
-	for _, model := range []any{&ServerMetric{}, &NetworkProbeSample{}} {
-		m := model
+	// 独立时序库在主库提交后单独清理；单库模式已在主事务中完成。
+	if metricsDB != a.DB {
 		if err := retrySQLiteWrite(func() error {
-			return metricsDB.Where("server_id = ?", id).Delete(m).Error
+			return metricsDB.Transaction(func(tx *gorm.DB) error {
+				for _, model := range MetricsModels() {
+					if err := tx.Where("server_id = ?", id).Delete(model).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			})
 		}); err != nil {
 			logHub("delete server metrics cleanup failed for " + id + ": " + err.Error())
 		}
