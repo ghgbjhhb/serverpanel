@@ -477,8 +477,12 @@ func nftTableCommands(rules []FirewallRule) []string {
 			}
 			switch p {
 			case "icmp":
-				lines = append(lines, "    "+srcClause+"ip protocol icmp "+verdict+commentClause)
-				lines = append(lines, "    ip6 nexthdr icmpv6 "+verdict+commentClause)
+				if srcClause == "" || !strings.Contains(src, ":") {
+					lines = append(lines, "    "+srcClause+"ip protocol icmp "+verdict+commentClause)
+				}
+				if srcClause == "" || strings.Contains(src, ":") {
+					lines = append(lines, "    "+srcClause+"meta l4proto ipv6-icmp "+verdict+commentClause)
+				}
 			default:
 				dport := fmt.Sprintf("%d", r.PortStart)
 				if r.PortEnd > r.PortStart {
@@ -700,6 +704,17 @@ func parseUFWStatus(out string) (engine string, active bool, defaultIn, defaultO
 				break
 			}
 		}
+		// UFW status 的 From 列紧随 ALLOW/DENY [IN/OUT]。
+		from := actionIdx + 1
+		if from < len(fields) && strings.EqualFold(fields[from], "out") {
+			continue // 面板规则仅匹配入站规则。
+		}
+		if from < len(fields) && strings.EqualFold(fields[from], "in") {
+			from++
+		}
+		if from < len(fields) && fields[from] != "#" {
+			rule.Source = fields[from]
+		}
 		// 显式 proto 子句。
 		for i := 0; i < len(fields)-1; i++ {
 			if strings.EqualFold(fields[i], "proto") {
@@ -715,7 +730,7 @@ func parseUFWStatus(out string) (engine string, active bool, defaultIn, defaultO
 			comment = strings.TrimPrefix(comment, "comment ")
 			rule.Comment = strings.Trim(comment, "\"[] ")
 		}
-		if strings.Contains(strings.ToLower(line), "(v6)") {
+		if strings.Contains(strings.ToLower(line), "(v6)") && strings.EqualFold(rule.Source, "Anywhere") {
 			rule.Source = "Anywhere (v6)"
 		}
 		rule.Managed = isPanelManaged(rule.Comment)
@@ -824,7 +839,7 @@ func parseNftRuleset(out string) (engine string, rules []proto.FirewallLiveRule)
 		rule := proto.FirewallLiveRule{Number: num, Action: action, Protocol: "all", Source: "any", Raw: line, Managed: isPanelManaged(line)}
 		if m := reNftProto.FindStringSubmatch(lower); len(m) > 1 {
 			rule.Protocol = m[1]
-		} else if strings.Contains(lower, "ip6 nexthdr icmpv6") || strings.Contains(lower, "ip protocol icmp") {
+		} else if strings.Contains(lower, "ip6 nexthdr icmpv6") || strings.Contains(lower, "meta l4proto ipv6-icmp") || strings.Contains(lower, "ip protocol icmp") {
 			rule.Protocol = "icmp"
 		}
 		if m := reNftPort.FindStringSubmatch(lower); len(m) > 1 {

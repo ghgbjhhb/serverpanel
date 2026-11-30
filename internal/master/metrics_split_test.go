@@ -121,6 +121,9 @@ func TestMetricsSplitWritesAndQueries(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("delete code=%d body=%s", w.Code, w.Body.String())
 	}
+	// A queued sample can still be delivered after the deletion response.
+	app.processMetricsJob(job)
+	app.processNetworkProbeJob(probeJob)
 	app.MetricsDB.Model(&ServerMetric{}).Count(&metricsCount)
 	if metricsCount != 0 {
 		t.Fatalf("metrics remain after delete: %d", metricsCount)
@@ -195,5 +198,42 @@ func TestMetricsFallbackToMainDB(t *testing.T) {
 	rows, err := app.queryMetricHistory("single", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("single-DB queryMetricHistory: rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestMetricsMigrationResumesPartialCopy(t *testing.T) {
+	app := newSplitTestApp(t)
+	now := time.Now().UTC()
+	metrics := []ServerMetric{
+		{ID: 101, ServerID: "resume", CPUUsage: 1, CreatedAt: now},
+		{ID: 102, ServerID: "resume", CPUUsage: 2, CreatedAt: now},
+	}
+	probes := []NetworkProbeSample{
+		{ID: 101, ServerID: "resume", Carrier: "telecom", SampledAt: now, Sent: 1},
+		{ID: 102, ServerID: "resume", Carrier: "mobile", SampledAt: now, Sent: 1},
+	}
+	for _, pair := range []struct{ source, copied interface{} }{
+		{&metrics, &metrics[0]}, {&probes, &probes[0]},
+	} {
+		if err := app.DB.Create(pair.source).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := app.MetricsDB.Create(pair.copied).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := app.MigrateMetricsToDedicatedDB(); err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range MetricsModels() {
+			var count int64
+			if err := app.MetricsDB.Model(model).Where("server_id = ?", "resume").Count(&count).Error; err != nil || count != 2 {
+				t.Fatalf("partial copy lost rows: %T count=%d err=%v", model, count, err)
+			}
+			if app.DB.Migrator().HasTable(model) {
+				t.Fatalf("source table remains: %T", model)
+			}
+		}
 	}
 }

@@ -50,10 +50,21 @@ var mcpScopeTools = map[string][]string{
 	},
 }
 
+func mcpValidScope(scope string) bool {
+	switch scope {
+	case mcpScopeFull, mcpScopeDebug, mcpScopeReadOnly, mcpScopeProject:
+		return true
+	}
+	return false
+}
+
 func mcpLinkAllowed(link MCPLink, name string) bool {
+	if link.Scope == mcpScopeFull {
+		return true
+	}
 	set, ok := mcpScopeTools[link.Scope]
 	if !ok {
-		return true
+		return false
 	}
 	for _, n := range set {
 		if n == name {
@@ -160,7 +171,7 @@ func (a *App) lookupMCPLink(token string) (MCPLink, bool) {
 	if token == "" || a.DB.Where("token_hash = ?", shareTokenHash(token)).First(&link).Error != nil {
 		return MCPLink{}, false
 	}
-	if link.RevokedAt != nil || time.Now().After(link.ExpiresAt) {
+	if link.RevokedAt != nil || time.Now().After(link.ExpiresAt) || !mcpValidScope(link.Scope) {
 		return MCPLink{}, false
 	}
 	return link, true

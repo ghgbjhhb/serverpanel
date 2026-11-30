@@ -19,7 +19,7 @@ type FirewallRule struct {
 
 const (
 	ProtocolVersion = 1
-	AgentVersion    = "0.8.9"
+	AgentVersion    = "0.8.10"
 )
 
 // Agent -> Master message types.

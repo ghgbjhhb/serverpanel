@@ -69,12 +69,19 @@ func (a *App) handleExecPost(c *gin.Context) {
 
 // handleExecGet polls a command result (200 done, 202 pending, 404 unknown).
 func (a *App) handleExecGet(c *gin.Context) {
-	res, ok := a.Hub.Wait(c.Param("trace"), 3*time.Second)
-	if !ok {
-		c.JSON(202, gin.H{"status": "pending"})
+	a.Hub.pendMu.Lock()
+	pending := a.Hub.pending[c.Param("trace")]
+	a.Hub.pendMu.Unlock()
+	if pending == nil || pending.serverID != c.Param("id") || pending.msgType != proto.CmdExec || time.Since(pending.at) > a.Hub.pendingTTL() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "exec trace not found or expired", "code": "trace_expired"})
 		return
 	}
-	c.Data(200, "application/json", res)
+	select {
+	case <-pending.done:
+		c.Data(http.StatusOK, "application/json", pending.res)
+	case <-time.After(3 * time.Second):
+		c.JSON(http.StatusAccepted, gin.H{"status": "pending"})
+	}
 }
 
 // logServiceAllow 服务名白名单：systemd 单元名，防止 journalctl -u 拼接越权。

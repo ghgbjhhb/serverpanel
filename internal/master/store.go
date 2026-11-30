@@ -137,12 +137,8 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 	metricCutoff := now.Add(-metricKeep)
 	probeCutoff := now.Add(-7 * 24 * time.Hour)
 
-	// 只有目标表为空时才拷贝：重启后旧表若尚在（上次 DROP 前崩溃）也不重复写。
-	var dstMetricCount int64
-	if err := dst.Model(&ServerMetric{}).Count(&dstMetricCount).Error; err != nil {
-		return err
-	}
-	if dstMetricCount == 0 && src.Migrator().HasTable(&ServerMetric{}) {
+	// 源表存在时重放迁移，主键冲突忽略，保证中断恢复不会漏掉后续批次。
+	if src.Migrator().HasTable(&ServerMetric{}) {
 		const batch = 2000
 		var lastID uint
 		for {
@@ -164,11 +160,7 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 		}
 	}
 
-	var dstProbeCount int64
-	if err := dst.Model(&NetworkProbeSample{}).Count(&dstProbeCount).Error; err != nil {
-		return err
-	}
-	if dstProbeCount == 0 && src.Migrator().HasTable(&NetworkProbeSample{}) {
+	if src.Migrator().HasTable(&NetworkProbeSample{}) {
 		const batch = 2000
 		var lastID uint
 		for {
@@ -190,7 +182,7 @@ func (a *App) MigrateMetricsToDedicatedDB() error {
 		}
 	}
 
-	// 迁完（或目标此前已有数据）才删主库旧表：DROP + VACUUM 一次性回收空页。
+	// 两张源表完整重放成功后才删除旧表。
 	if src.Migrator().HasTable(&ServerMetric{}) || src.Migrator().HasTable(&NetworkProbeSample{}) {
 		if err := retrySQLiteWrite(func() error {
 			return src.Migrator().DropTable(&ServerMetric{}, &NetworkProbeSample{})

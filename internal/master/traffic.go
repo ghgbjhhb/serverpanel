@@ -440,7 +440,8 @@ type TrafficHourlyReport struct {
 
 // QueryHourly按UTC整小时切分最近N小时的增量，直接读server_metrics原始采样，
 // 因此只覆盖指标保留期（默认7天，hours上限168）。跨小时区间归入结束采样所在小时，
-// 计数器下降的方向丢弃该区间增量并计一次reset（与日口径一致）。
+// 计数器下降的方向丢弃该区间增量并计一次reset（与日口径一致）。重复或非递增
+// 时间戳的样本整条忽略，也不作为后续增量基线（与日口径 checkpoint 一致）。
 func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, error) {
 	if serverID == "" || len(serverID) > 36 {
 		return nil, errors.New("invalid server")
@@ -465,43 +466,52 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 		byHour[h] = b
 		report.Buckets = append(report.Buckets, *b)
 	}
+	// 重复或非递增时间戳与日口径一致：忽略该样本，也不把它写为后续增量基线。
+	last := -1
 	for i := range rows {
 		m := &rows[i]
-		if m.CreatedAt.Before(start) {
+		if last >= 0 && !m.CreatedAt.After(rows[last].CreatedAt) {
 			continue
 		}
 		h := m.CreatedAt.UTC().Truncate(time.Hour).Format("2006-01-02T15")
 		b := byHour[h]
-		if b == nil {
-			continue
-		}
-		b.Samples++
-		if report.FirstSample == nil {
+		inWindow := !m.CreatedAt.Before(start) && b != nil
+		if inWindow {
+			b.Samples++
+			if report.FirstSample == nil {
+				t := m.CreatedAt
+				report.FirstSample = &t
+			}
 			t := m.CreatedAt
-			report.FirstSample = &t
+			report.LastSample = &t
 		}
-		t := m.CreatedAt
-		report.LastSample = &t
-		if i == 0 {
-			continue
+		if inWindow && last >= 0 {
+			prev := &rows[last]
+			if !prev.CreatedAt.Before(start.Add(-trafficCoverageGap * 2)) {
+				// 增量一律归入结束采样所在小时（跨小时不拆分，与日口径“归入结束日”对齐）。
+				// RX/TX 独立计算，下降的方向计 0，另一方向正常增量；任一下降 Resets+1。
+				var drx, dtx uint64
+				reset := false
+				reset = m.NetworkRx < prev.NetworkRx || m.NetworkTx < prev.NetworkTx
+				if m.NetworkRx >= prev.NetworkRx {
+					drx = m.NetworkRx - prev.NetworkRx
+				}
+				if m.NetworkTx >= prev.NetworkTx {
+					dtx = m.NetworkTx - prev.NetworkTx
+				}
+				if reset {
+					b.Resets++
+				}
+				var err error
+				if b.RX, err = trafficAdd(b.RX, strconv.FormatUint(drx, 10)); err != nil {
+					return nil, err
+				}
+				if b.TX, err = trafficAdd(b.TX, strconv.FormatUint(dtx, 10)); err != nil {
+					return nil, err
+				}
+			}
 		}
-		prev := &rows[i-1]
-		if prev.CreatedAt.Before(start.Add(-trafficCoverageGap * 2)) {
-			continue
-		}
-		// 计数器下降先判（跨小时也计 reset，与日口径一致）；增量一律归入结束采样所在小时
-		// （跨小时不拆分，与日口径“归入结束日”对齐）。
-		if m.NetworkRx < prev.NetworkRx || m.NetworkTx < prev.NetworkTx {
-			b.Resets++
-			continue
-		}
-		var err error
-		if b.RX, err = trafficAdd(b.RX, strconv.FormatUint(m.NetworkRx-prev.NetworkRx, 10)); err != nil {
-			return nil, err
-		}
-		if b.TX, err = trafficAdd(b.TX, strconv.FormatUint(m.NetworkTx-prev.NetworkTx, 10)); err != nil {
-			return nil, err
-		}
+		last = i
 	}
 	// byHour 持有指针，累计值已就地写入；按预填顺序回填快照。
 	for i := range report.Buckets {
@@ -514,25 +524,25 @@ func (a *App) QueryHourly(serverID string, hours int) (*TrafficHourlyReport, err
 
 // TrafficSummary 单机汇总：今日、本计费周期、本自然月与历史累计，包含限额与计费配置。
 type TrafficSummary struct {
-	ServerID          string  `json:"server_id"`
-	Day               string  `json:"day"`
-	TodayRX           string  `json:"today_rx_bytes"`
-	TodayTX           string  `json:"today_tx_bytes"`
-	MonthRX           string  `json:"month_rx_bytes"`
-	MonthTX           string  `json:"month_tx_bytes"`
-	TotalRX           string  `json:"total_rx_bytes"`
-	TotalTX           string  `json:"total_tx_bytes"`
-	TrafficLimitGB    float64 `json:"traffic_limit_gb"`
-	TrafficAlertPct   int     `json:"traffic_alert_pct"`
-	CycleStart        string  `json:"cycle_start"`
-	CycleEnd          string  `json:"cycle_end"`
-	CycleRX           string  `json:"cycle_rx_bytes"`
-	CycleTX           string  `json:"cycle_tx_bytes"`
-	UsedBytes         string  `json:"used_bytes"`
-	UsedGB            float64 `json:"used_gb"`
-	TrafficResetDay   int     `json:"traffic_reset_day"`
-	TrafficBillingMode string `json:"traffic_billing_mode"`
-	TrafficOffsetGB   float64 `json:"traffic_offset_gb"`
+	ServerID           string  `json:"server_id"`
+	Day                string  `json:"day"`
+	TodayRX            string  `json:"today_rx_bytes"`
+	TodayTX            string  `json:"today_tx_bytes"`
+	MonthRX            string  `json:"month_rx_bytes"`
+	MonthTX            string  `json:"month_tx_bytes"`
+	TotalRX            string  `json:"total_rx_bytes"`
+	TotalTX            string  `json:"total_tx_bytes"`
+	TrafficLimitGB     float64 `json:"traffic_limit_gb"`
+	TrafficAlertPct    int     `json:"traffic_alert_pct"`
+	CycleStart         string  `json:"cycle_start"`
+	CycleEnd           string  `json:"cycle_end"`
+	CycleRX            string  `json:"cycle_rx_bytes"`
+	CycleTX            string  `json:"cycle_tx_bytes"`
+	UsedBytes          string  `json:"used_bytes"`
+	UsedGB             float64 `json:"used_gb"`
+	TrafficResetDay    int     `json:"traffic_reset_day"`
+	TrafficBillingMode string  `json:"traffic_billing_mode"`
+	TrafficOffsetGB    float64 `json:"traffic_offset_gb"`
 }
 
 // QueryTrafficSummary 聚合 traffic_days 表：今日、自然月（兼容旧调用方）、

@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/example/server-panel/internal/proto"
 )
 
 func TestPendingCapReturns429(t *testing.T) {
@@ -53,8 +56,8 @@ func TestAuditListPagination(t *testing.T) {
 	}
 	var out struct {
 		Items []AuditLog `json:"items"`
-		Page  int       `json:"page"`
-		Size  int       `json:"size"`
+		Page  int        `json:"page"`
+		Size  int        `json:"size"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	if out.Page != 2 || out.Size != 10 {
@@ -126,5 +129,58 @@ func TestTerminalRejectsUnknownServer(t *testing.T) {
 	app.Router().ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("want 404 got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCompletedTraceDoesNotConsumePendingLimit(t *testing.T) {
+	h := NewHub()
+	defer h.Close()
+	h.ConfigurePending(1, time.Minute, time.Minute)
+	h.pendMu.Lock()
+	h.pending["done"] = &pendingReq{serverID: "s", msgType: proto.CmdExec, at: time.Now(), done: make(chan struct{})}
+	h.pendMu.Unlock()
+	h.resolveReq("done", json.RawMessage(`{"status":"ok"}`))
+	h.pendMu.Lock()
+	count := h.pendingCountLocked("s")
+	h.pendMu.Unlock()
+	if count != 0 {
+		t.Fatalf("completed trace counted: %d", count)
+	}
+	if _, ok := h.Wait("done", time.Second); !ok {
+		t.Fatal("completed result was discarded")
+	}
+}
+
+func TestExecPollRejectsWrongOrExpiredTrace(t *testing.T) {
+	app := testApp(t)
+	tk := login(t, app)
+	now := time.Now()
+	app.Hub.ConfigurePending(10, time.Minute, time.Minute)
+	app.Hub.pendMu.Lock()
+	for _, tc := range []struct {
+		id, server, kind string
+		at               time.Time
+	}{
+		{"valid", "s", proto.CmdExec, now}, {"wrong-server", "other", proto.CmdExec, now},
+		{"wrong-kind", "s", proto.CmdDockerView, now}, {"expired", "s", proto.CmdExec, now.Add(-2 * time.Minute)},
+	} {
+		app.Hub.pending[tc.id] = &pendingReq{serverID: tc.server, msgType: tc.kind, at: tc.at, done: make(chan struct{})}
+	}
+	app.Hub.pendMu.Unlock()
+	app.Hub.resolveReq("valid", json.RawMessage(`{"status":"ok"}`))
+	r := app.Router()
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{
+		{"missing", 404}, {"wrong-server", 404}, {"wrong-kind", 404}, {"expired", 404}, {"valid", 200},
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/servers/s/exec/"+tc.id, nil)
+		req.Header.Set("Authorization", "Bearer "+tk)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("%s: got %d want %d: %s", tc.id, w.Code, tc.want, w.Body.String())
+		}
 	}
 }

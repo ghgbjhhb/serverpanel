@@ -117,6 +117,24 @@ func TestTrafficSummaryTodayAndTotal(t *testing.T){
  w:=httptest.NewRecorder();r.ServeHTTP(w,httptest.NewRequest("GET","/traffic/summary",nil))
  if w.Code!=200{t.Fatalf("%d %s",w.Code,w.Body.String())}
 }
+func TestTrafficHourlyIncrementAndDuplicateTimestamp(t *testing.T){
+ a:=trafficTestApp(t)
+ base:=time.Now().UTC().Truncate(time.Hour)
+ mk:=func(h,m int,rx,tx uint64){if err:=a.DB.Create(&ServerMetric{ServerID:"dup",NetworkRx:rx,NetworkTx:tx,CreatedAt:base.Add(time.Duration(h)*time.Hour).Add(time.Duration(m)*time.Minute)}).Error;err!=nil{t.Fatal(err)}}
+ // 窗口外基线（同一时间戳重复，落在查询范围内但不进 bucket）。
+ mk(-3,51,100,100);mk(-3,51,100,100)
+ // 同小时：RX 下降计 0，TX 正常增量，Resets+1。
+ mk(-2,10,100,100);mk(-2,20,90,110)
+ // 重复时间戳：数值不同也应整段忽略，不得污染后续基线。
+ mk(-2,20,95,115)
+ // 后续有效样本应以 90/110 为基线，而不是被重复样本改写的 95/115。
+ mk(-1,10,120,140)
+ r,err:=a.QueryHourly("dup",3);if err!=nil{t.Fatal(err)}
+ if len(r.Buckets)!=3{t.Fatalf("expect 3 buckets, got %+v",r)}
+ if r.Buckets[0].RX!="0"||r.Buckets[0].TX!="10"||r.Buckets[0].Resets!=1||r.Buckets[0].Samples!=2{t.Fatalf("directional reset %+v",r.Buckets[0])}
+ if r.Buckets[1].RX!="30"||r.Buckets[1].TX!="30"||r.Buckets[1].Resets!=0||r.Buckets[1].Samples!=1{t.Fatalf("duplicate polluted baseline %+v",r.Buckets[1])}
+ if r.Buckets[2].Samples!=0||r.Buckets[2].RX!="0"{t.Fatalf("current hour should be empty %+v",r.Buckets[2])}
+}
 func TestTrafficHourlyBucketsAndHandler(t *testing.T){
  a:=trafficTestApp(t)
  base:=time.Now().UTC().Truncate(time.Hour)

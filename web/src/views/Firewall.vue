@@ -201,6 +201,7 @@ import { useServer } from "../composables/useServers";
 import { runExecAndWait } from "../utils/installScripts";
 import { createRequestEpoch } from "../utils/requestEpoch";
 import { isWindows } from "../utils/nodePlatform";
+import { firewallRuleSynced, firewallLiveCovered } from "../utils/firewallMatch";
 
 const route = useRoute();
 const { server } = useServer(() => route.params.id as string);
@@ -602,36 +603,25 @@ function portTokens(port?: string): string[] {
   return String(port).split(/[,\s]+/).filter(Boolean).map(p => p.trim().toLowerCase());
 }
 function isCovered(lr: FirewallLiveRule): boolean {
-  const ipv4 = (ip: string) => /^\d+\.\d+\.\d+\.\d+$/.test(ip) || /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(ip);
-  const normProto = (p: string) => ({ accept: "allow", reject: "deny", drop: "deny", limit: "allow" } as Record<string, string>)[p] || p;
-  return rows.value.some(r => {
-    if (normProto(r.action) !== normProto(lr.action || "")) return false;
-    const rp = r.protocol === "tcp/udp" ? ["tcp", "udp"] : [r.protocol];
-    if (!rp.includes((lr.protocol || "").toLowerCase()) && (lr.protocol || "").toLowerCase() !== "all" && r.protocol !== "icmp") return false;
-    const src = r.source || "0.0.0.0/0";
-    if (lr.source && !["any", "0.0.0.0/0", "::/0"].includes(lr.source.toLowerCase()) && src !== lr.source && !(ipv4(lr.source) && ["any", "0.0.0.0/0"].includes(src))) return false;
-    if (lr.protocol === "icmp" || r.protocol === "icmp") return true;
-    const tokens = portTokens(lr.port);
-    if (!tokens.length) return false;
-    return tokens.some(t => {
-      const range = /^(\d+):(\d+)$/.exec(t);
-      if (range) return Number(range[1]) <= r.port_end && Number(range[2]) >= r.port_start;
-      const n = Number(t);
-      return Number.isInteger(n) && n >= r.port_start && n <= r.port_end;
-    });
-  });
+  return firewallLiveCovered(lr, rows.value);
 }
 function effectStatus(row: FirewallRule): { text: string; type: "success" | "warning" | "info" } {
   if (!row.enabled) return { text: "已禁用", type: "info" };
-  if (!live.value || live.value.engine === "none") return { text: "待生效", type: "warning" };
-  if (!live.value.rules.some(lr => isCovered(lr))) return { text: "待生效/漂移", type: "warning" };
+  if (!online.value || statusError.value || statusLoading.value || !live.value || live.value.error || live.value.engine === "none") {
+    return { text: "状态未知", type: "info" };
+  }
+  if (!live.value.active) return { text: "防火墙未启用", type: "warning" };
+  if (inspectMode.value === "fallback") return { text: "待确认", type: "warning" };
+  if (!firewallRuleSynced(row, live.value.rules)) return { text: "待生效/漂移", type: "warning" };
   return { text: "已同步", type: "success" };
 }
 function statusTip(row: FirewallRule): string {
   const s = effectStatus(row);
-  if (s.text === "已同步") return "主机实时规则中发现与此面板规则匹配的条目";
+  if (s.text === "已同步") return "主机巡检发现与此规则匹配的条目，不代表已验证网络连通性";
   if (s.text === "已禁用") return "面板规则已禁用，期望不会下发";
-  return "主机实时规则中未发现匹配条目：可能尚未下发、节点离线，或主机规则被改动（漂移）";
+  if (s.text === "状态未知" || s.text === "待确认") return "需要最新的结构化主机巡检结果";
+  if (s.text === "防火墙未启用") return "主机防火墙未运行";
+  return "主机实时规则中未发现与此规则完整匹配的条目";
 }
 const unmanagedRules = computed(() => (live.value?.rules || []).filter(r => !r.managed && !isCovered(r)));
 function onSelect(rows: FirewallRule[]) { selected.value = rows; }

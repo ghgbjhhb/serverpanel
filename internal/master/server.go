@@ -43,6 +43,8 @@ type App struct {
 	// metricsCh metrics 异步落库队列：WS 读循环只做内存更新，
 	// 落库 + 告警由单个后台 worker 串行消费，避免阻塞长连接。
 	metricsCh chan metricsJob
+	// Serialize queued sample persistence with server deletion.
+	metricsDeleteMu sync.Mutex
 	// probeCh network probe 异步落库队列
 	probeCh chan networkProbeJob
 	// upgradeThrottle 自动升级节流：同机 1 小时最多推一次，防失败循环反复下载。
@@ -198,6 +200,11 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 	if len(job.payload.Results) == 0 || len(job.payload.Results) > 3 {
 		return
 	}
+	a.metricsDeleteMu.Lock()
+	defer a.metricsDeleteMu.Unlock()
+	if !a.metricsServerExists(job.serverID) {
+		return
+	}
 	at := time.UnixMilli(job.payload.SampledAt).UTC()
 	now := time.Now().UTC()
 	if job.payload.SampledAt <= 0 || at.Before(now.Add(-24*time.Hour)) || at.After(now.Add(time.Minute)) {
@@ -238,7 +245,21 @@ func (a *App) processNetworkProbeJob(job networkProbeJob) {
 	}
 }
 
+func (a *App) metricsServerExists(serverID string) bool {
+	var count int64
+	if err := a.DB.Model(&Server{}).Where("id = ?", serverID).Count(&count).Error; err != nil {
+		logHub("metrics server lookup failed: " + err.Error())
+		return false
+	}
+	return count != 0
+}
+
 func (a *App) processMetricsJob(job metricsJob) {
+	a.metricsDeleteMu.Lock()
+	defer a.metricsDeleteMu.Unlock()
+	if !a.metricsServerExists(job.serverID) {
+		return
+	}
 	a.Hub.SetLive(job.serverID, job.raw)
 	// 两步独立写：明细进时序库，快照更新主库 Server.last_metrics。
 	// 不再跨库包一个事务（跨 sqlite 文件事务无法保证且易锁）。

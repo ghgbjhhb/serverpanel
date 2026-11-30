@@ -326,3 +326,19 @@ COMMIT
 			foundDeny, foundReject, foundSource, foundManaged, foundICMP, rules)
 	}
 }
+
+func TestNFTICMPSourceFamily(t *testing.T) {
+	for _, tc := range []struct{ source, want, forbidden string }{
+		{"192.0.2.0/24", "ip saddr 192.0.2.0/24 ip protocol icmp accept", "ipv6-icmp"},
+		{"2001:db8::/32", "ip6 saddr 2001:db8::/32 meta l4proto ipv6-icmp accept", "ip protocol icmp"},
+		{"any", "ip protocol icmp accept", ""},
+	} {
+		script := strings.Join(nftTableCommands([]FirewallRule{{Protocol: "icmp", Source: tc.source, Action: "allow", Enabled: true}}), "\n")
+		if !strings.Contains(script, tc.want) || tc.forbidden != "" && strings.Contains(script, tc.forbidden) {
+			t.Fatalf("source %s: %s", tc.source, script)
+		}
+		if tc.source == "any" && !strings.Contains(script, "meta l4proto ipv6-icmp accept") {
+			t.Fatal("unrestricted ICMP should cover IPv6 too")
+		}
+	}
+}

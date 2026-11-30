@@ -24,6 +24,8 @@ func (a *App) handleDeleteServer(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "explicit confirmation required", "code": "confirmation_required"})
 		return
 	}
+	a.metricsDeleteMu.Lock()
+	defer a.metricsDeleteMu.Unlock()
 	var s Server
 	if err := a.DB.Where("id = ?", id).First(&s).Error; err != nil {
 		c.JSON(404, gin.H{"error": "not found"})

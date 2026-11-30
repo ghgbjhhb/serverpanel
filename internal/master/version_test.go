@@ -12,7 +12,7 @@ import (
 )
 
 func TestMasterVersionIsIndependentFromAgentVersion(t *testing.T) {
-	if MasterVersion != "0.9.5" {
+	if MasterVersion != "0.9.6" {
 		t.Fatalf("unexpected Master release version: %s", MasterVersion)
 	}
 	// Master and Agent release identifiers are independent. A Master-only

@@ -166,7 +166,9 @@ func TestMCPLinkScopeFiltering(t *testing.T) {
 	rec = call(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, session)
 	var listed struct {
 		Result struct {
-			Tools []struct{ Name string `json:"name"` } `json:"tools"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
@@ -191,7 +193,7 @@ func TestMCPLinkScopeFiltering(t *testing.T) {
 		t.Fatalf("out-of-scope call should be rejected: %s", rec.Body)
 	}
 
-	// full 作用域（旧链接 Scope 为空）仍暴露全量
+	// full 作用域（旧创建测试留空 Scope，GORM default:full 落库）仍暴露全量
 	app.DB.Create(&MCPLink{TokenHash: shareTokenHash("scope-full-token"), ExpiresAt: time.Now().Add(time.Hour)})
 	req := httptest.NewRequest("POST", "/api/v1/mcp/scope-full-token", bytes.NewBufferString(`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -200,6 +202,71 @@ func TestMCPLinkScopeFiltering(t *testing.T) {
 	count := strings.Count(rec.Body.String(), `"name":`)
 	if count != 14 {
 		t.Fatalf("full scope should expose 14 tools, got %d", count)
+	}
+}
+
+func TestMCPInvalidStoredScopeRejected(t *testing.T) {
+	mcpLimitBucket = newBucket(1000, time.Minute)
+	app := testApp(t)
+	const token = "scope-invalid-token"
+	app.DB.Create(&MCPLink{TokenHash: shareTokenHash(token), Scope: "power", ExpiresAt: time.Now().Add(time.Hour)})
+	router := app.Router()
+
+	initReq := httptest.NewRequest("POST", "/api/v1/mcp/"+token, bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	initReq.Header.Set("Content-Type", "application/json")
+	initRec := httptest.NewRecorder()
+	router.ServeHTTP(initRec, initReq)
+	if initRec.Code != 404 {
+		t.Fatalf("invalid stored scope should be rejected on initialize: %d %s", initRec.Code, initRec.Body)
+	}
+
+	// 已持有有效 session 的恶意链接同样不能通过 tools/list 或 tools/call 绕过。
+	app.DB.Model(&MCPLink{}).Where("token_hash = ?", shareTokenHash(token)).Update("scope", mcpScopeFull)
+	sessReq := httptest.NewRequest("POST", "/api/v1/mcp/"+token, bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	sessReq.Header.Set("Content-Type", "application/json")
+	sessRec := httptest.NewRecorder()
+	router.ServeHTTP(sessRec, sessReq)
+	session := sessRec.Header().Get("Mcp-Session-Id")
+	if session == "" {
+		t.Fatalf("missing session: %d %s", sessRec.Code, sessRec.Body)
+	}
+	app.DB.Model(&MCPLink{}).Where("token_hash = ?", shareTokenHash(token)).Update("scope", "power")
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_servers","arguments":{}}}`,
+	} {
+		req := httptest.NewRequest("POST", "/api/v1/mcp/"+token, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Mcp-Session-Id", session)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != 404 {
+			t.Fatalf("invalid stored scope with valid session must be rejected: %d %s", rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestMCPLinkAllowedByScope(t *testing.T) {
+	cases := []struct {
+		scope string
+		tool  string
+		want  bool
+	}{
+		{mcpScopeFull, "anything", true},
+		{mcpScopeFull, "execute_command", true},
+		{mcpScopeDebug, "edit_file_block", true},
+		{mcpScopeDebug, "build_and_deploy", false},
+		{mcpScopeReadOnly, "read_file_lines", true},
+		{mcpScopeReadOnly, "write_file", false},
+		{mcpScopeProject, "list_dir", true},
+		{mcpScopeProject, "execute_command", false},
+		{"unknown", "list_servers", false},
+		{"", "list_servers", false},
+	}
+	for _, tc := range cases {
+		if got := mcpLinkAllowed(MCPLink{Scope: tc.scope}, tc.tool); got != tc.want {
+			t.Errorf("scope=%q tool=%q: got %v want %v", tc.scope, tc.tool, got, tc.want)
+		}
 	}
 }
 
@@ -470,6 +537,59 @@ func TestMCPLegacySSEDualEndpointAndBatch(t *testing.T) {
 	}
 }
 
+// TestTransferMetaFormatBackwardCompatible 校验续传 meta 文本格式：
+// 旧格式（裸 hash / hash+长 offset）仍可解析，且被更短 offset 覆盖后可正确读取。
+func TestTransferMetaFormatBackwardCompatible(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	if h, c := parseTransferMeta(hash); h != hash || c != 0 {
+		t.Fatalf("bare hash parse: %q %d", h, c)
+	}
+	if h, c := parseTransferMeta(hash + " 123456789"); h != hash || c != 123456789 {
+		t.Fatalf("long offset parse: %q %d", h, c)
+	}
+	// 覆盖为更短 offset 后（write 截断后的真实文件内容）应正确解析。
+	if h, c := parseTransferMeta(hash + " 42"); h != hash || c != 42 {
+		t.Fatalf("short offset parse: %q %d", h, c)
+	}
+	// 负值/垃圾不得注入非法 offset。
+	if _, c := parseTransferMeta(hash + " -5"); c != 0 {
+		t.Fatalf("negative offset should clamp to 0, got %d", c)
+	}
+	if hf, cf := parseTransferMeta(formatTransferMeta(hash, 987654321)); hf != hash || cf != 987654321 {
+		t.Fatalf("roundtrip: %q %d", hf, cf)
+	}
+}
+
+// TestMCPTransferContextCanceledReportsCancel 校验父 ctx 取消后返回真实 ctx.Err()，
+// 而不是在数据不完整时误报为 destination SHA256 mismatch。
+func TestMCPTransferContextCanceledReportsCancel(t *testing.T) {
+	app := testApp(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "cancel.bin")
+	dst := filepath.Join(dir, "out", "cancel.bin")
+	payload := make([]byte, 128*1024)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	if err := os.WriteFile(src, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	state := &mcpTransferState{state: "running"}
+	res := app.mcpTransfer(ctx, "master", src, "master", dst, "", uuid.NewString(), state)
+	if res["ok"] != false {
+		t.Fatalf("expected canceled transfer to fail, got %+v", res)
+	}
+	msg, _ := res["error"].(string)
+	if !strings.Contains(msg, "context canceled") {
+		t.Fatalf("expected context canceled error, got %q", msg)
+	}
+	if strings.Contains(msg, "SHA256") {
+		t.Fatalf("cancel must not be reported as SHA256 failure: %q", msg)
+	}
+}
+
 func TestMCPDirectoryTransfer(t *testing.T) {
 	app := testApp(t)
 	dir := t.TempDir()
@@ -489,5 +609,32 @@ func TestMCPDirectoryTransfer(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dstDir, "sub", "hello.txt"))
 	if err != nil || string(got) != "dir-sync-ok" {
 		t.Fatalf("transferred directory file mismatch: err=%v got=%q", err, string(got))
+	}
+}
+
+func TestTransferMetaInPlaceOverwrite(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	p := filepath.Join(t.TempDir(), "resume.meta")
+	for _, old := range []string{hash + " 123456789", formatTransferMeta(hash, 123456789)} {
+		if err := os.WriteFile(p, []byte(old), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(p, os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteAt([]byte(formatTransferMeta(hash, 42)), 0)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotHash, off := parseTransferMeta(string(raw))
+		if gotHash != hash || off != 42 {
+			t.Fatalf("bad metadata: %q", raw)
+		}
 	}
 }

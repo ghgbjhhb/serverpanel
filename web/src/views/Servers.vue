@@ -489,6 +489,23 @@ function clearSelection() {
   tableRef.value?.clearSelection();
 }
 
+// 失败项重选统一入口：以 servers.value 完整列表定位行对象（而非 visibleRows 当前页/筛选结果），
+// suppressSelectionSync 包裹避免 selection-change 中途覆盖选择集合；以仍存在的失败 ID 为唯一
+// 目标集合，跨页行依赖 reserve-selection 按 row-key 保留，分组/筛选变化后仍正确勾选。
+function reselectFailedServers(ids: string[]): number {
+  const wanted = new Set(ids);
+  const rows = servers.value.filter(s => wanted.has(s.id));
+  suppressSelectionSync = true;
+  try {
+    tableRef.value?.clearSelection();
+    for (const row of rows) tableRef.value?.toggleRowSelection(row, true, false);
+  } finally {
+    suppressSelectionSync = false;
+  }
+  selectedServerIds.value = rows.map(s => s.id);
+  return rows.length;
+}
+
 function selectOnlyOnline() {
   tableRef.value?.clearSelection();
   shown.value.forEach(s => {
@@ -612,8 +629,7 @@ async function confirmBatchGroup() {
       batchGroupShow.value = false;
       // 仅保留失败机器的勾选，便于直接重试。
       const failedIds = targets.filter((_, i) => results[i].status === "rejected").map(s => s.id);
-      tableRef.value?.clearSelection();
-      selectedServerIds.value = failedIds;
+      reselectFailedServers(failedIds);
       showBatchReport("批量修改分组：部分失败", ok, failures, failedIds);
     }
     await load();
@@ -664,11 +680,7 @@ async function batchDelete() {
       clearSelection();
     } else {
       // 只取消成功删除的机器，失败项保留勾选以便重试。
-      tableRef.value?.clearSelection();
-      for (const row of visibleRows.value) {
-        if (failedIds.includes(row.id)) tableRef.value?.toggleRowSelection(row, true);
-      }
-      selectedServerIds.value = failedIds;
+      reselectFailedServers(failedIds);
       ElMessage.warning(`${ok} 台删除成功，${failures.length} 台失败`);
       showBatchReport("批量删除：部分失败", ok, failures, failedIds);
     }
@@ -699,16 +711,14 @@ function showBatchReport(title: string, ok: number, failures: BatchFailure[], fa
 }
 
 function keepFailuresSelected() {
-  const ids = new Set(batchReportFailedIds.value);
-  if (!ids.size) {
+  const ids = batchReportFailedIds.value;
+  if (!ids.length) {
     batchReportShow.value = false;
     return;
   }
-  tableRef.value?.clearSelection();
-  for (const row of visibleRows.value) tableRef.value?.toggleRowSelection(row, ids.has(row.id), false);
-  selectedServerIds.value = Array.from(ids);
+  const count = reselectFailedServers(ids);
   batchReportShow.value = false;
-  ElMessage.info(`已保留 ${ids.size} 台失败服务器的勾选，可直接重试`);
+  if (count) ElMessage.info(`已保留 ${count} 台失败服务器的勾选，可直接重试`);
 }
 
 function serverLabel(s: Server): string {
@@ -808,7 +818,8 @@ async function batchReapply() {
   }
   batchBusy.value = "reapply";
   try {
-    await runBatch("批量重推配置", targets, reapplyOne);
+    // reapplyOne 成功返回空串、失败返回模块摘要：非空即失败，避免整体误报成功。
+    await runBatch("批量重推配置", targets, reapplyOne, (_s, result) => typeof result === "string" ? result : "");
     await load();
   } finally {
     batchBusy.value = "";

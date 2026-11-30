@@ -233,7 +233,8 @@ func parseTransferMeta(raw string) (hash string, committed int64) {
 }
 
 func formatTransferMeta(hash string, committed int64) string {
-	return fmt.Sprintf("%s %d", hash, committed)
+	// Fixed width permits in-place native writes without leaving a stale suffix.
+	return fmt.Sprintf("%s %019d", hash, committed)
 }
 
 const mcpTransferAutoAsyncBytes = 5 << 20 // auto-background transfers > 5MB or directories
@@ -586,6 +587,8 @@ print(os.path.getsize(p))`
 				nextContig   = 0
 				contigOffset = offset
 				lastMetaSave = time.Now()
+				metaMu       sync.Mutex
+				metaSaved    = offset
 			)
 			doneBytes.Store(offset)
 
@@ -692,18 +695,25 @@ print(os.path.getsize(p))`
 						bitmapMu.Unlock()
 
 						if shouldSaveMeta {
-							metaStr := formatTransferMeta(expected, saveOff)
-							if destLocal {
-								_ = os.WriteFile(meta, []byte(metaStr), 0600)
-							} else {
-								_, _ = a.mcpFileOp(destID, proto.FileOpPayload{
-									Op:         "write_at",
-									Path:       meta,
-									Offset:     0,
-									ContentB64: base64.StdEncoding.EncodeToString([]byte(metaStr)),
-									Mode:       0600,
-								})
+							// 并发 worker 捕获的 saveOff 可能乱序到达；用独立 metaMu 串行化，
+							// 只写更大的连续 offset，保证 meta 单调不回退（简单锁，不引入框架）。
+							metaMu.Lock()
+							if saveOff > metaSaved {
+								metaSaved = saveOff
+								metaStr := formatTransferMeta(expected, saveOff)
+								if destLocal {
+									_ = os.WriteFile(meta, []byte(metaStr), 0600)
+								} else {
+									_, _ = a.mcpFileOp(destID, proto.FileOpPayload{
+										Op:         "write_at",
+										Path:       meta,
+										Offset:     0,
+										ContentB64: base64.StdEncoding.EncodeToString([]byte(metaStr)),
+										Mode:       0600,
+									})
+								}
 							}
+							metaMu.Unlock()
 						}
 					}
 				}()
@@ -711,6 +721,11 @@ print(os.path.getsize(p))`
 			wg.Wait()
 			if firstErr != nil {
 				return gin.H{"ok": false, "error": firstErr.Error()}
+			}
+			// firstErr==nil 且 pctx 已 cancel，只可能是父 ctx 被取消（内部失败会经 setErr
+			// 写入 firstErr）。返回真实 ctx.Err()，避免把取消误报成 SHA256 校验失败。
+			if cerr := ctx.Err(); cerr != nil {
+				return gin.H{"ok": false, "error": cerr.Error()}
 			}
 		}
 	} else {

@@ -314,7 +314,12 @@ func (h *Hub) send(serverID, msgType string, payload any, posix bool) error {
 func (h *Hub) pendingCountLocked(serverID string) int {
 	n := 0
 	for _, p := range h.pending {
-		if p.serverID == serverID {
+		if p.serverID != serverID {
+			continue
+		}
+		select {
+		case <-p.done:
+		default:
 			n++
 		}
 	}
