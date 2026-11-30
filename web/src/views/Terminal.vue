@@ -1,5 +1,5 @@
 <template>
-  <PageHead v-if="isGlobalView" title="Web 终端" desc="多服务器全功能实时 SSH / PTY 命令行终端">
+  <PageHead v-if="isGlobalView" title="Web 终端" desc="实时命令行">
     <template #icon><TerminalSquare class="hicon text-brand" /></template>
     <template #actions>
       <div class="term-head-controls">
@@ -39,7 +39,6 @@
       >
         <span class="tab-dot"></span>
         <span class="tab-name">{{ t.title }}</span>
-        <span class="tab-host">{{ t.serverId }}</span>
         <button class="tab-close" title="关闭标签（销毁会话）" @click.stop="closeTab(t.id)">×</button>
       </div>
       <button class="tab-add" :disabled="tabs.length >= MAX_SESSIONS" title="新建标签（最多 8 个）" @click="newTab()">
@@ -51,7 +50,6 @@
     <div class="sharebar">
       <div v-if="activeTab && !isWindows(tabServerInfo(activeTab))" class="sharebar-left">
         <el-button type="primary" plain size="small" :disabled="!shareCap" @click="openShare">临时远程链接</el-button>
-        <span v-if="activeTab?.opened && !shareCap" class="muted">需 Agent 0.6.0+</span>
       </div>
       <div class="term-actions">
         <!-- 字体设置（持久化） -->
@@ -60,23 +58,38 @@
           <span class="t-font-lbl">{{ fontSize }}px</span>
           <button class="t-btn" title="增大字体" @click="adjustFontSize(1)">A+</button>
         </div>
-        <el-select v-model="fontFamily" size="small" style="width:150px" @change="applyPrefs">
-          <el-option v-for="f in FONT_OPTIONS" :key="f.label" :label="f.label" :value="f.value" />
-        </el-select>
-        <el-select v-model="themePreset" size="small" style="width:120px" @change="applyPrefs">
-          <el-option v-for="p in THEME_PRESETS" :key="p.name" :label="p.name" :value="p.name" />
-        </el-select>
+        <!-- 字体族与主题收进「外观」popover -->
+        <el-popover trigger="click" width="240" placement="bottom-end">
+          <template #reference>
+            <el-button size="small">外观</el-button>
+          </template>
+          <div class="appearance-pop">
+            <div class="ap-row">
+              <span class="ap-lbl">字体</span>
+              <el-select v-model="fontFamily" size="small" @change="applyPrefs">
+                <el-option v-for="f in FONT_OPTIONS" :key="f.label" :label="f.label" :value="f.value" />
+              </el-select>
+            </div>
+            <div class="ap-row">
+              <span class="ap-lbl">主题</span>
+              <el-select v-model="themePreset" size="small" @change="applyPrefs">
+                <el-option v-for="p in THEME_PRESETS" :key="p.name" :label="p.name" :value="p.name" />
+              </el-select>
+            </div>
+          </div>
+        </el-popover>
         <el-button size="small" @click="clearTerminal">清屏</el-button>
         <el-button size="small" @click="pasteFromClipboard">粘贴</el-button>
         <el-button size="small" @click="retry">重连</el-button>
         <span class="conn-status" :class="{ on: connState === 'connected', warn: connState === 'reconnecting' }"><span class="dot"></span>{{ connStateText }}</span>
         <el-button size="small" @click="toggleFullscreen">{{ isFullscreen ? '退出全屏 (Esc)' : '全屏终端' }}</el-button>
+        <el-button size="small" @click="findVisible = !findVisible">{{ findVisible ? '关闭查找' : '查找 (Ctrl+F)' }}</el-button>
       </div>
     </div>
 
-    <!-- 输出缓冲关键字查找框（不依赖 npm 包） -->
-    <div class="find-bar">
-      <el-input v-model="findQuery" size="small" clearable placeholder="在当前标签输出缓冲中查找关键字（Ctrl+F）" style="width:320px" @keyup.enter="findNext">
+    <!-- 输出缓冲关键字查找浮层（Ctrl+F 唤起，默认不占行高） -->
+    <div v-if="findVisible" class="find-bar">
+      <el-input v-model="findQuery" size="small" clearable placeholder="在输出缓冲中查找关键字" style="width:320px" @keyup.enter="findNext">
         <template #prefix><Search :size="13" /></template>
       </el-input>
       <el-button size="small" :disabled="!findQuery" @click="findNext">下一个</el-button>
@@ -84,36 +97,8 @@
       <span v-if="findQuery" class="find-count muted">第 {{ findMatches.length ? findIndex + 1 : 0 }} / {{ findMatches.length }} 处</span>
     </div>
 
-    <!-- 连接提示栏 -->
-    <div class="conn-hint" :class="{ 'is-on': connState === 'connected', 'is-err': connState === 'disconnected' }">
-      <span class="conn-hint-dot"></span>
-      <span>{{ connHintText }}</span>
-      <span v-if="connState !== 'connected'" class="conn-hint-note">
-        <el-button link type="primary" size="small" @click="retry">立即重连</el-button>
-      </span>
-    </div>
-
-    <!-- 高频常用命令胶囊栏：Linux 与 Windows 分别展示适配当前 Shell 的快捷命令 -->
-    <div v-if="activeTab" class="quick-pills-bar">
-      <span class="qp-label">常用快捷：</span>
-      <button
-        v-for="cmd in activeQuickCommands"
-        :key="cmd.label"
-        class="qp-pill"
-        :class="{ danger: cmd.danger }"
-        :title="cmd.cmd"
-        @click="runCmdDirect(cmd)"
-      >
-        {{ cmd.label }}
-      </button>
-    </div>
-
     <div class="tlayout">
       <div class="term" :class="{ 'term-fullscreen': isFullscreen }">
-        <div v-if="isFullscreen" class="fs-exit-bar">
-          <span class="fs-title">终端全屏模式 · {{ activeTab?.title || '' }}</span>
-          <el-button size="small" type="primary" plain @click="toggleFullscreen">退出全屏 (Esc)</el-button>
-        </div>
         <!-- 所有标签容器常驻 DOM：用 v-show 保活，切机器不 reset -->
         <div
           v-for="t in tabs"
@@ -196,7 +181,7 @@
     </el-form>
 
     <div class="gen-btn-wrap">
-      <el-button type="primary" :loading="creating" @click="createShare" style="width: 100%; height: 38px; font-weight: 500">
+      <el-button type="primary" :loading="creating" class="gen-btn" @click="createShare">
         生成临时链接
       </el-button>
     </div>
@@ -498,6 +483,7 @@ const activeTab = computed(() => tabs.value.find(t => t.id === activeTabId.value
 const blocked = ref(false);
 const blockedNote = ref("");
 const isFullscreen = ref(false);
+const findVisible = ref(false);
 const findQuery = ref("");
 const findMatches = ref<number[]>([]);
 const findIndex = ref(-1);
@@ -509,14 +495,6 @@ const connStateText = computed(() => {
   if (t.connState === "reconnecting") return `重连中 ${t.retryCount}/${MAX_RECONNECT}`;
   if (t.connState === "connecting") return "连接中";
   return "已断开";
-});
-const connHintText = computed(() => {
-  const t = activeTab.value;
-  if (!t) return "请新建或选择终端标签";
-  if (t.connState === "connected") return "终端已连接，可直接输入命令";
-  if (t.connState === "reconnecting") return `连接已断开，正在自动重连（第 ${t.retryCount}/${MAX_RECONNECT} 次）…`;
-  if (t.connState === "connecting") return "正在连接 Agent PTY，连接后可直接输入命令";
-  return "连接已断开，可点击「立即重连」手动恢复";
 });
 
 function tabServerInfo(t: TermTab | null): Server | null { return t?.info || null }
@@ -878,16 +856,6 @@ async function run(s: SavedScript) {
   if (!t) { ElMessage.warning("请先打开终端标签"); return; }
   sendToTab(t, s.script + "\r", s.name);
 }
-function runCmdDirect(cmd: { label: string; cmd: string; danger?: boolean }) {
-  const t = activeTab.value;
-  if (!t) { ElMessage.warning("请先打开终端标签"); return; }
-  const execute = () => sendToTab(t, cmd.cmd + "\r", cmd.label);
-  if (cmd.danger) {
-    ElMessageBox.confirm(`高危命令「${cmd.label}」将在服务器上执行：\n${cmd.cmd}`, "高危操作确认", {
-      type: "warning", confirmButtonText: "确认执行", cancelButtonText: "取消",
-    }).then(execute).catch(() => {});
-  } else execute();
-}
 async function sendToTab(t: TermTab, data: string, label: string) {
   if (t.ws?.readyState === WebSocket.OPEN && t.connected) {
     t.ws.send(JSON.stringify({ op: "input", data }));
@@ -939,7 +907,10 @@ function onKeyDown(e: KeyboardEvent) {
   if (e.key === "Escape" && isFullscreen.value) toggleFullscreen();
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
     e.preventDefault();
-    (document.querySelector(".find-bar input") as HTMLInputElement | null)?.focus();
+    findVisible.value = true;
+    nextTick(() => {
+      (document.querySelector(".find-bar input") as HTMLInputElement | null)?.focus();
+    });
   }
 }
 function onWindowResize() { const t = activeTab.value; if (t) sendResize(t); }
@@ -1016,28 +987,6 @@ watch(findQuery, (q) => {
   findIndex.value = findMatches.value.length ? 0 : -1;
   if (findMatches.value.length) jumpToMatch(0);
 });
-
-type QuickCmdItem = { label: string; cmd: string; danger?: boolean };
-const QUICK_COMMANDS: QuickCmdItem[] = [
-  { label: "htop", cmd: "htop" },
-  { label: "docker ps", cmd: "docker ps" },
-  { label: "df -h", cmd: "df -h" },
-  { label: "free -m", cmd: "free -m" },
-  { label: "ss -tulpn", cmd: "ss -tulpn" },
-  { label: "公网IP", cmd: "curl -s ifconfig.me && echo" },
-  { label: "BBR状态", cmd: "sysctl net.ipv4.tcp_congestion_control" },
-  { label: "清理缓存", cmd: "sync; echo 3 > /proc/sys/vm/drop_caches && echo '缓存已清理'", danger: true },
-];
-// Windows ConPTY 节点：展示适配 PowerShell 的快捷命令（不再整块隐藏快捷面板）。
-const WINDOWS_QUICK_COMMANDS: QuickCmdItem[] = [
-  { label: "Get-Process", cmd: "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10" },
-  { label: "Get-Service", cmd: "Get-Service | Where-Object {$_.Status -eq 'Running'} | Select-Object -First 20" },
-  { label: "netstat -ano", cmd: "netstat -ano | findstr LISTENING" },
-  { label: "磁盘空间", cmd: "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free" },
-  { label: "系统信息", cmd: "systeminfo | Select-Object -First 20" },
-  { label: "IP 配置", cmd: "ipconfig" },
-];
-const activeQuickCommands = computed(() => isWindows(tabServerInfo(activeTab.value)) ? WINDOWS_QUICK_COMMANDS : QUICK_COMMANDS);
 
 // ==================== 分享链接 ====================
 const shareCap = computed(() => !!activeTab.value?.shareCap);
@@ -1320,7 +1269,6 @@ onUnmounted(() => {
 .tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0; }
 .term-tab:not(.offline) .tab-dot { background: var(--ok); }
 .tab-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.tab-host { color: var(--ink-3); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 80px; }
 .tab-close { border: 0; background: none; color: var(--ink-3); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; }
 .tab-close:hover { color: var(--bad); }
 .tab-add { border: 1px dashed var(--border); background: transparent; color: var(--brand); border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
@@ -1328,9 +1276,9 @@ onUnmounted(() => {
 .tab-add:disabled { opacity: .45; cursor: not-allowed; }
 .tab-count { font-size: 11px; margin-left: auto; }
 .term-instance { position: relative; }
-.reconnect-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); z-index: 3; }
-.reconnect-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 18px; border-radius: 10px; background: rgba(10,14,22,.82); border: 1px solid var(--border); }
-.reconnect-tip { color: #f5d99a; font-size: 12px; }
+.reconnect-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--el-mask-color, rgba(0,0,0,.45)); z-index: 3; }
+.reconnect-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 18px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--card-shadow); }
+.reconnect-tip { color: var(--warn); font-size: 12px; }
 .tlayout { display: flex; gap: 14px; align-items: stretch; }
 .sharebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .sharebar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1344,30 +1292,12 @@ onUnmounted(() => {
 .conn-status.on .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok-bg); }
 .conn-status.warn { color: var(--warn); }
 .conn-status.warn .dot { background: var(--warn); }
-/* 连接提示栏：语义变量，暗色下与终端外壳一致 */
-.conn-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-  padding: 7px 12px;
-  border: 1px solid var(--warn-bg);
-  border-radius: 8px;
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.conn-hint.is-on { border-color: var(--card-border); background: var(--ok-bg); color: var(--ok); }
-.conn-hint.is-err { border-color: var(--bad-bg); background: var(--bad-bg); color: var(--bad); }
-.conn-hint-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-.conn-hint-note { margin-left: auto; font-size: 11px; }
 .share-dialog :deep(.el-dialog__body) { padding-top: 8px; }
 .form-row-compact { display: flex; gap: 16px; align-items: flex-start; }
 .compact-item { flex: 1; margin-bottom: 12px; }
 .ttl-wrap, .uses-wrap { display: flex; align-items: center; }
 .gen-btn-wrap { margin-top: 2px; margin-bottom: 4px; }
+.gen-btn { width: 100%; height: 38px; font-weight: 500; }
 .share-card {
   margin-top: 14px;
   background: var(--brand-bg);
@@ -1396,13 +1326,11 @@ onUnmounted(() => {
 .share-history-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: var(--ink); margin-bottom: 10px; }
 .count-badge { background: var(--hover); color: var(--ink-3); font-size: 11px; padding: 1px 7px; border-radius: 10px; font-weight: normal; }
 .share-table { border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
-.term { flex: 1; min-width: 0; background: var(--term-bg); border-radius: 14px; padding: 14px; border: 1px solid var(--border); }
+.term { flex: 1; min-width: 0; background: var(--term-bg); border-radius: 12px; padding: 14px; border: 1px solid var(--border); }
 .term-fullscreen {
   position: fixed !important; inset: 0 !important; z-index: 2100 !important; width: 100vw !important; height: 100vh !important;
   border-radius: 0 !important; padding: 12px 16px !important; box-sizing: border-box !important;
 }
-.fs-exit-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-.fs-title { color: var(--term-fg); font-size: 13px; font-weight: 500; }
 .snips { width: 264px; flex-shrink: 0; padding: 14px 16px; max-height: 68vh; overflow-y: auto; }
 .shead { display: flex; align-items: center; justify-content: space-between; }
 .snip { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
@@ -1415,11 +1343,9 @@ onUnmounted(() => {
 .t-btn { background: transparent; border: none; cursor: pointer; padding: 0 8px; height: 100%; font-size: 11px; font-weight: 700; color: var(--ink-2); transition: all 0.15s ease; }
 .t-btn:hover { background: var(--hover); color: var(--brand); }
 .t-font-lbl { font-size: 11px; color: var(--ink-3); padding: 0 4px; min-width: 32px; text-align: center; border-left: 1px solid var(--border); border-right: 1px solid var(--border); user-select: none; }
-.quick-pills-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
-.qp-label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
-.qp-pill { border: 1px solid var(--border); background: var(--hover); color: var(--ink-2); border-radius: 14px; padding: 2px 10px; font-size: 12px; font-family: monospace; cursor: pointer; transition: all 0.15s ease; }
-.qp-pill:hover { border-color: var(--brand); background: var(--brand-bg); color: var(--brand); transform: translateY(-1px); }
-.qp-pill.danger { border-color: var(--bad-bg); color: var(--bad); }
+.appearance-pop { display: flex; flex-direction: column; gap: 10px; }
+.ap-row { display: flex; align-items: center; gap: 8px; }
+.ap-lbl { font-size: 12px; color: var(--ink-3); width: 32px; flex-shrink: 0; }
 @media (max-width: 900px) {
   .tlayout { flex-direction: column; }
   .snips { width: auto; max-height: none; }

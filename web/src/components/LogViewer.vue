@@ -32,26 +32,6 @@
         <el-option label="最近 6 小时" value="-6h" />
         <el-option label="今天" value="today" />
       </el-select>
-      <span v-if="sourceCount" class="src-count muted" :title="`自动发现 ${sourceCount} 项日志源`">发现 {{ sourceCount }}</span>
-      <el-tooltip content="重新自动发现本机日志源（服务 / 文件 / 容器 / 通道）" placement="top">
-        <el-button size="small" :loading="srcLoading" @click="fetchLogSources(true)">刷新列表</el-button>
-      </el-tooltip>
-      <el-select v-model="linesN" size="small" class="w110" @change="onParamChange">
-        <el-option v-for="n in [200, 500, 1000, 2000, 5000]" :key="n" :label="windows ? `最近 ${n} 条事件` : `尾 ${n} 行`" :value="n" />
-      </el-select>
-      <el-button size="small" :disabled="!canStart || status === 'connecting'" @click="refresh">刷新</el-button>
-      <el-select v-if="windows" v-model="autoRefresh" size="small" class="w110" aria-label="自动刷新间隔">
-        <el-option label="自动刷新：关" :value="0" />
-        <el-option label="自动刷新：30s" :value="30" />
-        <el-option label="自动刷新：60s" :value="60" />
-      </el-select>
-      <el-tooltip :content="windows ? '事件日志仅支持快照，不支持实时跟随' : streamMode ? '开启后持续跟随新日志（最长 10 分钟）' : '旧版 Agent 不支持实时跟随'" placement="top">
-        <span><el-switch :model-value="!windows && follow" size="small" active-text="实时" :disabled="windows || !streamMode" @change="setFollow" /></span>
-      </el-tooltip>
-      <el-radio-group v-if="windows" v-model="xmlView" size="small" aria-label="事件展示方式">
-        <el-radio-button label="table">表格</el-radio-button>
-        <el-radio-button label="xml">原始 XML</el-radio-button>
-      </el-radio-group>
       <el-select v-model="levelFilter" size="small" class="w110" aria-label="级别过滤">
         <template v-if="windows">
           <el-option label="全部级别" value="all" />
@@ -73,11 +53,54 @@
       </el-tooltip>
       <span v-if="regexError" class="kw-err">{{ regexError }}</span>
       <span class="grow"></span>
+      <el-tooltip content="重新发现日志源" placement="top">
+        <el-button size="small" :loading="srcLoading" @click="fetchLogSources(true)">刷新列表</el-button>
+      </el-tooltip>
       <el-button size="small" type="primary" :disabled="!canStart || status === 'connecting' || status === 'streaming'"
         :loading="status === 'connecting'" @click="start">开始</el-button>
       <el-button size="small" :disabled="status !== 'streaming' && status !== 'connecting'" @click="stop">停止</el-button>
-      <el-button size="small" :disabled="!hasOutput" @click="clear">清屏</el-button>
-      <el-button size="small" :disabled="!hasOutput" @click="download">下载</el-button>
+      <el-dropdown trigger="click">
+        <el-button size="small">更多<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item>
+              <span class="dd-row"><span>行数</span>
+                <el-select v-model="linesN" size="small" class="w110" @change="onParamChange">
+                  <el-option v-for="n in [200, 500, 1000, 2000, 5000]" :key="n" :label="windows ? `最近 ${n} 条事件` : `尾 ${n} 行`" :value="n" />
+                </el-select>
+              </span>
+            </el-dropdown-item>
+            <el-dropdown-item v-if="windows">
+              <span class="dd-row"><span>自动刷新</span>
+                <el-select v-model="autoRefresh" size="small" class="w110" aria-label="自动刷新间隔">
+                  <el-option label="关" :value="0" />
+                  <el-option label="30s" :value="30" />
+                  <el-option label="60s" :value="60" />
+                </el-select>
+              </span>
+            </el-dropdown-item>
+            <el-dropdown-item v-if="!windows">
+              <span class="dd-row"><span>跟随</span>
+                <el-switch :model-value="follow" size="small" :disabled="!streamMode" @change="setFollow" />
+              </span>
+            </el-dropdown-item>
+            <el-dropdown-item v-if="windows">
+              <span class="dd-row"><span>视图</span>
+                <el-radio-group v-model="xmlView" size="small" aria-label="事件展示方式">
+                  <el-radio-button label="table">表格</el-radio-button>
+                  <el-radio-button label="xml">原始 XML</el-radio-button>
+                </el-radio-group>
+              </span>
+            </el-dropdown-item>
+            <el-dropdown-item divided :disabled="!hasOutput" @click="download">
+              <span>下载</span>
+            </el-dropdown-item>
+            <el-dropdown-item :disabled="!hasOutput" @click="clear">
+              <span>清屏</span>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <div ref="viewport" class="viewport mono" @scroll="onScroll">
@@ -105,7 +128,7 @@
                 <pre v-if="expanded.has(ev.idx)" class="evfull" @click.stop>{{ ev.xml }}</pre>
               </template>
             </div>
-            <div v-else class="empty muted">{{ eventPending ? "解析事件中…" : status === "idle" ? "选择事件通道后点击「开始」或「刷新」获取事件快照。" : "（无匹配事件）" }}</div>
+            <div v-else class="empty muted">{{ eventPending ? "解析事件中…" : "暂无日志" }}</div>
           </template>
           <template v-else>
             <el-alert v-if="xmlView === 'table'" type="warning" :closable="false"
@@ -113,12 +136,12 @@
             <pre class="event-xml">{{ eventXml }}</pre>
           </template>
         </template>
-        <div v-else class="empty muted">{{ status === "idle" ? "选择事件通道后点击「开始」或「刷新」获取事件快照。" : "（暂无事件快照）" }}</div>
+        <div v-else class="empty muted">{{ status === "idle" ? "暂无日志" : "（暂无事件快照）" }}</div>
       </template>
       <template v-else>
         <div v-for="(l, i) in viewLines" :key="i" class="lline" :class="l.level" v-html="l.html"></div>
         <div v-if="!viewLines.length" class="empty muted">
-          {{ status === "idle" ? "选好来源后点「开始」拉取日志；支持实时跟随、级别过滤与关键词检索。" : "（无匹配行）" }}
+          {{ status === "idle" ? "暂无日志" : "（无匹配行）" }}
         </div>
       </template>
     </div>
@@ -138,7 +161,7 @@
       <el-checkbox v-model="autoscroll" size="small">自动滚动</el-checkbox>
     </div>
     <div v-if="!windows && !streamMode" class="legacy muted">
-      该机 Agent 版本（{{ server.agent_version }}）较旧，不支持实时跟随，已自动用一次性拉取；在面板「管理」页升级 Agent 后可用实时模式。
+      当前 Agent 不支持实时跟随，已改为一次性拉取
     </div>
   </div>
 </template>
@@ -155,6 +178,7 @@ import type { Server } from "../types";
 import { isWindows, supportsEventLog } from "../utils/nodePlatform";
 import { eventChannels, logStartRequest, type EventChannel } from "../utils/logRequest";
 import { ElMessage } from "element-plus";
+import { ArrowDown } from "@element-plus/icons-vue";
 import { escapeHTML } from "../utils/escapeHTML";
 
 const props = defineProps<{ server: Server }>();
@@ -251,12 +275,6 @@ const containerOptions = computed(() => discovered.value?.containers ?? []);
 const channelOptions = computed(() =>
   discovered.value?.channels?.length ? uniqMerge(discovered.value.channels, [...eventChannels]) : [...eventChannels]
 );
-const sourceCount = computed(() => {
-  const d = discovered.value;
-  if (!d) return 0;
-  if (!windows.value) return (d.services?.length || 0) + (d.files?.length || 0) + (d.containers?.length || 0);
-  return d.channels?.length || 0;
-});
 
 let srcGeneration = 0;
 async function fetchLogSources(manual = false) {
@@ -272,7 +290,7 @@ async function fetchLogSources(manual = false) {
       return;
     }
     discovered.value = data;
-    if (manual) ElMessage.success(`已刷新日志源（${sourceCount.value} 项）`);
+    if (manual) ElMessage.success("已刷新日志源");
   } catch {
     // 旧 Agent / 超时：静默回退静态预设，不打扰用户。
     if (gen !== srcGeneration) return;
@@ -588,7 +606,7 @@ function closeWS() {
 
 function friendlyErr(msg: string): string {
   if (/event output limit exceeded/i.test(msg)) {
-    return "事件输出超出上限（event output limit exceeded）：请把顶部「最近 N 条事件」调小后重试";
+    return "事件输出超出上限：请把「最近 N 条事件」调小后重试";
   }
   return msg;
 }
@@ -924,7 +942,6 @@ onUnmounted(() => {
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .w200 { width: 200px; } .w260 { width: 260px; } .w110 { width: 110px; } .w180 { width: 180px; }
 .w130 { width: 130px; }
-.src-count { font-size: 12px; white-space: nowrap; }
 .grow { flex: 1; }
 .viewport {
   height: 56vh; overflow: auto; background: var(--term-bg); color: var(--term-fg);
@@ -933,9 +950,9 @@ onUnmounted(() => {
 }
 .event-xml { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lline { min-height: 1.2em; }
-.lline.err { color: #f87171; }
-.lline.warn { color: #fbbf24; }
-:deep(mark) { background: #fbbf2466; color: inherit; border-radius: 2px; padding: 0 1px; }
+.lline.err { color: var(--bad); }
+.lline.warn { color: var(--warn); }
+:deep(mark) { background: var(--warn-bg); color: inherit; border-radius: 2px; padding: 0 1px; }
 .empty { padding: 40px 0; text-align: center; }
 .statusbar { display: flex; align-items: center; gap: 10px; padding: 8px 2px 4px; font-size: 12px; flex-wrap: wrap; }
 .dot { width: 8px; height: 8px; border-radius: 99px; background: var(--ink-3); display: inline-block; }
@@ -960,8 +977,8 @@ onUnmounted(() => {
   position: sticky; top: -10px; z-index: 1; color: var(--ink-3); font-size: 11px;
   background: var(--term-bg); border-bottom: 1px solid var(--border);
 }
-.evrow { cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, .06); }
-.evrow:hover { background: rgba(255, 255, 255, .05); }
+.evrow { cursor: pointer; border-bottom: 1px solid var(--border); }
+.evrow:hover { background: var(--hover); }
 .evrow:focus-visible { outline: 1px solid var(--border); outline-offset: -1px; }
 .evc-caret { color: var(--ink-3); font-size: 10px; }
 .evc-time, .evc-id { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -969,15 +986,15 @@ onUnmounted(() => {
 .evlvl {
   display: inline-block; min-width: 40px; text-align: center; padding: 0 6px;
   border-radius: 6px; font-size: 11px; line-height: 18px;
-  background: rgba(255, 255, 255, .08); color: #cbd5e1;
+  background: var(--hover); color: var(--ink-2);
 }
-.evlvl.sev { background: #7f1d1d; color: #fecaca; }
-.evlvl.err { background: #991b1b66; color: #f87171; }
-.evlvl.warn { background: #78350f66; color: #fbbf24; }
-.evlvl.info { background: #1e3a8a66; color: #93c5fd; }
+.evlvl.sev, .evlvl.err { background: var(--bad-bg); color: var(--bad); }
+.evlvl.warn { background: var(--warn-bg); color: var(--warn); }
+.dd-row { display: inline-flex; align-items: center; gap: 8px; }
+.dd-row > span:first-child { color: var(--ink-3); font-size: 12px; }
 .evfull {
   margin: 4px 0 8px; padding: 8px 10px; font-size: 11px; white-space: pre-wrap;
-  overflow-wrap: anywhere; background: rgba(0, 0, 0, .25);
+  overflow-wrap: anywhere; background: var(--hover);
   border: 1px solid var(--border); border-radius: 8px;
 }
 .mb8 { margin-bottom: 8px; }

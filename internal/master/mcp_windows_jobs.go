@@ -7,11 +7,40 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
+
+// windowsJobCancels 注册当前进程内正在执行的 Windows 任务（key = jobID，
+// val = context.CancelFunc）。startWindowsMCPJob 启动时注册，结束（含取消）
+// 后注销。取消时触发 runMCPCommandStream 的 ctx.Done() 向 Agent 发送
+// op:"stop"，由 Agent 终止远端进程。
+var windowsJobCancels sync.Map
+
+func registerWindowsJobCancel(jobID string, cancel context.CancelFunc) {
+	windowsJobCancels.Store(jobID, cancel)
+}
+
+func unregisterWindowsJobCancel(jobID string) {
+	windowsJobCancels.Delete(jobID)
+}
+
+// cancelWindowsMCPJob 取消一个正在执行的 Windows 任务；返回 false 表示
+// 该任务没有活跃的本地执行句柄（已结束或 Master 重启后的孤儿记录）。
+func cancelWindowsMCPJob(jobID string) bool {
+	v, ok := windowsJobCancels.Load(jobID)
+	if !ok {
+		return false
+	}
+	if cancel, ok := v.(context.CancelFunc); ok {
+		cancel()
+		return true
+	}
+	return false
+}
 
 // windowsJobDirFor 计算 Windows 作业状态/日志目录：优先 Master 数据目录
 // （Windows 上没有 /tmp），未配置时回退到系统临时目录。
@@ -59,8 +88,13 @@ func (a *App) startWindowsMCPJob(serverID, script string, timeout int) (string, 
 	}
 	jobID := "windows." + id
 	a.recordTask(jobID, "command", serverID)
+	ctx, cancel := context.WithCancel(context.Background())
+	registerWindowsJobCancel(jobID, cancel)
 	go func() {
-		result := a.runMCPCommandStream(context.Background(), serverID, script, timeout, true, func(chunk string) {
+		// 无论正常结束还是被用户取消，都注销句柄并释放 ctx。
+		defer unregisterWindowsJobCancel(jobID)
+		defer cancel()
+		result := a.runMCPCommandStream(ctx, serverID, script, timeout, true, func(chunk string) {
 			if _, err := logFile.WriteString(chunk); err != nil {
 				logHub("Windows job log: " + err.Error())
 			}
@@ -73,7 +107,13 @@ func (a *App) startWindowsMCPJob(serverID, script string, timeout int) (string, 
 		if err := logFile.Close(); err != nil {
 			logHub("Windows job log: " + err.Error())
 		}
-		a.updateTask(jobID, gin.H{"state": "completed", "exit": result.Exit, "output": result.Output + "\n" + result.Err})
+		// updateTask 已内置 cancelled 终态保护：数据库里已被 handleTaskCancel
+		// 标为 cancelled 的记录不会被这里的 completed 覆盖。
+		finalState := "completed"
+		if result.Status == "cancelled" {
+			finalState = "cancelled"
+		}
+		a.updateTask(jobID, gin.H{"state": finalState, "exit": result.Exit, "output": result.Output + "\n" + result.Err})
 		data, err := json.Marshal(result)
 		if err != nil {
 			logHub("windows MCP job: " + err.Error())

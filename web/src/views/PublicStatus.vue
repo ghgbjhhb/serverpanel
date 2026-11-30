@@ -10,7 +10,6 @@
             </div>
             <div class="brand-text">
               <h1 class="brand-title">集群服务状态</h1>
-              <span class="brand-sub">Cluster Realtime Status & Network Monitor</span>
             </div>
           </div>
         </div>
@@ -44,66 +43,22 @@
     </header>
 
     <main class="status-body">
-      <!-- 宏观集群统计 KPI -->
-      <section v-if="data" class="kpi-grid">
-        <div class="kpi-box">
-          <div class="kpi-box-head">
-            <span class="kpi-box-title">节点可用率</span>
-            <Server class="kpi-box-icon text-brand" />
-          </div>
-          <div class="kpi-box-val">
-            <b>{{ data.cluster.cluster_uptime_pct }}</b><span class="sub">%</span>
-          </div>
-          <div class="kpi-box-desc">
-            <span class="dot-text ok"><span class="mini-dot ok"></span> {{ data.cluster.online_servers }} 在线</span>
-            <span v-if="data.cluster.offline_servers > 0" class="dot-text bad">
-              <span class="mini-dot bad"></span> {{ data.cluster.offline_servers }} 离线
-            </span>
-          </div>
+      <!-- 宏观集群统计 -->
+      <section v-if="data" class="stat-strip">
+        <div class="stat-item">
+          <span class="stat-lbl">节点可用率</span>
+          <span class="stat-val mono">{{ data.cluster.cluster_uptime_pct }}%</span>
+          <span class="stat-sub"><span class="mini-dot ok"></span>{{ data.cluster.online_servers }} 在线<template v-if="data.cluster.offline_servers > 0"> · <span class="text-bad">{{ data.cluster.offline_servers }} 离线</span></template></span>
         </div>
-
-        <div class="kpi-box">
-          <div class="kpi-box-head">
-            <span class="kpi-box-title">集群实时网络吞吐</span>
-            <Network class="kpi-box-icon text-info" />
-          </div>
-          <div class="kpi-box-val double-val">
-            <div class="speed-row">
-              <span class="dir down">↓</span>
-              <b>{{ fmtBps(data.cluster.cluster_rx_bps) }}</b>
-            </div>
-            <div class="speed-row">
-              <span class="dir up">↑</span>
-              <b>{{ fmtBps(data.cluster.cluster_tx_bps) }}</b>
-            </div>
-          </div>
-          <div class="kpi-box-desc">
-            全网公网出入流量聚合
-          </div>
+        <div class="stat-item">
+          <span class="stat-lbl">网络吞吐</span>
+          <span class="stat-val mono"><span class="dir down">↓</span>{{ fmtBps(data.cluster.cluster_rx_bps) }} <span class="dir up">↑</span>{{ fmtBps(data.cluster.cluster_tx_bps) }}</span>
         </div>
-
-        <div class="kpi-box span-2">
-          <div class="kpi-box-head">
-            <span class="kpi-box-title">三网平均延迟（中国大陆方向）</span>
-            <Radio class="kpi-box-icon text-warn" />
-          </div>
-          <div class="carrier-avg-grid">
-            <div class="carrier-col ct">
-              <span class="c-tag ct">电信 163</span>
-              <span class="c-speed">{{ data.cluster.avg_telecom_ms > 0 ? `${data.cluster.avg_telecom_ms} ms` : '—' }}</span>
-            </div>
-            <div class="carrier-col cu">
-              <span class="c-tag cu">联通 169</span>
-              <span class="c-speed">{{ data.cluster.avg_unicom_ms > 0 ? `${data.cluster.avg_unicom_ms} ms` : '—' }}</span>
-            </div>
-            <div class="carrier-col cm">
-              <span class="c-tag cm">移动 CMI</span>
-              <span class="c-speed">{{ data.cluster.avg_mobile_ms > 0 ? `${data.cluster.avg_mobile_ms} ms` : '—' }}</span>
-            </div>
-          </div>
-          <div class="kpi-box-desc">
-            每 60 秒全国核心骨干节点多点探测
-          </div>
+        <div class="stat-item">
+          <span class="stat-lbl">三网延迟</span>
+          <span class="stat-val mono">
+            电信 {{ data.cluster.avg_telecom_ms > 0 ? `${data.cluster.avg_telecom_ms}ms` : '—' }} · 联通 {{ data.cluster.avg_unicom_ms > 0 ? `${data.cluster.avg_unicom_ms}ms` : '—' }} · 移动 {{ data.cluster.avg_mobile_ms > 0 ? `${data.cluster.avg_mobile_ms}ms` : '—' }}
+          </span>
         </div>
       </section>
 
@@ -262,18 +217,15 @@
 
             <!-- 卡片底栏 -->
             <div class="scard-footer">
-              <span class="uptime-text">已连续运行 {{ fmtUptime(s.boot_time) }}</span>
-              <span class="hb-text">心跳 {{ formatAgo(s.last_heartbeat) }}</span>
+              <span class="mono">运行 {{ fmtUptime(s.boot_time) }}</span>
+              <span class="mono">心跳 {{ formatAgo(s.last_heartbeat) }}</span>
             </div>
           </template>
 
-          <!-- 离线占位 -->
-          <div v-else class="offline-box">
-            <WifiOff class="offline-icon" />
-            <div class="offline-msg">
-              <strong>节点暂时失联</strong>
-              <span>最后心跳 {{ formatAgo(s.last_heartbeat) }}</span>
-            </div>
+          <!-- 离线：一行紧凑提示，状态胶囊已表达失联 -->
+          <div v-else class="offline-line">
+            <WifiOff class="offline-line-icon" />
+            <span>暂时失联 · 最后心跳 {{ formatAgo(s.last_heartbeat) }}</span>
           </div>
         </div>
       </section>
@@ -331,12 +283,10 @@
       </div>
     </main>
 
-    <!-- 页脚版权与免责 -->
+    <!-- 页脚 -->
     <footer class="status-footer">
       <div class="footer-inner">
-        <span>© {{ new Date().getFullYear() }} 集群监控平台 · 数据每 15 秒实时同步</span>
-        <span class="footer-dot">·</span>
-        <span class="security-shield">安全已脱敏 · 仅展示集群宏观可用率</span>
+        <span>© {{ new Date().getFullYear() }} · 每 15 秒刷新</span>
       </div>
     </footer>
   </div>
@@ -345,8 +295,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
-  Activity, AlertCircle, ArrowRight, Grid, LayoutGrid, Moon, Network,
-  Radio, RotateCw, Search, Server, Sun, WifiOff
+  Activity, AlertCircle, ArrowRight, Grid, LayoutGrid, Moon, RotateCw, Search, Sun, WifiOff
 } from "lucide-vue-next";
 import type { ProbeSummary, PublicServerItem, PublicStatusData } from "../types";
 import { useTheme } from "../composables/useTheme";
@@ -555,12 +504,6 @@ onUnmounted(() => {
   letter-spacing: -0.02em;
 }
 
-.brand-sub {
-  font-size: 12px;
-  color: var(--ink-3);
-  display: block;
-}
-
 .header-right {
   display: flex;
   align-items: center;
@@ -667,16 +610,18 @@ onUnmounted(() => {
   gap: 6px;
   padding: 6px 14px;
   border-radius: 8px;
-  background: var(--brand);
-  color: #fff;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--brand);
   text-decoration: none;
   font-size: 13px;
   font-weight: 500;
-  transition: opacity .15s ease;
+  transition: background .15s ease, border-color .15s ease;
 }
 
 .login-link:hover {
-  opacity: 0.9;
+  background: var(--brand-bg);
+  border-color: var(--brand);
 }
 
 .link-icon {
@@ -693,25 +638,57 @@ onUnmounted(() => {
   flex: 1;
 }
 
-/* 宏观 KPI */
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  margin-bottom: 24px;
+/* 宏观统计条（紧凑单行） */
+.stat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 28px;
+  padding: 14px 20px;
+  margin-bottom: 20px;
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  border-radius: 12px;
 }
 
-@media (max-width: 1024px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
+.stat-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
+
+.stat-lbl {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stat-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.text-bad { color: var(--bad); }
+
+.stat-val .dir.down { color: var(--ok); }
+.stat-val .dir.up { color: var(--info); }
 
 @media (max-width: 640px) {
-  .kpi-grid {
-    grid-template-columns: 1fr;
-  }
-
   .header-inner { padding: 12px 16px; }
   .header-right { gap: 10px; }
   .brand-title { font-size: 18px; }
@@ -721,148 +698,8 @@ onUnmounted(() => {
   .search-input { width: 100%; }
   .server-cards-grid { grid-template-columns: 1fr; }
   .matrix-grid { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; }
-  .carrier-avg-grid { gap: 6px; }
-  .carrier-col { padding: 6px 8px; }
+  .stat-strip { gap: 6px 16px; padding: 12px 16px; }
   .footer-inner { flex-direction: column; gap: 4px; }
-}
-
-.kpi-box {
-  background: var(--surface);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--card-shadow);
-  border-radius: 12px;
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-
-.kpi-box.span-2 {
-  grid-column: span 2;
-}
-
-@media (max-width: 1024px) {
-  .kpi-box.span-2 {
-    grid-column: span 2;
-  }
-}
-@media (max-width: 640px) {
-  .kpi-box.span-2 {
-    grid-column: span 1;
-  }
-}
-
-.kpi-box-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.kpi-box-title {
-  font-size: 13px;
-  color: var(--ink-3);
-  font-weight: 600;
-}
-
-.kpi-box-icon {
-  width: 18px;
-  height: 18px;
-}
-
-.text-brand { color: var(--brand); }
-.text-info { color: var(--info); }
-.text-warn { color: var(--warn); }
-
-.kpi-box-val {
-  font-size: 26px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-  margin-bottom: 8px;
-}
-
-.kpi-box-val .sub {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink-3);
-  margin-left: 4px;
-}
-
-.kpi-box-val.double-val {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 17px;
-}
-
-.speed-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dir.down { color: var(--ok); }
-.dir.up { color: var(--info); }
-
-.kpi-box-desc {
-  font-size: 12px;
-  color: var(--ink-3);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dot-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.dot-text.ok { color: var(--ok); }
-.dot-text.bad { color: var(--bad); }
-
-.mini-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-.mini-dot.ok { background: var(--ok); }
-.mini-dot.bad { background: var(--bad); }
-
-/* 三网平均延时网格 */
-.carrier-avg-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.carrier-col {
-  background: var(--bg);
-  border-radius: 8px;
-  padding: 8px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.c-tag {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.c-tag.ct { background: var(--info-bg); color: var(--info); }
-.c-tag.cu { background: var(--warn-bg); color: var(--warn); }
-.c-tag.cm { background: var(--ok-bg); color: var(--ok); }
-
-.c-speed {
-  font-weight: 700;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
 }
 
 /* 过滤工具栏 */
@@ -1009,11 +846,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+  transition: box-shadow .15s ease, border-color .15s ease;
 }
 
 .server-card:hover {
-  transform: translateY(-2px);
   box-shadow: var(--card-shadow-hover);
 }
 
@@ -1218,28 +1054,23 @@ onUnmounted(() => {
   border-top: 1px solid var(--border);
 }
 
-.offline-box {
-  padding: 24px 12px;
-  text-align: center;
+.offline-line {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
   color: var(--ink-3);
 }
 
-.offline-icon {
-  width: 28px;
-  height: 28px;
+.offline-line-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
   color: var(--bad);
   opacity: 0.8;
-}
-
-.offline-msg strong {
-  display: block;
-  font-size: 13px;
-  color: var(--ink);
-  margin-bottom: 2px;
 }
 
 /* 高密度矩阵视图 */
@@ -1258,11 +1089,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: transform .15s ease, border-color .15s ease;
+  transition: border-color .15s ease;
 }
 
 .matrix-cell:hover {
-  transform: translateY(-2px);
   border-color: var(--brand);
 }
 
@@ -1388,13 +1218,5 @@ onUnmounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: center;
-}
-
-.footer-dot {
-  opacity: 0.5;
-}
-
-.security-shield {
-  color: var(--brand);
 }
 </style>

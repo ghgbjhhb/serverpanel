@@ -34,6 +34,7 @@ func (a *App) startMCPJob(ctx context.Context, serverID, script string, timeout 
 	}
 	wrapper := `export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 set +e
+printf '%s\n' "$$" > "$5"
 if [ "$4" -gt 0 ]; then timeout --signal=TERM --kill-after=5 "$4" bash "$1"; else bash "$1"; fi >"$2" 2>&1
 rc=$?
 printf '%s\n' "$rc" > "$3.tmp"
@@ -43,10 +44,11 @@ mv "$3.tmp" "$3"`
 	qScript := shellSingleQuote(path.Join(dir, "script"))
 	qLog := shellSingleQuote(path.Join(dir, "output.log"))
 	qStatus := shellSingleQuote(path.Join(dir, "status"))
+	qPid := shellSingleQuote(path.Join(dir, "pid"))
 	command := fmt.Sprintf(
-		"if command -v systemd-run >/dev/null 2>&1 && systemd-run --unit=%s --collect /bin/bash -c %s _ %s %s %s %d >/dev/null 2>&1; then exit 0; fi; nohup setsid /bin/bash -c %s _ %s %s %s %d </dev/null >/dev/null 2>&1 &",
-		qUnit, qWrap, qScript, qLog, qStatus, timeout,
-		qWrap, qScript, qLog, qStatus, timeout,
+		"if command -v systemd-run >/dev/null 2>&1 && systemd-run --unit=%s --collect /bin/bash -c %s _ %s %s %s %s %d >/dev/null 2>&1; then exit 0; fi; nohup setsid /bin/bash -c %s _ %s %s %s %s %d </dev/null >/dev/null 2>&1 &",
+		qUnit, qWrap, qScript, qLog, qStatus, qPid, timeout,
+		qWrap, qScript, qLog, qStatus, qPid, timeout,
 	)
 	started := a.runMCPCommand(ctx, serverID, command, 15)
 	if started.Exit != 0 {
@@ -55,6 +57,31 @@ mv "$3.tmp" "$3"`
 	jobID := serverID + "." + id
 	a.recordTask(jobID, "command", serverID)
 	return jobID, nil
+}
+
+// cancelPOSIXMCPJob 终止 Agent 侧的 POSIX 后台作业。优先 systemctl stop
+// （systemd-run 路径），其次按 pid 文件 kill -TERM 整个进程组（setsid 路径）；
+// 两条路径均尽力而为（|| true），最后若作业尚未写 status 文件则补写 143
+// （SIGTERM 默认退出码），让后续 checkMCPJob 轮询读到终止状态而不是永远
+// running。老任务（无 pid 文件）仅依赖 systemctl 路径，保持兼容。
+func (a *App) cancelPOSIXMCPJob(ctx context.Context, jobID string) error {
+	parts := strings.Split(jobID, ".")
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid job_id")
+	}
+	serverID, id := parts[0], parts[1]
+	dir := path.Join("/tmp/panel-mcp-jobs", id)
+	script := fmt.Sprintf(
+		`systemctl stop %s 2>/dev/null || true
+if [ -f %[2]s ]; then pid=$(cat %[2]s 2>/dev/null); case "$pid" in ''|*[!0-9]*) ;; *) kill -TERM -"$pid" "$pid" 2>/dev/null || true;; esac; fi
+if [ ! -f %[3]s ]; then printf '143\n' > %[3]s; fi`,
+		shellSingleQuote("panel-mcp-"+id+".service"), shellSingleQuote(path.Join(dir, "pid")), shellSingleQuote(path.Join(dir, "status")),
+	)
+	result := a.runMCPCommand(ctx, serverID, script, 10)
+	if result.Exit != 0 {
+		return fmt.Errorf("stop job: %s %s", result.Err, result.Output)
+	}
+	return nil
 }
 
 // alignUTF8Window trims incomplete leading/trailing multi-byte UTF-8 sequences and returns valid text + adjusted byte offsets.

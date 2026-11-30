@@ -358,10 +358,21 @@ func fileOpArchive(srcRaw, dstRaw string) proto.FileOpResultPayload {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return fileFail("mkdir failed: " + err.Error())
 	}
-	f, err := os.Create(dst)
+	mode := os.FileMode(0600)
+	if st, err := os.Lstat(dst); err == nil {
+		if !st.Mode().IsRegular() {
+			return fileFail("archive target must be a regular file")
+		}
+		mode = st.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return fileFail("stat archive target failed: " + err.Error())
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), ".panel-archive-*")
 	if err != nil {
 		return fileFail("create archive failed: " + err.Error())
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	lower := strings.ToLower(dst)
 	isTarGz := strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz")
 	if isTarGz {
@@ -373,8 +384,13 @@ func fileOpArchive(srcRaw, dstRaw string) proto.FileOpResultPayload {
 		err = cerr
 	}
 	if err != nil {
-		_ = os.Remove(dst)
 		return fileFail("archive failed: " + err.Error())
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return fileFail("chmod archive failed: " + err.Error())
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return fileFail("replace archive failed: " + err.Error())
 	}
 	st, err := os.Stat(dst)
 	if err != nil {

@@ -1,6 +1,6 @@
 <template>
   <div ref="rootRef" class="docker-store-wrap">
-    <PageHead v-if="!hideHead" title="应用商店" desc="Docker 应用一键安装部署与自建服务市场">
+    <PageHead v-if="!hideHead" title="应用商店">
       <template #icon><ShoppingBag class="hicon text-brand" /></template>
       <template #actions>
         <div class="store-head-controls">
@@ -19,13 +19,13 @@
             <RotateCw class="btn-ico" :class="{ spinning: refreshing }" />
             <span>刷新状态</span>
           </el-button>
-          <el-button type="warning" plain :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
+          <el-button :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
         </div>
       </template>
     </PageHead>
 
     <div v-if="hideHead" class="embedded-store-bar">
-      <el-button type="warning" plain size="small" :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
+      <el-button size="small" :disabled="envBlocked" @click="openCustomDeploy">部署自定义镜像 / Compose</el-button>
     </div>
 
     <StatusBanner
@@ -39,7 +39,7 @@
       v-else-if="serverOnline && dockerEnv === 'missing'"
       level="warn"
       title="该服务器尚未安装 Docker"
-      detail="应用商店通过 Docker 引擎部署容器，请先安装 Docker 后重新检测。"
+      detail="请先安装 Docker。"
     >
       <template #actions>
         <el-button size="small" type="primary" @click="openEnvHelp('missing')">一键排查指引</el-button>
@@ -51,7 +51,7 @@
       v-else-if="serverOnline && dockerEnv === 'daemon'"
       level="warn"
       title="Docker 已安装，但守护进程不可用"
-      detail="可能未启动或当前账号无 docker 权限；容器无法创建，请按指引排查后重新检测。"
+      detail="守护进程未运行或账号无权限。"
     >
       <template #actions>
         <el-button size="small" type="primary" @click="openEnvHelp('daemon')">一键排查指引</el-button>
@@ -63,7 +63,7 @@
       v-else-if="serverOnline && dockerEnv === 'error'"
       level="info"
       title="暂时无法确认 Docker 环境"
-      detail="环境检测未拿到明确结果，可稍后重新检测；这不影响部署操作。"
+      detail="暂无法确认 Docker 状态。"
     >
       <template #actions>
         <el-button size="small" :loading="dockerEnvChecking" @click="checkDockerEnv(true)">重新检测</el-button>
@@ -110,8 +110,8 @@
 
         <div class="app-tags">
           <span class="app-cat-tag">{{ categoryName(app.category) }}</span>
-          <span v-if="app.defaultPort" class="app-port-tag mono">默认端口: {{ app.defaultPort }}</span>
-          <span v-if="installedOf(app)?.ports.length" class="app-port-tag mono">实际端口: {{ installedOf(app)!.ports.join(', ') }}</span>
+          <span v-if="installedOf(app)?.ports.length" class="app-port-tag mono">:{{ installedOf(app)!.ports.join(', ') }}</span>
+          <span v-else-if="app.defaultPort" class="app-port-tag mono">:{{ app.defaultPort }}</span>
         </div>
 
         <div class="app-card-foot">
@@ -120,27 +120,31 @@
           </a>
           <span v-else></span>
           <div class="card-btn-wrap">
-            <el-button v-if="installedOf(app)" size="small" type="success" plain @click="openInstalledApp(app)">打开服务 ↗</el-button>
-            <el-button v-if="installedOf(app)" size="small" type="primary" plain @click="openManage(app)">管理实例</el-button>
-            <el-button
-              size="small"
-              type="primary"
-              :disabled="envBlocked"
-              @click="openInstallDialog(app)"
-            >
-              {{ installedOf(app) ? '安装新实例' : '一键安装' }}
-            </el-button>
-            <el-button
-              v-if="canUpgradeApp(app)"
-              size="small"
-              type="warning"
-              plain
-              :disabled="envBlocked || isDeploying"
-              title="仅升级由应用商店安装的无状态容器；旧容器会保留为备份"
-              @click="confirmUpgrade(app)"
-            >
-              安全升级
-            </el-button>
+            <template v-if="!installedOf(app)">
+              <el-button
+                size="small"
+                type="primary"
+                :disabled="envBlocked"
+                @click="openInstallDialog(app)"
+              >
+                一键安装
+              </el-button>
+            </template>
+            <template v-else>
+              <el-button size="small" type="primary" plain @click="openManage(app)">管理实例</el-button>
+              <el-dropdown trigger="click" @command="(cmd: string) => handleCardCommand(cmd, app)">
+                <el-button size="small">
+                  更多<el-icon class="el-icon--right"><ChevronDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="open">打开服务</el-dropdown-item>
+                    <el-dropdown-item command="install" :disabled="envBlocked">安装新实例</el-dropdown-item>
+                    <el-dropdown-item v-if="canUpgradeApp(app)" command="upgrade" :disabled="envBlocked || isDeploying" divided>安全升级</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </template>
           </div>
         </div>
       </div>
@@ -164,7 +168,7 @@
         <el-form label-position="top" class="install-form">
           <el-form-item label="目标服务器">
             <ServerPicker :model-value="targetServerId" width="100%" :filter="s => s.status === 'online'" :disabled="isSingleContext" @update:model-value="onServerChange" />
-            <span v-if="isSingleContext" class="form-hint">单机上下文已锁定当前节点，不能切换到其他服务器。</span>
+            <span v-if="isSingleContext" class="form-hint">已锁定当前节点</span>
           </el-form-item>
           <div class="form-row-2">
             <el-form-item label="容器名称 (Container Name)" required>
@@ -176,7 +180,6 @@
           </div>
           <el-form-item v-if="selectedApp.containerDataPath" label="数据持久化目录 (Host Path)">
             <el-input v-model="installForm.dataPath" placeholder="如：/opt/apps/alist/data" />
-            <span class="form-hint">应用配置文件与数据将持久化保存在该宿主机路径下，重启不丢。</span>
           </el-form-item>
           <template v-if="selectedApp.envParams && selectedApp.envParams.length">
             <el-form-item v-for="env in selectedApp.envParams" :key="env.key" :label="env.label">
@@ -208,8 +211,8 @@
       :show-close="!isDeploying"
     >
       <div class="progress-box">
-        <div v-if="isDeploying" class="deploy-status-head"><RotateCw class="spinning text-brand" :size="18" /><span>正在后台检查、拉取镜像和启动容器；升级任务会保留旧容器备份。</span></div>
-        <div v-else-if="deploySuccess" class="deploy-status-head text-ok"><CheckCircle2 :size="20" /><strong>操作完成！容器已成功启动，请核对应用服务状态。</strong></div>
+        <div v-if="isDeploying" class="deploy-status-head"><RotateCw class="spinning text-brand" :size="18" /><span>正在拉取镜像并启动…</span></div>
+        <div v-else-if="deploySuccess" class="deploy-status-head text-ok"><CheckCircle2 :size="20" /><strong>部署完成</strong></div>
         <div v-else class="deploy-status-head text-bad"><AlertCircle :size="20" /><strong>部署未完成，请查看下方状态及日志；原有容器不会被删除。</strong></div>
         <el-input v-model="deployLogs" type="textarea" :rows="12" readonly class="deploy-log-area mono" />
         <div v-if="deploySuccess && webAccessUrl" class="success-actions">
@@ -252,7 +255,6 @@
           <el-button size="small" type="warning" plain @click="reinstallManaged">安全重装（保留配置）</el-button>
           <el-button size="small" type="danger" plain @click="uninstallManaged">卸载清理</el-button>
         </div>
-        <p class="form-hint">“卸载清理”默认保留数据卷，只卸载当前这个由应用商店管理的容器；“安全重装”复用已审阅的无状态升级流程，保留真实名称、端口、环境变量、挂载与重启策略，不支持的实例会明确提示不可重装。</p>
       </div>
       <el-empty v-else description="未找到该应用对应的容器实例" />
     </el-drawer>
@@ -267,7 +269,7 @@
       @closed="stopLogAutoRefresh"
     >
       <div class="log-dialog-toolbar">
-        <span class="muted">最近 {{ logLines }} 行日志（docker logs --tail {{ logLines }}）</span>
+        <span class="muted">最近 {{ logLines }} 行</span>
         <el-select v-model="logLines" size="small" style="width: 100px" :disabled="manageLogLoading">
           <el-option :value="100" label="100 行" /><el-option :value="500" label="500 行" /><el-option :value="2000" label="2000 行" />
         </el-select>
@@ -301,12 +303,12 @@
             <span class="step-no">{{ i + 1 }}</span>
             <div class="step-body">
               <div class="step-title">{{ step.title }}</div>
-              <div class="step-desc muted">{{ step.desc }}</div>
+              <div v-if="step.desc" class="step-desc muted">{{ step.desc }}</div>
               <code v-if="step.cmd" class="step-cmd">{{ step.cmd }}</code>
             </div>
           </div>
         </div>
-        <p class="form-hint">也可直接前往「容器管理」页，那里提供一键安装 Docker / 启动 Docker 服务按钮，完成后回到本页点「重新检测」。</p>
+        <p class="form-hint">也可在「容器管理」页一键安装 Docker，完成后回到本页「重新检测」。</p>
       </div>
       <template #footer>
         <el-button @click="envHelpVisible = false">关闭</el-button>
@@ -346,7 +348,7 @@
             <el-form-item label="docker-compose.yml 内容">
               <el-input v-model="customCompose.yaml" type="textarea" :rows="14" class="mono" placeholder="services:&#10;  web:&#10;    image: nginx:alpine&#10;    ports: ['8080:80']" />
             </el-form-item>
-            <span class="form-hint">内容将写入 /opt/server-panel/compose/&lt;项目名&gt;/docker-compose.yml 后执行 docker compose up -d。</span>
+            <span class="form-hint">内容将写入项目目录并执行 up -d。</span>
           </el-form>
         </el-tab-pane>
       </el-tabs>
@@ -363,7 +365,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
-  AlertCircle, CheckCircle2, ExternalLink, RotateCw, Search, ShoppingBag
+  AlertCircle, CheckCircle2, ChevronDown, ExternalLink, RotateCw, Search, ShoppingBag
 } from "lucide-vue-next";
 import { api, errMsg } from "../api";
 import PageHead from "../components/PageHead.vue";
@@ -474,17 +476,17 @@ function checkEnvIfVisible() {
 // ---- Docker 未就绪排查指引 ----
 const envHelpVisible = ref(false);
 const envHelpKind = ref<"missing" | "daemon">("missing");
-interface EnvHelpStep { title: string; desc: string; cmd?: string }
+interface EnvHelpStep { title: string; desc?: string; cmd?: string }
 const envHelpSteps = computed<EnvHelpStep[]>(() => envHelpKind.value === "missing" ? [
   { title: "确认系统与权限", desc: "使用 root 或有 sudo 权限的账号登录该服务器。", cmd: "id -u" },
-  { title: "一键安装 Docker", desc: "返回容器管理页点「一键安装 Docker」，或手动执行：", cmd: "curl -fsSL https://get.docker.com | sh" },
-  { title: "确认安装完成", desc: "安装后校验版本与守护进程状态：", cmd: "docker --version && docker info" },
+  { title: "一键安装 Docker", cmd: "curl -fsSL https://get.docker.com | sh" },
+  { title: "确认安装完成", cmd: "docker --version && docker info" },
   { title: "回到本页重新检测", desc: "点击横幅上的「重新检测」；检测通过后即可一键部署应用。" }
 ] : [
-  { title: "检查守护进程状态", desc: "确认 docker 服务已启动并设为开机自启：", cmd: "systemctl status docker || service docker status" },
-  { title: "启动 Docker 服务", desc: "可在容器管理页点「启动 Docker 服务」，或手动执行：", cmd: "systemctl enable --now docker" },
+  { title: "检查守护进程状态", cmd: "systemctl status docker || service docker status" },
+  { title: "启动 Docker 服务", cmd: "systemctl enable --now docker" },
   { title: "检查当前账号权限", desc: "若提示 permission denied，需要 root 或将账号加入 docker 组：", cmd: "sudo usermod -aG docker $USER" },
-  { title: "查看守护进程日志", desc: "启动失败时读取最近的错误信息：", cmd: "journalctl -u docker -n 50 --no-pager" },
+  { title: "查看守护进程日志", cmd: "journalctl -u docker -n 50 --no-pager" },
   { title: "回到本页重新检测", desc: "确认 docker info 可用后点「重新检测」。" }
 ]);
 function openEnvHelp(kind: "missing" | "daemon") { envHelpKind.value = kind; envHelpVisible.value = true; }
@@ -785,6 +787,13 @@ async function confirmUpgrade(app: StoreApp) {
   selectedApp.value = app;
   const stored: StoredDeployJob = { serverId: srv.id, appId: app.id, jobId, port: app.defaultPort, startedAt: Date.now(), mode: "upgrade", title: `${app.name} 升级` };
   await submitBackgroundJob(stored, plan);
+}
+
+/** 卡片「更多 ▾」菜单分发，避免 footer 平铺 4 按钮。 */
+function handleCardCommand(command: string, app: StoreApp) {
+  if (command === "open") { openInstalledApp(app); return; }
+  if (command === "install") { openInstallDialog(app); return; }
+  if (command === "upgrade") { void confirmUpgrade(app); }
 }
 
 /** 使用快照里的真实宿主端口打开服务；无公开端口时明确提示用户。 */
@@ -1173,9 +1182,9 @@ onUnmounted(() => {
 .cat-count { font-size: 11px; opacity: .7; }
 .search-ico { width: 14px; height: 14px; color: var(--ink-3); }
 .app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: stretch; }
-.app-card { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease; }
-.app-card:hover { transform: translateY(-2px); box-shadow: var(--card-shadow-hover); border-color: var(--brand); }
-.app-card.is-installed { border-color: rgba(22, 163, 74, .4); }
+.app-card { background: var(--surface); border: 1px solid var(--card-border); box-shadow: var(--card-shadow); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; transition: box-shadow .15s ease, border-color .15s ease; }
+.app-card:hover { box-shadow: var(--card-shadow-hover); border-color: var(--brand); }
+.app-card.is-installed { border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
 .app-card-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .app-icon-wrap { width: 48px; height: 48px; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .app-icon-wrap.small { width: 42px; height: 42px; }
@@ -1202,7 +1211,7 @@ onUnmounted(() => {
 .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-hint { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; display: block; }
 .deploy-status-head { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
-.deploy-log-area :deep(.el-textarea__inner) { background: var(--term-bg, #0b0f19); color: var(--term-fg, #e2e8f0); border-color: var(--border); line-height: 1.6; }
+.deploy-log-area :deep(.el-textarea__inner) { background: var(--term-bg); color: var(--term-fg); border-color: var(--border); line-height: 1.6; }
 .success-actions { margin-top: 14px; }
 .access-url-card { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; background: var(--ok-bg); border: 1px solid var(--card-border); border-radius: 8px; font-size: 13px; }
 .url-label { color: var(--ink-3); font-weight: 500; }
@@ -1228,8 +1237,8 @@ onUnmounted(() => {
 .step-body { flex: 1; min-width: 0; }
 .step-title { font-size: 13px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
 .step-desc { font-size: 12px; line-height: 1.6; }
-.step-cmd { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--term-bg, #0b0f19); color: var(--term-fg, #e2e8f0); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; white-space: pre; }
-.log-textarea :deep(.el-textarea__inner) { background: var(--term-bg, #0b0f19); color: var(--term-fg, #e2e8f0); border-color: var(--border); line-height: 1.6; }
+.step-cmd { display: block; margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: var(--term-bg); color: var(--term-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; white-space: pre; }
+.log-textarea :deep(.el-textarea__inner) { background: var(--term-bg); color: var(--term-fg); border-color: var(--border); line-height: 1.6; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--ink-3); }
 </style>

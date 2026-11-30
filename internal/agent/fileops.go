@@ -261,6 +261,13 @@ func fileOpChmod(raw string, mode uint32) proto.FileOpResultPayload {
 	if mode > 0777 {
 		return fileFail("invalid file mode")
 	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return fileFail(err.Error())
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return fileFail("refusing to chmod a symlink")
+	}
 	if err := os.Chmod(path, os.FileMode(mode)); err != nil {
 		return fileFail("chmod failed: " + err.Error())
 	}

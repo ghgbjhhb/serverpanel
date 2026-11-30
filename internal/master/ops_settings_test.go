@@ -168,7 +168,12 @@ func TestMaintenanceRestoreStagesAndAtomicallyApplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.DB.Model(&Settings{}).Where("id > 0").Update("cpu_warn", 99)
-	if err := stageRestore(filepath.Join(a.backupDir(), snapshot.Filename), a.Cfg.DataDir); err != nil {
+	safety, err := a.createSnapshotLocked(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := AuditLog{Action: "POST /backups/:id/restore", Target: snapshot.Filename, Status: "ok", CreatedAt: time.Now()}
+	if err := stageRestore(filepath.Join(a.backupDir(), snapshot.Filename), a.Cfg.DataDir, safety, audit); err != nil {
 		t.Fatal(err)
 	}
 	var live Settings
@@ -176,7 +181,7 @@ func TestMaintenanceRestoreStagesAndAtomicallyApplies(t *testing.T) {
 	if live.CPUWarn != 99 {
 		t.Fatal("staging changed live database")
 	}
-	if err := stageRestore(filepath.Join(a.backupDir(), snapshot.Filename), a.Cfg.DataDir); err == nil {
+	if err := stageRestore(filepath.Join(a.backupDir(), snapshot.Filename), a.Cfg.DataDir, safety, audit); err == nil {
 		t.Fatal("second staging should be rejected")
 	}
 	sqlDB, _ := a.DB.DB()
@@ -200,6 +205,14 @@ func TestMaintenanceRestoreStagesAndAtomicallyApplies(t *testing.T) {
 	}
 	if restored.CPUWarn != 42 {
 		t.Fatalf("restore not applied: %v", restored.CPUWarn)
+	}
+	var recovery Backup
+	if err := check.Where("filename = ?", safety.Filename).First(&recovery).Error; err != nil || recovery.Size != safety.Size {
+		t.Fatalf("safety backup missing after restore: %+v %v", recovery, err)
+	}
+	var restoredAudit AuditLog
+	if err := check.Where("action = ? AND target = ?", audit.Action, audit.Target).First(&restoredAudit).Error; err != nil || restoredAudit.Status != "ok" {
+		t.Fatalf("restore audit missing: %+v %v", restoredAudit, err)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/shirou/gopsutil/v3/disk"
 	"gorm.io/gorm"
@@ -345,7 +346,7 @@ func validateSnapshot(path string) error {
 	return nil
 }
 
-func stageRestore(src, dataDir string) error {
+func stageRestore(src, dataDir string, safety Backup, audit AuditLog) error {
 	pending := filepath.Join(dataDir, pendingRestoreName)
 	if _, err := os.Lstat(pending); err == nil {
 		return errors.New("restore already pending")
@@ -373,6 +374,42 @@ func stageRestore(src, dataDir string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if err := validateSnapshot(tmp); err != nil {
+		return err
+	}
+	// The restored database must contain the recovery point and audit entry.
+	// Allocate new IDs in the restored database; snapshot IDs can collide.
+	u := sqliteFileURL(tmp)
+	db, err := gorm.Open(sqlite.Open(u.String()+"?mode=rw"), &gorm.Config{})
+	if err != nil {
+		return err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	err = db.Exec("PRAGMA journal_mode=DELETE").Error
+	if err == nil {
+		err = db.AutoMigrate(&Backup{}, &AuditLog{})
+	}
+	if err == nil {
+		safety.ID = 0
+		audit.ID = 0
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&safety).Error; err != nil {
+				return err
+			}
+			return tx.Create(&audit).Error
+		})
+	}
+	closeErr = sqlDB.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if err := validateSnapshot(tmp); err != nil {
 		return err
@@ -472,7 +509,11 @@ func (a *App) handleRestoreBackup(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "pre-restore safety snapshot failed"})
 		return
 	}
-	if err := stageRestore(src, a.Cfg.DataDir); err != nil {
+	uid, _ := c.Get("uid")
+	userID, _ := uid.(uint)
+	audit := AuditLog{UserID: userID, Action: "POST /backups/:id/restore",
+		Target: b.Filename, IP: c.ClientIP(), Status: "ok", Detail: "staged backup restore", CreatedAt: time.Now()}
+	if err := stageRestore(src, a.Cfg.DataDir, safety, audit); err != nil {
 		c.JSON(500, gin.H{"error": "restore staging failed; current database unchanged"})
 		return
 	}
@@ -631,20 +672,14 @@ func (a *App) handleUploadRestoreBackup(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "pre-restore safety snapshot failed"})
 		return
 	}
-	if err := stageRestore(tmpPath, a.Cfg.DataDir); err != nil {
+	uid, _ := c.Get("uid")
+	userID, _ := uid.(uint)
+	audit := AuditLog{UserID: userID, Action: "POST /backups/upload-restore",
+		Target: fh.Filename, IP: c.ClientIP(), Status: "ok", Detail: "staged uploaded backup restore", CreatedAt: time.Now()}
+	if err := stageRestore(tmpPath, a.Cfg.DataDir, safety, audit); err != nil {
 		c.JSON(400, gin.H{"error": "invalid or corrupt panel backup; current database unchanged"})
 		return
 	}
-	uid, _ := c.Get("uid")
-	var uidU uint
-	if u, ok := uid.(uint); ok {
-		uidU = u
-	}
-	_ = retrySQLiteWrite(func() error {
-		return a.DB.Create(&AuditLog{UserID: uidU, ServerID: "", Action: "POST /backups/upload-restore",
-			Target: fh.Filename, IP: c.ClientIP(), Status: "ok", Detail: "staged uploaded backup restore",
-			CreatedAt: time.Now()}).Error
-	})
 	c.JSON(200, gin.H{"ok": true, "restarting": true, "safety_backup": safety.Filename})
 	go func() { time.Sleep(time.Second); os.Exit(0) }()
 }

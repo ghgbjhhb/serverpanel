@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type AutomationRule struct {
@@ -76,7 +77,55 @@ func (a *App) handleAutomationList(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"items": rules})
+	// 列表每 10 秒被前端轮询：剥掉 Script（上限 512KiB）再返回，编辑时走
+	// 单条详情接口按需取回，避免全量脚本反复传输。
+	items := make([]AutomationRule, len(rules))
+	for i := range rules {
+		items[i] = rules[i]
+		items[i].Script = ""
+	}
+	c.JSON(200, gin.H{"items": items})
+}
+
+func (a *App) handleAutomationGet(c *gin.Context) {
+	var rule AutomationRule
+	if err := a.DB.First(&rule, "id = ?", c.Param("id")).Error; err != nil {
+		c.JSON(404, gin.H{"error": "任务不存在"})
+		return
+	}
+	c.JSON(200, rule)
+}
+
+// handleAutomationRunNow 手动立即执行一次：不强制要求启用，也不改写 next_run
+//（定时节奏不受手动触发影响）。原子认领避免与定时调度并发重复执行。
+func (a *App) handleAutomationRunNow(c *gin.Context) {
+	if upgradeBusy() || migrationInProgress(readMigrationStatus(migrationRoot).Phase) {
+		c.JSON(409, gin.H{"error": "升级或迁移进行中，请稍后再试"})
+		return
+	}
+	id := c.Param("id")
+	var rule AutomationRule
+	if err := a.DB.First(&rule, "id = ?", id).Error; err != nil {
+		c.JSON(404, gin.H{"error": "任务不存在"})
+		return
+	}
+	if rule.Running {
+		c.JSON(409, gin.H{"error": "任务正在执行中"})
+		return
+	}
+	now := time.Now()
+	claim := a.DB.Model(&AutomationRule{}).Where("id = ? AND running = ?", id, false).Updates(map[string]any{"running": true, "last_run": now, "last_result": "执行中"})
+	if claim.Error != nil {
+		c.JSON(500, gin.H{"error": claim.Error.Error()})
+		return
+	}
+	if claim.RowsAffected == 0 {
+		c.JSON(409, gin.H{"error": "任务正在执行中"})
+		return
+	}
+	a.auditAutomationWrite(c, "automation.run", rule.Name, len(rule.ServerIDs))
+	go a.finishAutomation(rule, true)
+	c.JSON(202, gin.H{"ok": true, "running": true})
 }
 
 // auditAutomationWrite 补记一条带业务摘要的自动化写操作审计：只含规则名与
@@ -154,7 +203,13 @@ func (a *App) handleAutomationSave(c *gin.Context) {
 		return
 	}
 	if result.RowsAffected == 0 {
-		c.JSON(409, gin.H{"error": "任务不存在或正在执行"})
+		// 404 与 409 语义分离：规则不存在 vs 正在执行中被乐观锁挡下。
+		var exists int64
+		if err := a.DB.Model(&AutomationRule{}).Where("id = ?", id).Count(&exists).Error; err == nil && exists == 0 {
+			c.JSON(404, gin.H{"error": "任务不存在"})
+		} else {
+			c.JSON(409, gin.H{"error": "任务正在执行，请稍后再编辑"})
+		}
 		return
 	}
 	a.auditAutomationWrite(c, "automation.update", rule.Name, len(rule.ServerIDs))
@@ -194,12 +249,33 @@ func (a *App) handleAutomationDelete(c *gin.Context) {
 	c.JSON(200, gin.H{"ok": true})
 }
 
+func (a *App) recoverInterruptedAutomations(now time.Time) error {
+	return a.DB.Transaction(func(tx *gorm.DB) error {
+		var rules []AutomationRule
+		if err := tx.Where("running = ?", true).Find(&rules).Error; err != nil {
+			return err
+		}
+		for _, rule := range rules {
+			if err := tx.Model(&AutomationRule{}).Where("id = ?", rule.ID).Updates(map[string]any{
+				"running": false, "last_result": "Master 重启，上次结果未确认",
+				"next_run": now.Add(time.Duration(rule.IntervalMinutes) * time.Minute),
+			}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Fixed interval scheduling: no backlog replay, no overlapping rule runs.
 // Durable claim and next_run are written before any remote command starts.
 // The ticker dispatches each claimed rule into its own goroutine so a slow
 // rule can never block the next tick (or other due rules).
 func (a *App) StartAutomation() {
-	a.DB.Model(&AutomationRule{}).Where("running = ?", true).Updates(map[string]any{"running": false, "last_result": "Master 重启，上次结果未确认"})
+	if err := a.recoverInterruptedAutomations(time.Now()); err != nil {
+		logHub("automation recovery: " + err.Error())
+		return
+	}
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -223,7 +299,7 @@ func (a *App) dispatchDueAutomations(now time.Time) {
 	for i := range rules {
 		if a.claimAutomation(&rules[i], now) {
 			rule := rules[i]
-			go a.finishAutomation(rule)
+			go a.finishAutomation(rule, false)
 		}
 	}
 }
@@ -245,12 +321,13 @@ func (a *App) runDueAutomation(now time.Time) {
 	if !a.claimAutomation(&rule, now) {
 		return
 	}
-	a.finishAutomation(rule)
+	a.finishAutomation(rule, false)
 }
 
 // finishAutomation 执行一条已认领的规则：单规则内 4 节点并发上限，收口后更新
-// running/last_result/next_run。
-func (a *App) finishAutomation(rule AutomationRule) {
+// running/last_result/next_run。manual 为 true（手动立即执行）时不推进 next_run，
+// 定时节奏保持不变。
+func (a *App) finishAutomation(rule AutomationRule, manual bool) {
 	var wg sync.WaitGroup
 	targets := make(chan string)
 	results := make(chan string, len(rule.ServerIDs))
@@ -259,7 +336,7 @@ func (a *App) finishAutomation(rule AutomationRule) {
 		go func() {
 			defer wg.Done()
 			for id := range targets {
-				results <- a.executeAutomation(rule, id)
+				results <- a.executeAutomation(rule, id, manual)
 			}
 		}()
 	}
@@ -283,19 +360,31 @@ func (a *App) finishAutomation(rule AutomationRule) {
 		}
 	}
 	finished := time.Now()
-	next := finished.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
 	summary := fmt.Sprintf("成功 %d · 正常 %d · 失败 %d · 跳过 %d", done, healthy, failed, skipped)
-	if err := a.DB.Model(&AutomationRule{}).Where("id = ?", rule.ID).Updates(map[string]any{"running": false, "last_result": summary, "next_run": next}).Error; err != nil {
+	updates := map[string]any{"running": false, "last_result": summary}
+	if !manual {
+		updates["next_run"] = finished.Add(time.Duration(rule.IntervalMinutes) * time.Minute)
+	}
+	if err := a.DB.Model(&AutomationRule{}).Where("id = ?", rule.ID).Updates(updates).Error; err != nil {
 		logHub("automation: " + err.Error())
+	}
+	// 失败告警闭环：有节点失败触发 automation 告警（serverID 用 "master"，
+	// fireAlertSub 会忽略空 serverID），全部成功则自动解除。
+	if failed > 0 {
+		a.fireAlertSub("master", "automation", rule.ID, fmt.Sprintf("自动化任务「%s」执行失败（%s）", rule.Name, summary), float64(failed))
+	} else if done > 0 || healthy > 0 {
+		a.resolveAlertSub("master", "automation", rule.ID)
 	}
 }
 
-func (a *App) executeAutomation(rule AutomationRule, id string) string {
+func (a *App) executeAutomation(rule AutomationRule, id string, manual bool) string {
 	// Disable takes effect before any further node starts; the already sent
-	// command is allowed to finish.
+	// command is allowed to finish. Manual runs ignore this gate on purpose.
 	var current AutomationRule
-	if err := a.DB.Select("enabled").First(&current, "id = ?", rule.ID).Error; err != nil || !current.Enabled {
-		return "skipped"
+	if !manual {
+		if err := a.DB.Select("enabled").First(&current, "id = ?", rule.ID).Error; err != nil || !current.Enabled {
+			return "skipped"
+		}
 	}
 	var server Server
 	if err := a.DB.First(&server, "id = ?", id).Error; err != nil {

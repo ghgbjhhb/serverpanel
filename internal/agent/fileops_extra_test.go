@@ -50,7 +50,7 @@ func TestFileOpCopyDirRecursive(t *testing.T) {
 	}
 	mustOK(t, fileOpCopy(src, dst), "copy dir")
 	for path, want := range map[string]string{
-		filepath.Join(dst, "a.txt"):      "A",
+		filepath.Join(dst, "a.txt"):        "A",
 		filepath.Join(dst, "sub", "b.txt"): "BB",
 	} {
 		got, err := os.ReadFile(path)
@@ -134,7 +134,7 @@ func TestFileOpArchiveZipAndExtract(t *testing.T) {
 	out := filepath.Join(dir, "unzipped")
 	mustOK(t, fileOpExtract(archive, out), "extract zip")
 	for path, want := range map[string]string{
-		filepath.Join(out, "data", "f.txt"):      "zip-content",
+		filepath.Join(out, "data", "f.txt"):        "zip-content",
 		filepath.Join(out, "data", "sub", "g.txt"): "nested",
 	} {
 		got, err := os.ReadFile(path)
@@ -275,4 +275,64 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestArchiveReplacesExistingOnlyOnSuccess(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.txt")
+	dst := filepath.Join(dir, "out.zip")
+	if err := os.WriteFile(dst, []byte("previous archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res := fileOpArchive(src, dst); res.Status != "fail" {
+		t.Fatalf("expected failure: %+v", res)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "previous archive" {
+		t.Fatalf("old archive lost: %q %v", got, err)
+	}
+	if err := os.WriteFile(src, []byte("new payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustOK(t, fileOpArchive(src, dst), "replace archive")
+	z, err := zip.OpenReader(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if len(z.File) != 1 || z.File[0].Name != "source.txt" {
+		t.Fatal("invalid archive")
+	}
+}
+
+func TestArchiveAndChmodRejectSymlink(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.txt")
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(dir, "link.zip")
+	if err := os.WriteFile(src, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("keep me"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("symlinks not supported: " + err.Error())
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := fileOpArchive(src, link); res.Status != "fail" {
+		t.Fatalf("archive followed symlink: %+v", res)
+	}
+	if res := fileOpChmod(link, 0600); res.Status != "fail" {
+		t.Fatalf("chmod followed symlink: %+v", res)
+	}
+	after, err := os.Stat(target)
+	if err != nil || after.Mode().Perm() != before.Mode().Perm() {
+		t.Fatalf("target mode changed: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "keep me" {
+		t.Fatalf("target changed: %q %v", got, err)
+	}
 }
